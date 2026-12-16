@@ -781,6 +781,26 @@ theorem preservesRegs_setCapAddrChecked (c : Capability) (addr : BitVec 64)
     simp only [hs, Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hseal
     exact hseal.2
 
+/-- Same as `preservesRegs_setCapAddrChecked`, additionally recording that the returned
+    capability's address is `addr`. -/
+theorem preservesRegs_setCapAddrChecked_full (c : Capability) (addr : BitVec 64)
+    (allowSealedUnchanged : Bool) :
+    PreservesRegs (setCapAddrChecked c addr allowSealedUnchanged)
+      (fun c' => capWellFormed c' ∧ capLeq c' c ∧ c'.address = addr) := by
+  intro s c' s' hrun
+  have h1 := preservesRegs_setCapAddrChecked c addr allowSealedUnchanged s c' s' hrun
+  refine ⟨h1.1, h1.2.1, h1.2.2, ?_⟩
+  unfold setCapAddrChecked at hrun
+  simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure] at hrun
+  cases hset : (setCapAddr c addr) s with
+  | error _ _ => rw [hset] at hrun; cases hrun
+  | ok res s'' =>
+    rw [hset] at hrun
+    have h2 := (preservesRegs_setCapAddr c addr s res s'' hset).2.1
+    cases hrun
+    unfold clearTagIf
+    rw [h2]
+
 /-- `incCapAddrChecked` ALWAYS produces a well-formed capability with `capLeq c' c`. -/
 theorem preservesRegs_incCapAddrChecked (c : Capability) (delta : BitVec 64) :
     PreservesRegs (incCapAddrChecked c delta)

@@ -323,4 +323,20 @@ theorem cheri_unpriv_trace_monotonicity
   have hinit_inv : UnprivInv Auth s0 s0 := ⟨hinit, fun _ _ => rfl⟩
   exact (htrace s0 () s' hinit_inv hrun).1
 
+/-- **Headline Theorem 5 (Sentry Invocation Discipline — NO `hsentry` assumption!)**:
+    For ANY authority set `Auth` (not required to be closed under `unsealCap`),
+    `JALR_capmode imm rs1 rd` NEVER leaks an unsealed sentry into a GPR or `ddc`,
+    NEVER modifies any privileged CSR, and EITHER keeps `nextPCC` strictly inside
+    `Auth` OR performs a valid zero-offset (`imm = 0#12`) even-aligned
+    (`BitVec.access c1.address 0 = 0#1`) sentry domain transition at the exact
+    unchanged sentry entry address `c1.address`. -/
+theorem cheri_jalr_sentry_discipline
+    (Auth : AuthoritySet) (s0 : State)
+    (imm : BitVec 12) (rs1 rd : regidx) :
+    ∀ s res s',
+      UnprivInv Auth s0 s →
+      (execute_JALR_capmode imm rs1 rd).run s = EStateM.Result.ok res s' →
+      UnprivInvOrSentry Auth s0 imm s' :=
+  execute_JALR_capmode_sentry_discipline Auth s0 imm rs1 rd
+
 end CheriProofs
