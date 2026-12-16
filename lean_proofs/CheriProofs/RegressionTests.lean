@@ -1,0 +1,539 @@
+/-
+  CheriProofs.RegressionTests
+  ===========================
+  **Mutation / Bug-Injection Regression Tests**
+
+  How do we know our Lean theorems aren't vacuously true or missing a crucial check?
+  This module takes **exact copies** of real Sail-generated instructions from
+  `LeanRV64D.RiscvInstsEnd`, introduces a single realistic security bug into each one,
+  and **formally proves the NEGATION (`¬ ...`)** of our security theorems on the buggy
+  instruction by constructing a concrete exploit state and executing the Sail monad!
+
+  Because Lean proves `¬ (SecurityProperty buggy_inst)`, it is **mathematically impossible**
+  for ANY proof script to verify the buggy instruction against our theorem statement.
+
+  The 5 injected bug classes covered here:
+  1. **JALR Tag Escape (missing `setCapAddrChecked`)**:
+     Replacing `setCapAddrChecked newPCC newPC false` with `(← setCapAddr newPCC newPC).2`
+     allows a tagged sealed capability to have its address mutated without clearing its tag.
+     → Refutes `UnprivInvOrSentry` (Monotonicity / Sentry Discipline).
+  2. **JALR Odd-Address Sentry Tag Escape (missing `rs1_cap.address[0] == 0#1`)**:
+     Dropping the bit-0 check in `JALR_capmode` (explicitly tested in `test_main_ext.sail`)
+     unseals an odd-address sealed sentry (`0x1001`) and installs an unsealed tagged `nextPCC`
+     at a DIFFERENT address (`0x1000`).
+     → Refutes `UnprivInvOrSentry` (Sentry Invocation Discipline).
+  3. **JALR Non-Zero-Offset Sentry Tag Escape (missing `off == 0`)**:
+     Dropping the zero-immediate check in `JALR_capmode` (explicitly tested in `test_main_ext.sail`)
+     unseals a sealed sentry at `0x1000` with `imm = 4` and jumps to `0x1004` with `tag = true`.
+     → Refutes `UnprivInvOrSentry` (Sentry Invocation Discipline).
+  4. **`YADDRW` Sealed-Mutation Tag Escape (missing `capIsSealed` check)**:
+     Replacing `setCapAddrChecked` with `setCapAddr` lets unprivileged code rewrite the
+     address of a sealed capability without clearing its tag.
+     → Refutes `UnprivInv` (Monotonicity).
+  5. **`YHIW` Reserved-Bit / Malformed Tag Escape (forgetting `tag := false`)**:
+     Changing `bitsToCap false (hi +++ lo)` to `bitsToCap true (hi +++ lo)` lets unprivileged
+     code forge a tagged capability with non-zero reserved bits and malformed metadata.
+     → Refutes `PreservesWF` (`StateWellFormed`).
+-/
+
+import CheriProofs.MainTheorems
+
+open Sail
+open Sail.ConcurrencyInterfaceV1
+open LeanRV64D
+open LeanRV64D.Functions
+
+namespace CheriProofs.RegressionTests
+
+/-! ### 1. Shared Concrete Exploit Fixtures -/
+
+/-- Unsealed infinite capability with `g = 0#1` (used as `PCC` so it cannot dominate
+    a global `g = 1#1` sentry in `derivableFrom`). -/
+private def pccCap : Capability :=
+  { root_cap with g := 0#1 }
+
+/-- A tagged, sealed, global (`g = 1#1`) sentry capability at address `addr`. -/
+private def sentryAt (addr : BitVec 64) : Capability :=
+  sealCap { root_cap with address := addr }
+
+/-- Concrete authority set generated solely from `pccCap` and `sentryAt addr`. -/
+private def testAuth (addr : BitVec 64) : AuthoritySet :=
+  derivableFrom (fun c => c = pccCap ∨ c = sentryAt addr)
+
+/-- Minimal initial state with `PCC = pccCap`, `nextPC = 4#64`, `x1 = sentryAt addr`,
+    and `x2 = null_cap` with address `0x2000#64` (all other registers unset). -/
+private def testState (addr : BitVec 64) : State :=
+  let regs : Std.ExtDHashMap Register RegisterType :=
+    ((((∅ : Std.ExtDHashMap Register RegisterType).insert Register.PCC pccCap).insert
+      Register.nextPC 4#64).insert
+      Register.x1 (sentryAt addr)).insert
+      Register.x2 { null_cap with address := 0x2000#64 }
+  { (default : State) with regs := regs }
+
+private theorem capWellFormed_pccCap : capWellFormed pccCap := by
+  intro _; decide
+
+private theorem capWellFormed_sentryAt (addr : BitVec 64) : capWellFormed (sentryAt addr) := by
+  intro _
+  simp [sentryAt, sealCap, root_cap, null_cap, capIsMalformed, boundsMalformed, permsMalformed,
+        capReservedValid, ap_p_valid_bits, root_ap_p, Functions.cap_max_E,
+        Functions.cap_mantissa_width, Functions.cap_use_LE]
+  decide
+
+private theorem capBounds_pccCap : capBounds pccCap = some (0, 2 ^ 64) := by
+  rfl
+
+private theorem capLeq_refl_of_wf {c : Capability} (hwf : capWellFormed c)
+    (hb : c.tag = true → ∃ b t, capBounds c = some (b, t)) : capLeq c c := by
+  intro ht
+  obtain ⟨b, t, hbt⟩ := hb ht
+  obtain ⟨p, hp, _⟩ := capPackedPerms_some_of_wf hwf ht
+  exact ⟨ht, hwf, hwf, ⟨b, t, b, t, hbt, hbt, Nat.le_refl b, Nat.le_refl t⟩,
+         ⟨packPerms p c.g c.sd_perms, packPerms p c.g c.sd_perms, hp, hp, permsLeq_refl _⟩,
+         Nat.le_refl _, fun hs => ⟨hs, rfl⟩⟩
+
+/-- Key fact: `testState addr` satisfies `UnprivInv (testAuth addr) (testState addr)`. -/
+private theorem testState_unprivInv (addr : BitVec 64)
+    (hbt_s : capBounds (sentryAt addr) = some (0, 2 ^ 64)) :
+    UnprivInv (testAuth addr) (testState addr) (testState addr) := by
+  refine ⟨fun r v hget => ?_, fun _ _ => rfl⟩
+  unfold testState at hget
+  rw [Std.ExtDHashMap.get?_insert] at hget
+  split at hget
+  · rename_i h; have hr : Register.x2 = r := eq_of_beq h; subst hr; cases hget
+    exact (testAuth addr).untagged _ rfl
+  · rw [Std.ExtDHashMap.get?_insert] at hget
+    split at hget
+    · rename_i h; have hr : Register.x1 = r := eq_of_beq h; subst hr; cases hget
+      exact Or.inr ⟨sentryAt addr, Or.inr rfl,
+        capLeq_refl_of_wf (capWellFormed_sentryAt addr) (fun _ => ⟨0, 2 ^ 64, hbt_s⟩)⟩
+    · rw [Std.ExtDHashMap.get?_insert] at hget
+      split at hget
+      · rename_i h; have hr : Register.nextPC = r := eq_of_beq h; subst hr; cases hget
+        trivial
+      · rw [Std.ExtDHashMap.get?_insert] at hget
+        split at hget
+        · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget
+          exact Or.inr ⟨pccCap, Or.inl rfl,
+            capLeq_refl_of_wf capWellFormed_pccCap (fun _ => ⟨0, 2 ^ 64, capBounds_pccCap⟩)⟩
+        · simp at hget
+
+/-- Helper: in `testAuth addr`, NO tagged capability `v` with `v.g = 1#1` can satisfy
+    `testAuth addr` unless it is STILL sealed AND keeps the exact address `addr`. -/
+private theorem testAuth_global_must_keep_sentry {addr : BitVec 64} {v : Capability}
+    (hv : (testAuth addr).holds v) (ht : v.tag = true) (hg : v.g = 1#1) :
+    v.sealed = true ∧ v.address = addr := by
+  rcases hv with huntag | ⟨s, hs, hle⟩
+  · rw [huntag] at ht; cases ht
+  · rcases hs with rfl | rfl
+    · have hgle := (hle ht).2.2.2.2.2.1
+      simp [pccCap, hg] at hgle
+    · exact (hle ht).2.2.2.2.2.2 rfl
+
+/-- Helper: symbolic evaluation of `readReg r` when `s.regs.get? r = some v`. -/
+private theorem readReg_eval {r : Register} {s : State} {v : RegisterType r}
+    (h : s.regs.get? r = some v) :
+    (readReg r) s = EStateM.Result.ok v s := by
+  unfold readReg PreSail.readReg
+  simp [get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, h,
+        Bind.bind, EStateM.bind, Pure.pure, EStateM.pure]
+
+/-- Helper: `getCapBounds` never depends on the register state `s`, so evaluating the pure
+    `capBounds c = some (b, t)` determines `(getCapBounds c) s` for every state `s`. -/
+private theorem getCapBounds_eq_of_capBounds (c : Capability) (s : State) (b t : Nat)
+    (h : capBounds c = some (b, t)) :
+    (getCapBounds c) s = EStateM.Result.ok (some (b, t)) s := by
+  unfold capBounds EStateM.run at h
+  unfold getCapBounds getCapBoundsBits at h ⊢
+  cases hm : capIsMalformed c
+  · simp only [hm, Bool.false_eq_true, ↓reduceIte, Bind.bind, EStateM.bind,
+               sail_assert, PreSail.sail_assert, Pure.pure, EStateM.pure] at h ⊢
+    cases he : (c.E ≥b 0)
+    · simp [he, throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
+    · simp only [he, ↓reduceIte] at h ⊢
+      exact congrArg (fun x => EStateM.Result.ok x s) h
+  · simp [hm, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure] at h
+
+/-- Helper: `set_next_pcc c` writes `Register.nextPCC := c` and leaves other registers unchanged
+    whenever `capBounds c = some (0, 2 ^ 64)` (infinite bounds). -/
+private theorem set_next_pcc_eval (c : Capability) (s : State)
+    (hcb : capBounds c = some (0, 2 ^ 64)) :
+    (set_next_pcc c) s = EStateM.Result.ok () { s with regs := s.regs.insert Register.nextPCC c } := by
+  unfold set_next_pcc convertInvalidAddrCap capBoundsInfinite
+  simp only [convertInvalidAddrBits, bne_self_eq_false, Bool.false_and, Functions.not,
+             Bool.not_false, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure]
+  rw [getCapBounds_eq_of_capBounds c s 0 (2 ^ 64) hcb]
+  have hinf : decodedBoundsInfinite 0 (2 ^ 64) = true := by decide
+  simp only [hinf, EStateM.pure, Bool.true_or, clearTagIf, Functions.not,
+             Bool.not_true, Bool.not_false, Bool.and_true]
+  rfl
+
+/-- Helper: `set_next_pc pc` writes `Register.nextPC := pc`. -/
+private theorem set_next_pc_eval (pc : BitVec 64) (s : State) :
+    (set_next_pc pc) s = EStateM.Result.ok () { s with regs := s.regs.insert Register.nextPC pc } := by
+  unfold set_next_pc convertInvalidAddrBits
+  rfl
+
+/-- Helper: `wY_bits (Regidx 0#5) c` (writing to `x0` / `zreg`) is a complete no-op! -/
+private theorem wY_bits_zreg_eval (c : Capability) (s : State) :
+    (wY_bits (regidx.Regidx 0#5) c) s = EStateM.Result.ok () s := by
+  rfl
+
+/-- Helper: register lookup in `testState addr`. -/
+private theorem testState_get_x1 (addr : BitVec 64) :
+    (testState addr).regs.get? Register.x1 = some (sentryAt addr) := by
+  unfold testState
+  rw [Std.ExtDHashMap.get?_insert]; simp
+
+private theorem testState_get_x2 (addr : BitVec 64) :
+    (testState addr).regs.get? Register.x2 = some { null_cap with address := 0x2000#64 } := by
+  unfold testState
+  rw [Std.ExtDHashMap.get?_insert]; simp
+
+private theorem testState_get_PCC (addr : BitVec 64) :
+    (testState addr).regs.get? Register.PCC = some pccCap := by
+  unfold testState
+  simp [Std.ExtDHashMap.get?_insert]
+
+private theorem testState_get_nextPC (addr : BitVec 64) :
+    (testState addr).regs.get? Register.nextPC = some 4#64 := by
+  unfold testState
+  simp [Std.ExtDHashMap.get?_insert]
+
+private theorem rY_bits_x1_testState (addr : BitVec 64) :
+    (rY_bits (regidx.Regidx 1#5)) (testState addr) = EStateM.Result.ok (sentryAt addr) (testState addr) := by
+  unfold rY_bits rY rX_full
+  exact readReg_eval (testState_get_x1 addr)
+
+private theorem rX_bits_x2_testState (addr : BitVec 64) :
+    (rX_bits (regidx.Regidx 2#5)) (testState addr) = EStateM.Result.ok 0x2000#64 (testState addr) := by
+  change (EStateM.bind (readReg Register.x2) (fun a => EStateM.pure (regval_from_reg a))) (testState addr) = _
+  simp only [EStateM.bind, EStateM.pure]
+  rw [readReg_eval (testState_get_x2 addr)]
+  rfl
+
+/-! ### 2. Bug 1 — Classic JALR Tag Escape (missing `setCapAddrChecked`) -/
+
+/-- **BUGGY `JALR_capmode` #1**: identical to `LeanRV64D.Functions.execute_JALR_capmode`,
+    EXCEPT `setCapAddrChecked newPCC newPC false` is replaced by `(← setCapAddr newPCC newPC).2`
+    (forgetting to clear the tag on sealed/malformed/unrepresentable targets!). -/
+def execute_JALR_capmode_buggy_no_tag_clear (imm : BitVec 12) (rs1 : regidx) (rd : regidx) :
+    SailM ExecutionResult := do
+  let rs1_cap ← do (rY_bits rs1)
+  let off : xlenbits := (sign_extend (m := 64) imm)
+  let newPC := (BitVec.update (rs1_cap.address + off) 0 0#1)
+  if ((←((pure ((BitVec.access newPC 1) == 1#1)) <&&> (do
+       (pure (Functions.not (← (currentlyEnabled extension.Ext_Zca))))))) : Bool)
+  then (pure (ExecutionResult.Memory_Exception ((virtaddr.Virtaddr newPC), (ExceptionType.E_Fetch_Addr_Align ()))))
+  else
+    (do
+      let (success, linkCap) ← do (setCapAddr (← readReg Register.PCC) (← readReg Register.nextPC))
+      sail_assert success "Link cap should always be representable."
+      sail_assert (Functions.not (capIsSealed linkCap)) "Link cap should always be unsealed"
+      (wY_bits rd (sealCap linkCap))
+      (set_next_pc newPC)
+      let newPCC :=
+        if (((off == (zeros (n := 64))) && ((BitVec.access rs1_cap.address 0) == 0#1)) : Bool)
+        then (unsealCap rs1_cap)
+        else rs1_cap
+      -- BUG INJECTED HERE: uses `setCapAddr` directly without `clearTagIf`!
+      let (_, escapedPCC) ← setCapAddr newPCC newPC
+      (set_next_pcc escapedPCC)
+      (pure RETIRE_SUCCESS))
+
+/-- **Regression Test 1**: Our Sentry Discipline / Monotonicity theorem is **FORMALLY FALSE**
+    on `execute_JALR_capmode_buggy_no_tag_clear`!
+    Exploit: jump to sealed sentry `0x1000` with `imm = 4` → `nextPCC` escapes with
+    `tag = true`, `sealed = true`, and mutated address `0x1004 ≠ 0x1000`! -/
+theorem buggy_jalr_no_tag_clear_caught :
+    ¬ (∀ (Auth : AuthoritySet) (s0 : State) (imm : BitVec 12) (rs1 rd : regidx) s res s',
+        UnprivInv Auth s0 s →
+        (execute_JALR_capmode_buggy_no_tag_clear imm rs1 rd).run s = EStateM.Result.ok res s' →
+        UnprivInvOrSentry Auth s0 imm s') := by
+  intro hspec
+  let s0 := testState 0x1000#64
+  have hinv := testState_unprivInv 0x1000#64 rfl
+  let escaped := { sentryAt 0x1000#64 with address := 0x1004#64 }
+  let s1 := { s0 with regs := s0.regs.insert Register.nextPC 0x1004#64 }
+  let s2 := { s1 with regs := s1.regs.insert Register.nextPCC escaped }
+  have hrun : (execute_JALR_capmode_buggy_no_tag_clear 4#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s2 := by
+    unfold execute_JALR_capmode_buggy_no_tag_clear
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    rw [rY_bits_x1_testState 0x1000#64]; dsimp only
+    have hpc : BitVec.update ((sentryAt 0x1000#64).address + sign_extend (m := 64) 4#12) 0 0#1 = 0x1004#64 := rfl
+    have hbit1 : (BitVec.access 0x1004#64 1 == 1#1) = false := rfl
+    have hoff : (sign_extend (m := 64) 4#12 == zeros (n := 64)) = false := rfl
+    rw [hpc]
+    simp only [hbit1, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, Bool.false_eq_true, ↓reduceIte]
+    rw [readReg_eval (testState_get_PCC 0x1000#64)]; dsimp only
+    rw [readReg_eval (testState_get_nextPC 0x1000#64)]; dsimp only
+    have hset1 : (setCapAddr pccCap 4#64) s0 = EStateM.Result.ok (true, { pccCap with address := 4#64 }) s0 := rfl
+    rw [hset1]; dsimp only
+    simp only [sail_assert, PreSail.sail_assert, capIsSealed, Functions.not, pccCap, root_cap, null_cap,
+               Bool.not_false, ↓reduceIte, Pure.pure, EStateM.pure]
+    rw [wY_bits_zreg_eval _ s0]; dsimp only
+    rw [set_next_pc_eval 0x1004#64 s0]; dsimp only
+    simp only [hoff, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    have hset2 : (setCapAddr (sentryAt 0x1000#64) 0x1004#64) s1 = EStateM.Result.ok (true, escaped) s1 := rfl
+    rw [hset2]; dsimp only
+    rw [set_next_pcc_eval escaped s1 (by decide)]
+  have hpost := hspec (testAuth 0x1000#64) s0 4#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5) s0 _ s2 hinv hrun
+  have hnpcc : s2.regs.get? Register.nextPCC = some escaped := by
+    unfold s2; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hbad := hpost.1 Register.nextPCC escaped hnpcc
+  rcases hbad with hhold | ⟨himm0, _⟩
+  · have ⟨_, haddr⟩ := testAuth_global_must_keep_sentry hhold rfl rfl
+    cases haddr
+  · cases himm0
+
+/-! ### 3. Bug 2 — JALR Odd-Address Sentry Tag Escape (missing `rs1_cap.address[0] == 0#1`) -/
+
+/-- **BUGGY `JALR_capmode` #2**: drops `& (rs1_cap.address[0] == bitzero)` from the sentry
+    unsealing check (the exact bug tested in `model/cheri/test_main_ext.sail` lines 853–860!). -/
+def execute_JALR_capmode_buggy_odd_sentry (imm : BitVec 12) (rs1 : regidx) (rd : regidx) :
+    SailM ExecutionResult := do
+  let rs1_cap ← do (rY_bits rs1)
+  let off : xlenbits := (sign_extend (m := 64) imm)
+  let newPC := (BitVec.update (rs1_cap.address + off) 0 0#1)
+  if ((←((pure ((BitVec.access newPC 1) == 1#1)) <&&> (do
+       (pure (Functions.not (← (currentlyEnabled extension.Ext_Zca))))))) : Bool)
+  then (pure (ExecutionResult.Memory_Exception ((virtaddr.Virtaddr newPC), (ExceptionType.E_Fetch_Addr_Align ()))))
+  else
+    (do
+      let (success, linkCap) ← do (setCapAddr (← readReg Register.PCC) (← readReg Register.nextPC))
+      sail_assert success "Link cap should always be representable."
+      sail_assert (Functions.not (capIsSealed linkCap)) "Link cap should always be unsealed"
+      (wY_bits rd (sealCap linkCap))
+      (set_next_pc newPC)
+      -- BUG INJECTED HERE: forgot `&& (BitVec.access rs1_cap.address 0 == 0#1)`!
+      let newPCC :=
+        if ((off == (zeros (n := 64))) : Bool)
+        then (unsealCap rs1_cap)
+        else rs1_cap
+      (set_next_pcc (← (setCapAddrChecked newPCC newPC false)))
+      (pure RETIRE_SUCCESS))
+
+/-- **Regression Test 2**: Our Sentry Invocation Discipline theorem is **FORMALLY FALSE**
+    on `execute_JALR_capmode_buggy_odd_sentry`!
+    Exploit: jump with `imm = 0` to sealed odd-address sentry `0x1001` → `nextPCC` is
+    unsealed with `tag = true` at `0x1000 ≠ 0x1001`! -/
+theorem buggy_jalr_odd_sentry_caught :
+    ¬ (∀ (Auth : AuthoritySet) (s0 : State) (imm : BitVec 12) (rs1 rd : regidx) s res s',
+        UnprivInv Auth s0 s →
+        (execute_JALR_capmode_buggy_odd_sentry imm rs1 rd).run s = EStateM.Result.ok res s' →
+        UnprivInvOrSentry Auth s0 imm s') := by
+  intro hspec
+  let s0 := testState 0x1001#64
+  have hinv := testState_unprivInv 0x1001#64 rfl
+  let escaped := { unsealCap (sentryAt 0x1001#64) with address := 0x1000#64 }
+  let s1 := { s0 with regs := s0.regs.insert Register.nextPC 0x1000#64 }
+  let s2 := { s1 with regs := s1.regs.insert Register.nextPCC escaped }
+  have hrun : (execute_JALR_capmode_buggy_odd_sentry 0#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s2 := by
+    unfold execute_JALR_capmode_buggy_odd_sentry
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    rw [rY_bits_x1_testState 0x1001#64]; dsimp only
+    have hpc : BitVec.update ((sentryAt 0x1001#64).address + sign_extend (m := 64) 0#12) 0 0#1 = 0x1000#64 := rfl
+    have hbit1 : (BitVec.access 0x1000#64 1 == 1#1) = false := rfl
+    have hoff : (sign_extend (m := 64) 0#12 == zeros (n := 64)) = true := rfl
+    rw [hpc]
+    simp only [hbit1, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, Bool.false_eq_true, ↓reduceIte]
+    rw [readReg_eval (testState_get_PCC 0x1001#64)]; dsimp only
+    rw [readReg_eval (testState_get_nextPC 0x1001#64)]; dsimp only
+    have hset1 : (setCapAddr pccCap 4#64) s0 = EStateM.Result.ok (true, { pccCap with address := 4#64 }) s0 := rfl
+    rw [hset1]; dsimp only
+    simp only [sail_assert, PreSail.sail_assert, capIsSealed, Functions.not, pccCap, root_cap, null_cap,
+               Bool.not_false, ↓reduceIte, Pure.pure, EStateM.pure]
+    rw [wY_bits_zreg_eval _ s0]; dsimp only
+    rw [set_next_pc_eval 0x1000#64 s0]; dsimp only
+    simp only [hoff, ↓reduceIte]
+    have hset2 : (setCapAddrChecked (unsealCap (sentryAt 0x1001#64)) 0x1000#64 false) s1 =
+        EStateM.Result.ok escaped s1 := rfl
+    rw [hset2]; dsimp only
+    rw [set_next_pcc_eval escaped s1 (by decide)]
+  have hpost := hspec (testAuth 0x1001#64) s0 0#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5) s0 _ s2 hinv hrun
+  have hnpcc : s2.regs.get? Register.nextPCC = some escaped := by
+    unfold s2; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hbad := hpost.1 Register.nextPCC escaped hnpcc
+  rcases hbad with hhold | ⟨_, c_s, hcs, ht_cs, _, hbit0, _, hle_cs⟩
+  · have ⟨hsealed, _⟩ := testAuth_global_must_keep_sentry hhold rfl rfl
+    cases hsealed
+  · have hgle : (1#1 : BitVec 1).toNat ≤ c_s.g.toNat := (hle_cs rfl).2.2.2.2.2.1
+    have hcs_g : c_s.g = 1#1 := by
+      have : ∀ x : BitVec 1, (1#1 : BitVec 1).toNat ≤ x.toNat → x = 1#1 := by decide
+      exact this c_s.g hgle
+    have ⟨_, hcs_addr⟩ := testAuth_global_must_keep_sentry hcs ht_cs hcs_g
+    rw [hcs_addr] at hbit0
+    cases hbit0
+
+/-! ### 4. Bug 3 — JALR Non-Zero-Offset Sentry Tag Escape (missing `off == 0`) -/
+
+/-- **BUGGY `JALR_capmode` #3**: drops `off == zeros()` from the sentry unsealing check
+    (the exact bug tested in `model/cheri/test_main_ext.sail` lines 844–850!). -/
+def execute_JALR_capmode_buggy_nonzero_imm (imm : BitVec 12) (rs1 : regidx) (rd : regidx) :
+    SailM ExecutionResult := do
+  let rs1_cap ← do (rY_bits rs1)
+  let off : xlenbits := (sign_extend (m := 64) imm)
+  let newPC := (BitVec.update (rs1_cap.address + off) 0 0#1)
+  if ((←((pure ((BitVec.access newPC 1) == 1#1)) <&&> (do
+       (pure (Functions.not (← (currentlyEnabled extension.Ext_Zca))))))) : Bool)
+  then (pure (ExecutionResult.Memory_Exception ((virtaddr.Virtaddr newPC), (ExceptionType.E_Fetch_Addr_Align ()))))
+  else
+    (do
+      let (success, linkCap) ← do (setCapAddr (← readReg Register.PCC) (← readReg Register.nextPC))
+      sail_assert success "Link cap should always be representable."
+      sail_assert (Functions.not (capIsSealed linkCap)) "Link cap should always be unsealed"
+      (wY_bits rd (sealCap linkCap))
+      (set_next_pc newPC)
+      -- BUG INJECTED HERE: forgot `off == zeros (n := 64)`!
+      let newPCC :=
+        if (((BitVec.access rs1_cap.address 0) == 0#1) : Bool)
+        then (unsealCap rs1_cap)
+        else rs1_cap
+      (set_next_pcc (← (setCapAddrChecked newPCC newPC false)))
+      (pure RETIRE_SUCCESS))
+
+/-- **Regression Test 3**: Our Sentry Invocation Discipline theorem is **FORMALLY FALSE**
+    on `execute_JALR_capmode_buggy_nonzero_imm`!
+    Exploit: jump with `imm = 4` to sealed sentry `0x1000` → `nextPCC` is unsealed with
+    `tag = true` at `0x1004 ≠ 0x1000`! -/
+theorem buggy_jalr_nonzero_imm_caught :
+    ¬ (∀ (Auth : AuthoritySet) (s0 : State) (imm : BitVec 12) (rs1 rd : regidx) s res s',
+        UnprivInv Auth s0 s →
+        (execute_JALR_capmode_buggy_nonzero_imm imm rs1 rd).run s = EStateM.Result.ok res s' →
+        UnprivInvOrSentry Auth s0 imm s') := by
+  intro hspec
+  let s0 := testState 0x1000#64
+  have hinv := testState_unprivInv 0x1000#64 rfl
+  let escaped := { unsealCap (sentryAt 0x1000#64) with address := 0x1004#64 }
+  let s1 := { s0 with regs := s0.regs.insert Register.nextPC 0x1004#64 }
+  let s2 := { s1 with regs := s1.regs.insert Register.nextPCC escaped }
+  have hrun : (execute_JALR_capmode_buggy_nonzero_imm 4#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s2 := by
+    unfold execute_JALR_capmode_buggy_nonzero_imm
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    rw [rY_bits_x1_testState 0x1000#64]; dsimp only
+    have hpc : BitVec.update ((sentryAt 0x1000#64).address + sign_extend (m := 64) 4#12) 0 0#1 = 0x1004#64 := rfl
+    have hbit1 : (BitVec.access 0x1004#64 1 == 1#1) = false := rfl
+    have hbit0 : (BitVec.access (sentryAt 0x1000#64).address 0 == 0#1) = true := rfl
+    rw [hpc]
+    simp only [hbit1, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, Bool.false_eq_true, ↓reduceIte]
+    rw [readReg_eval (testState_get_PCC 0x1000#64)]; dsimp only
+    rw [readReg_eval (testState_get_nextPC 0x1000#64)]; dsimp only
+    have hset1 : (setCapAddr pccCap 4#64) s0 = EStateM.Result.ok (true, { pccCap with address := 4#64 }) s0 := rfl
+    rw [hset1]; dsimp only
+    simp only [sail_assert, PreSail.sail_assert, capIsSealed, Functions.not, pccCap, root_cap, null_cap,
+               Bool.not_false, ↓reduceIte, Pure.pure, EStateM.pure]
+    rw [wY_bits_zreg_eval _ s0]; dsimp only
+    rw [set_next_pc_eval 0x1004#64 s0]; dsimp only
+    simp only [hbit0, ↓reduceIte]
+    have hset2 : (setCapAddrChecked (unsealCap (sentryAt 0x1000#64)) 0x1004#64 false) s1 =
+        EStateM.Result.ok escaped s1 := rfl
+    rw [hset2]; dsimp only
+    rw [set_next_pcc_eval escaped s1 (by decide)]
+  have hpost := hspec (testAuth 0x1000#64) s0 4#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5) s0 _ s2 hinv hrun
+  have hnpcc : s2.regs.get? Register.nextPCC = some escaped := by
+    unfold s2; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hbad := hpost.1 Register.nextPCC escaped hnpcc
+  rcases hbad with hhold | ⟨himm0, _⟩
+  · have ⟨hsealed, _⟩ := testAuth_global_must_keep_sentry hhold rfl rfl
+    cases hsealed
+  · cases himm0
+
+/-! ### 5. Bug 4 — `YADDRW` Missing `capIsSealed` Tag-Clear (Monotonicity) -/
+
+/-- **BUGGY `YADDRW`**: uses `setCapAddr` directly instead of `setCapAddrChecked`, allowing
+    unprivileged code to rewrite the address of a sealed capability without clearing its tag! -/
+def execute_YADDRW_buggy (rd : regidx) (rs1 : regidx) (rs2 : regidx) : SailM ExecutionResult := do
+  let (_, escaped) ← setCapAddr (← rY_bits rs1) (← rX_bits rs2)
+  wY_bits rd escaped
+  pure RETIRE_SUCCESS
+
+/-- **Regression Test 4**: Our Monotonicity theorem (`UnprivInv`) is **FORMALLY FALSE**
+    on `execute_YADDRW_buggy`! -/
+theorem buggy_yaddrw_caught :
+    ¬ (∀ (Auth : AuthoritySet) (s0 : State) (rd rs1 rs2 : regidx),
+        PreservesInv (UnprivInv Auth s0) (execute_YADDRW_buggy rd rs1 rs2) (fun _ => True)) := by
+  intro hspec
+  let s0 := testState 0x1000#64
+  have hinv := testState_unprivInv 0x1000#64 rfl
+  let escaped := { sentryAt 0x1000#64 with address := 0x2000#64 }
+  let s1 := { s0 with regs := s0.regs.insert Register.x3 escaped }
+  have hrun : (execute_YADDRW_buggy (regidx.Regidx 3#5) (regidx.Regidx 1#5) (regidx.Regidx 2#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s1 := by
+    unfold execute_YADDRW_buggy
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    rw [rY_bits_x1_testState 0x1000#64]
+    dsimp only
+    rw [rX_bits_x2_testState 0x1000#64]
+    dsimp only
+    have hset : (setCapAddr (sentryAt 0x1000#64) 0x2000#64) s0 = EStateM.Result.ok (true, escaped) s0 := rfl
+    rw [hset]
+    rfl
+  have hpost := (hspec (testAuth 0x1000#64) s0 (regidx.Regidx 3#5) (regidx.Regidx 1#5) (regidx.Regidx 2#5)
+    s0 _ s1 hinv hrun).1
+  have hx3 : s1.regs.get? Register.x3 = some escaped := by
+    unfold s1; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hbad := hpost.1 Register.x3 escaped hx3
+  have ⟨_, haddr⟩ := testAuth_global_must_keep_sentry hbad rfl rfl
+  cases haddr
+
+/-! ### 6. Bug 5 — `YHIW` Forging Tag on Reserved / Malformed Metadata (Well-Formedness) -/
+
+/-- **BUGGY `YHIW`**: changes `bitsToCap false (hi +++ lo)` to `bitsToCap true (hi +++ lo)`,
+    allowing unprivileged code to write arbitrary upper 64 bits (including non-zero reserved bits)
+    with `tag = true`! -/
+def execute_YHIW_buggy (rd : regidx) (rs1 : regidx) (rs2 : regidx) : SailM ExecutionResult := do
+  let lo ← rX_bits rs1
+  let hi ← rX_bits rs2
+  -- BUG INJECTED HERE: `true` instead of `false`!
+  let newCap := bitsToCap true (hi +++ lo)
+  wY_bits rd newCap
+  pure RETIRE_SUCCESS
+
+/-- **Regression Test 5**: Our Capability Well-Formedness theorem (`PreservesWF`) is
+    **FORMALLY FALSE** on `execute_YHIW_buggy` — starting from a 100% well-formed state,
+    it produces a tagged capability with non-zero reserved bits / malformed metadata! -/
+theorem buggy_yhiw_breaks_well_formedness :
+    ¬ (∀ (rd rs1 rs2 : regidx), PreservesWF (execute_YHIW_buggy rd rs1 rs2) (fun _ => True)) := by
+  intro hspec
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert
+        Register.x2 { null_cap with address := BitVec.allOnes 64 } }
+  have hwf0 : StateWellFormed s0 := by
+    intro r v hget
+    unfold s0 at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget
+    split at hget
+    · rename_i h; have hr : Register.x2 = r := eq_of_beq h; subst hr; cases hget
+      intro ht; cases ht
+    · simp at hget
+  let forged := bitsToCap true (BitVec.allOnes 64 +++ 0#64)
+  let s1 := { s0 with regs := s0.regs.insert Register.x1 forged }
+  have hrun : (execute_YHIW_buggy (regidx.Regidx 1#5) (regidx.Regidx 0#5) (regidx.Regidx 2#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s1 := by
+    unfold execute_YHIW_buggy
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    have hlo : (rX_bits (regidx.Regidx 0#5)) s0 = EStateM.Result.ok 0#64 s0 := rfl
+    have hhi : (rX_bits (regidx.Regidx 2#5)) s0 = EStateM.Result.ok (BitVec.allOnes 64) s0 := by
+      change (EStateM.bind (readReg Register.x2) (fun a => EStateM.pure (regval_from_reg a))) s0 = _
+      simp only [EStateM.bind, EStateM.pure]
+      have hx2 : s0.regs.get? Register.x2 = some { null_cap with address := BitVec.allOnes 64 } := by
+        unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp
+      rw [readReg_eval hx2]
+      rfl
+    rw [hlo]
+    dsimp only
+    rw [hhi]
+    rfl
+  have hwf' := (hspec (regidx.Regidx 1#5) (regidx.Regidx 0#5) (regidx.Regidx 2#5) s0 _ s1 hwf0 hrun).1
+  have hx1 : s1.regs.get? Register.x1 = some forged := by
+    unfold s1; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hmal : capIsMalformed forged = false := hwf' Register.x1 forged hx1 rfl
+  have hmal_true : capIsMalformed forged = true := by decide
+  rw [hmal_true] at hmal
+  cases hmal
+
+end CheriProofs.RegressionTests

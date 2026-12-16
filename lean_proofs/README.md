@@ -21,6 +21,7 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
 | 2 | **Memory Access Authorization** | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `cap_mem_standard_errors_spec` |
 | 3 | **Reachable Capability Monotonicity** | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity` | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`) |
 | 4 | **System Register Isolation** | CHERI-MIPS Property 3 | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`) |
+| 5 | **Sentry Invocation Discipline** | CHERI-MIPS / Morello sentry transitions | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`) |
 
 ### What Each Property Means in Plain English
 
@@ -54,6 +55,12 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
    capability CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, `sepc_y`, `mscratch_y`,
    `sscratch_y`, `mtidc`, `stidc`, `utidc`) strictly unchanged.
 
+5. **Sentry Invocation Discipline (`UnprivInvOrSentry`)**:
+   With **no** `hsentry` assumption on `Auth`, `JALR_capmode` keeps every GPR and `ddc`
+   inside `Auth` and can only install an unsealed sentry into `nextPCC` when `imm = 0`,
+   the sentry's address is even (`address[0] = 0`), and `nextPCC.address` equals the
+   sentry's exact unchanged address.
+
 ---
 
 ## Module Structure
@@ -79,14 +86,18 @@ The proofs are organized in clean, novice-friendly layers:
   closed-loop store theorems (`stored_cap_well_formed`, `stored_cap_bounded_by_auth`),
   and proofs for all 9 capability memory instructions.
 - **`CheriProofs/Monotonicity.lean`**: Per-instruction well-formedness, monotonicity,
-  and CSR isolation proofs for all unprivileged CHERI instructions imported directly
-  from `LeanRV64D.RiscvInstsEnd`.
+  sentry invocation discipline (`UnprivInvOrSentry`), and CSR isolation proofs for all
+  unprivileged CHERI instructions imported directly from `LeanRV64D.RiscvInstsEnd`.
 - **`CheriProofs/MainTheorems.lean`**: Top-level single-step and multi-step trace
-  theorems combining all four properties.
+  theorems combining all properties.
+- **`CheriProofs/RegressionTests.lean`**: Bug-injection regression suite proving the
+  formal negation (`¬ ...`) of our security theorems on 5 realistic buggy instruction
+  variants (3 `JALR_capmode` tag-escape bugs, `YADDRW` sealed mutation, and `YHIW`
+  reserved-bit / malformed forgery).
 
 ---
 
-## Explicit Assumptions (Honest Trusted Computing Base)
+## Explicit Assumptions & Scope vs. CHERI-MIPS / Morello
 
 Following Morello (ESOP 2022), all assumptions are stated explicitly as Lean `structure`
 parameters rather than hidden `axiom`s:
@@ -104,21 +115,37 @@ parameters rather than hidden `axiom`s:
    permission encoding/legalization, `packPerms`/`unpackPerms`, `capIsSubset`, sealing,
    address representability, and register/CSR/memory rules — is proved directly in Lean.
 
+### Remaining Scope Differences vs. Full CHERI-MIPS / Arm Morello Proofs
+
+- **Full-ISA step coverage**: CHERI-MIPS (S&P 2020) and Arm Morello (ESOP 2022) cover
+  the entire top-level `step` function (instruction fetch, decode, all base integer/FP/CSR/
+  system instructions, and exception entry/return). This suite currently covers the 45
+  unprivileged CHERI operations (`CheriUnprivOp`), not yet base non-CHERI RV64D
+  instructions, `ext_fetch_check_pc`, or `execute_CSR` / `ASR` gating.
+- **Explicit byte+tag memory model**: CHERI-MIPS and Morello thread an explicit
+  byte+tag memory state and inspect emitted `Read_mem`/`Write_mem` traces; here memory
+  reads are axiomatized via `MemoryAuthorityBounded Auth` and writes are checked via
+  `cap_mem_access_authorised_spec` + `stored_cap_well_formed` / `stored_cap_bounded_by_auth`.
+- **Discharging `CheriCompressionProps`**: Morello verified bounds compression
+  monotonicity via Sail's SMT backend; discharging `CheriCompressionProps` via SMT or
+  `bv_decide` remains future work.
+
 ---
 
-## Building and Verifying
+## Building and Running Regression Tests
 
 Prerequisites:
 1. Build the Sail-generated `Lean_RV64D` model in `../build/model/Lean_RV64D`.
-2. Build the proofs:
+2. Build and run the full proof + bug-detection regression harness:
+
+```bash
+cd lean_proofs
+./tests/test_bug_detection.sh
+```
+
+Or build directly with Lake:
 
 ```bash
 cd lean_proofs
 lake build CheriProofs
-```
-
-To verify zero `sorry`s and inspect axioms:
-
-```bash
-rg -n "sorry" CheriProofs/
 ```
