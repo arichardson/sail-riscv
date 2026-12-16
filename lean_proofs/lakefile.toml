@@ -1,0 +1,10 @@
+name = "cheri_proofs"
+defaultTargets = ["CheriProofs"]
+moreLeanArgs = ["--tstack=400000"]
+
+[[require]]
+name = "Lean_RV64D"
+path = "../build/model/Lean_RV64D"
+
+[[lean_lib]]
+name = "CheriProofs"
