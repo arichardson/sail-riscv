@@ -4,8 +4,8 @@ This standalone Lean 4 project formalizes the core architectural security proper
 of the **CHERI-Alliance Sail RISC-V (RV64D)** model (`Lean_RV64D`), reproducing the
 headline theorems from the landmark CHERI formal verification publications:
 
-- **CHERI-MIPS (IEEE S&P 2020)** — Nienhuis et al., *"Rigorous Engineering for Hardware Security: Formal Modelling and Proof in the CHERI Design and Implementation Process"*
-- **Arm Morello (ESOP 2022)** — Bauereiss et al., *"Verified Security for the Morello Capability-Enhanced Prototype Arm Architecture"* (`CTSRD-CHERI/sail-morello-proofs`)
+- **CHERI-MIPS (IEEE S&P 2020)** — Nienhuis et al., _"Rigorous Engineering for Hardware Security: Formal Modelling and Proof in the CHERI Design and Implementation Process"_
+- **Arm Morello (ESOP 2022)** — Bauereiss et al., _"Verified Security for the Morello Capability-Enhanced Prototype Arm Architecture"_ (`CTSRD-CHERI/sail-morello-proofs`)
 
 Every theorem is proved **directly against the Sail-generated Lean 4 model** (`Lean_RV64D`,
 generated from the CHERI-Alliance Sail sources with zero hand-translated models and zero
@@ -15,13 +15,13 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
 
 ## The Four Verified Security Properties
 
-| # | Property | Published Reference | Main Theorem(s) |
-|---|----------|---------------------|-----------------|
-| 1 | **Capability Well-Formedness** | CHERI-MIPS / Morello invariant | `cheri_trace_well_formed` (`StateWellFormed`) |
-| 2 | **Memory Access Authorization** | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `cap_mem_standard_errors_spec` |
-| 3 | **Reachable Capability Monotonicity** | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity` | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`) |
-| 4 | **System Register Isolation** | CHERI-MIPS Property 3 | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`) |
-| 5 | **Sentry Invocation Discipline** | CHERI-MIPS / Morello sentry transitions | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`) |
+| #   | Property                              | Published Reference                                    | Main Theorem(s)                                                  |
+| --- | ------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
+| 1   | **Capability Well-Formedness**        | CHERI-MIPS / Morello invariant                         | `cheri_trace_well_formed` (`StateWellFormed`)                    |
+| 2   | **Memory Access Authorization**       | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `cap_mem_standard_errors_spec` |
+| 3   | **Reachable Capability Monotonicity** | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`)        |
+| 4   | **System Register Isolation**         | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`)              |
+| 5   | **Sentry Invocation Discipline**      | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)             |
 
 ### What Each Property Means in Plain English
 
@@ -35,6 +35,7 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
    `StoreCondCap`, `AMOSwapCap`, `C_LYSP`, `C_LY`, `C_SYSP`, `C_SY`) translates an
    address or touches memory, `cap_mem_access_authorised` guarantees that the
    authorizing capability is:
+
    - tagged (`tag = true`),
    - well-formed (`capIsMalformed = false`),
    - unsealed (`capIsSealed = false`),
@@ -45,6 +46,7 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
    Given any initial downward-closed authority set `Auth` (for example, `derivableFrom S`
    for the capabilities initially reachable to an unprivileged compartment), no sequence
    of unprivileged CHERI instructions can ever:
+
    - forge a capability tag,
    - widen `[base, top]` bounds,
    - gain architectural, global (`G`), or software-defined permissions, or
@@ -135,6 +137,7 @@ parameters rather than hidden `axiom`s:
 ## Building and Running Regression Tests
 
 Prerequisites:
+
 1. Build the Sail-generated `Lean_RV64D` model in `../build/model/Lean_RV64D`.
 2. Build and run the full proof + bug-detection regression harness:
 
