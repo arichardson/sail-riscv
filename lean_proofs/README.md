@@ -13,24 +13,28 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
 
 ---
 
-## The Four Verified Security Properties
+## Verified Security Properties
 
-| #   | Property                              | Published Reference                                    | Main Theorem(s)                                                  |
-| --- | ------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
-| 1   | **Capability Well-Formedness**        | CHERI-MIPS / Morello invariant                         | `cheri_trace_well_formed` (`StateWellFormed`)                    |
-| 2   | **Memory Access Authorization**       | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `cap_mem_standard_errors_spec` |
-| 3   | **Reachable Capability Monotonicity** | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`)        |
-| 4   | **System Register Isolation**         | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`)              |
-| 5   | **Sentry Invocation Discipline**      | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)             |
+| #   | Property                                | Published Reference                                    | Main Theorem(s)                                                                  |
+| --- | --------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| 1   | **Capability Well-Formedness**          | CHERI-MIPS / Morello invariant                         | `cheri_trace_well_formed` (`StateWellFormed`), `DestCapWF` (input-agnostic)      |
+| 2   | **Memory Access Authorization**         | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `ext_data_get_addr_cbo_inval_spec`, fetch/PTEs |
+| 3   | **Reachable Capability Monotonicity**   | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`), `AllCapsBoundedBy`    |
+| 4   | **System Register Isolation & ASR**     | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_*`           |
+| 5   | **Sentry Invocation Discipline**        | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)                             |
+| 6   | **CSR, `mtvec`/`stvec`, & Trap Safety** | CHERI-RISC-V privileged CSRs & traps                   | `write_ylen_csr_*`, `set_mtvec*`, `prepare_trap_vector_*`, `get_mepc_y_*`        |
 
 ### What Each Property Means in Plain English
 
-1. **Capability Well-Formedness (`StateWellFormed`)**:
+1. **Capability Well-Formedness (`StateWellFormed` & input-agnostic `DestCapWF`)**:
    No tagged capability in any general-purpose register (`x1`–`x31`), `PCC`, `nextPCC`,
    `ddc`, or capability CSR can ever have malformed bounds, malformed permission bits,
    or non-zero reserved bits — unless there was a fault in the memory subsystem.
+   Furthermore, `DestCapWF` proves that instructions like `YSEALE`, `YMODEW`, `YPERMC`,
+   `YADDRW`, and `YHIW` write well-formed results **without** assuming well-formed inputs
+   (catching missing `capIsMalformed` checks on malformed tagged sources).
 
-2. **Memory Access Authorization (`CapMemAuthorised`)**:
+2. **Memory Access Authorization (`CapMemAuthorised`, CBO/Fetch, and PTEs)**:
    Before any capability memory instruction (`LoadCapImm`, `LoadResCap`, `StoreCapImm`,
    `StoreCondCap`, `AMOSwapCap`, `C_LYSP`, `C_LY`, `C_SYSP`, `C_SY`) translates an
    address or touches memory, `cap_mem_access_authorised` guarantees that the
@@ -42,7 +46,13 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
    - permitted for the access (`R` for loads, `W` for stores, both for atomics), and
    - in-bounds (`base ≤ vaddr` and `vaddr + cap_size ≤ top`).
 
-3. **Reachable Capability Monotonicity (`StateBoundedBy Auth`)**:
+   In addition, `IntegrityAndMemChecks` verifies zero-length CBO rejection
+   (`anyByteInCapBounds_zero_len_false`), whole-line `cbo.inval` bounds
+   (`ext_data_get_addr_cbo_inval_spec`), instruction fetch integrity
+   (`cheri_fetch_addr_check_ok_spec`), PTE `AMOSwapCap` read+write checks and fault
+   priority (`pte_permission_ok_*`), and `AMOSwapCap` trap-before-write ordering.
+
+3. **Reachable Capability Monotonicity (`StateBoundedBy Auth` & `AllCapsBoundedBy Auth`)**:
    Given any initial downward-closed authority set `Auth` (for example, `derivableFrom S`
    for the capabilities initially reachable to an unprivileged compartment), no sequence
    of unprivileged CHERI instructions can ever:
@@ -52,16 +62,25 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
    - gain architectural, global (`G`), or software-defined permissions, or
    - mutate a sealed capability's address or sealing status.
 
-4. **System Register Isolation (`PrivCsrsEq s0`)**:
+4. **System Register Isolation & `ASR` Enforcement (`PrivCsrsEq s0` & `check_CSR_ASR`)**:
    Every unprivileged CHERI instruction and finite trace leaves all 9 privileged
    capability CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, `sepc_y`, `mscratch_y`,
-   `sscratch_y`, `mtidc`, `stidc`, `utidc`) strictly unchanged.
+   `sscratch_y`, `mtidc`, `stidc`, `utidc`) strictly unchanged, and `check_CSR_ASR`
+   requires `canASR PCC = true` for privileged CSRs (`mtvec`, `stvec`, `mepc`, `sepc`,
+   `mscratch`, `sscratch`).
 
 5. **Sentry Invocation Discipline (`UnprivInvOrSentry`)**:
    With **no** `hsentry` assumption on `Auth`, `JALR_capmode` keeps every GPR and `ddc`
    inside `Auth` and can only install an unsealed sentry into `nextPCC` when `imm = 0`,
    the sentry's address is even (`address[0] = 0`), and `nextPCC.address` equals the
    sentry's exact unchanged address.
+
+6. **CSR, `mtvec`/`stvec`, & Trap-Vector Safety (`CsrAndTraps`)**:
+   All 10 YLEN CSR writes (`write_ylen_csr` and `write_ylen_csr_with_xlen`), `set_mtvec*`,
+   `set_stvec*`, `set_mepc_y`/`get_mepc_y`, and `prepare_trap_vector` preserve
+   `StateWellFormed` and `AllCapsBoundedBy Auth` (with `prepare_trap_vector_bounded`
+   explicitly surfacing the unsealed + representability precondition that
+   `tvec_y_vector_range_check` must establish on `mtvec_y`/`stvec_y`).
 
 ---
 
@@ -92,10 +111,23 @@ The proofs are organized in clean, novice-friendly layers:
   unprivileged CHERI instructions imported directly from `LeanRV64D.RiscvInstsEnd`.
 - **`CheriProofs/MainTheorems.lean`**: Top-level single-step and multi-step trace
   theorems combining all properties.
+- **`CheriProofs/CsrAndTraps.lean`**: Full-state (`AllCapsBoundedBy`) well-formedness
+  and monotonicity for `mtvec`/`stvec` (`tvec_y_vector_range_check`, `legalize_tvec_y`,
+  `set_mtvec*`, `set_stvec*`), `prepare_trap_vector`, `mepc`/`sepc` read/write alignment,
+  all 10 YLEN CSRs (`write_ylen_csr`, `write_ylen_csr_with_xlen`), `check_CSR_ASR`, and
+  `is_CSR_defined` gating for `ddc`/`*tidc`.
+- **`CheriProofs/IntegrityAndMemChecks.lean`**: Input-agnostic destination
+  well-formedness (`DestCapWF` for `YSEALE`, `YMODEW`, `YPERMC`, `YADDRW`, `YHIW`),
+  RV64 permission legalization (`SL → C ∧ W`), malformed `G`/`SDP` zeroing, `LG` load
+  restriction, zero-length CBO rejection, whole-line `cbo.inval` and fetch checks,
+  `pte_permission_ok` (`AMOSwapCap` + U-bit fault priority), and `AMOSwapCap`
+  trap-before-write ordering.
 - **`CheriProofs/RegressionTests.lean`**: Bug-injection regression suite proving the
-  formal negation (`¬ ...`) of our security theorems on 5 realistic buggy instruction
-  variants (3 `JALR_capmode` tag-escape bugs, `YADDRW` sealed mutation, and `YHIW`
-  reserved-bit / malformed forgery).
+  formal negation (`¬ ...`) of our security theorems on 12 realistic / historical buggy
+  variants (3 `JALR_capmode` tag escapes, `YADDRW` sealed mutation, `YHIW` forgery,
+  PR #58 `YSEALE` malformed, `30c6654` `YMODEW` malformed, PR #51 zero-length CBO,
+  PR #44 `AMOSwapCap` PTE bypass, PR #34 malformed `G`/`SDP`, PR #43 `Zylg SL`, and
+  `mtvec` / real `prepare_trap_vector` unrepresentable bounds corruption).
 
 ---
 
@@ -121,9 +153,10 @@ parameters rather than hidden `axiom`s:
 
 - **Full-ISA step coverage**: CHERI-MIPS (S&P 2020) and Arm Morello (ESOP 2022) cover
   the entire top-level `step` function (instruction fetch, decode, all base integer/FP/CSR/
-  system instructions, and exception entry/return). This suite currently covers the 45
-  unprivileged CHERI operations (`CheriUnprivOp`), not yet base non-CHERI RV64D
-  instructions, `ext_fetch_check_pc`, or `execute_CSR` / `ASR` gating.
+  system instructions, and exception entry/return). This suite covers all 45 unprivileged
+  CHERI instructions (`CheriUnprivOp`), all 10 YLEN CSR handlers, `mtvec`/`stvec` and
+  `prepare_trap_vector`, `cbo.inval`/fetch checks, and CHERI PTE checks, but not yet
+  base non-CHERI RV64D integer/FP instructions or full `step` decode wiring.
 - **Explicit byte+tag memory model**: CHERI-MIPS and Morello thread an explicit
   byte+tag memory state and inspect emitted `Read_mem`/`Write_mem` traces; here memory
   reads are axiomatized via `MemoryAuthorityBounded Auth` and writes are checked via

@@ -12,7 +12,7 @@
   Because Lean proves `¬ (SecurityProperty buggy_inst)`, it is **mathematically impossible**
   for ANY proof script to verify the buggy instruction against our theorem statement.
 
-  The 5 injected bug classes covered here:
+  The 12 injected / historical bug classes covered here:
   1. **JALR Tag Escape (missing `setCapAddrChecked`)**:
      Replacing `setCapAddrChecked newPCC newPC false` with `(← setCapAddr newPCC newPC).2`
      allows a tagged sealed capability to have its address mutated without clearing its tag.
@@ -34,9 +34,35 @@
      Changing `bitsToCap false (hi +++ lo)` to `bitsToCap true (hi +++ lo)` lets unprivileged
      code forge a tagged capability with non-zero reserved bits and malformed metadata.
      → Refutes `PreservesWF` (`StateWellFormed`).
+  6. **PR #58 (`f0d34b2`, `YSEALE` missing `capIsMalformed`)**:
+     Dropping `|| capIsMalformed rs2_cap` lets `YSEALE` write a tagged malformed capability.
+     → Refutes `DestCapWF`.
+  7. **`30c6654` (`YMODEW` missing `capIsMalformed`)**:
+     Dropping `|| capIsMalformed rs1_cap` lets `YMODEW` write a tagged malformed capability.
+     → Refutes `DestCapWF`.
+  8. **PR #51 (`bba5483`, `anyByteInCapBounds` zero-length CBO bug)**:
+     Omitting `(top > base)` lets a zero-length capability authorize a CBO instruction.
+     → Refutes `anyByteInCapBounds_zero_len_false`.
+  9. **PR #44 (`f7877ca`, `AMOSwapCap` PTE `else if` bypass)**:
+     Making the `isTaggedWrite` and `isTaggedRead` branches mutually exclusive lets
+     `AMOSwapCap` (`ReadWrite (Tagged, Tagged)`) skip the `YR = 0` read check.
+     → Refutes `pte_permission_ok_amoswap_checks_read`.
+  10. **PR #34 (`9c444d1`, `getCapPermsLegalized` malformed `G`/`SDP` leak)**:
+      Returning raw `c.g`/`c.sd_perms` when malformed leaks non-zero `G`/`SDP` bits.
+      → Refutes `getCapPermsLegalized_malformed_zero`.
+  11. **PR #43 (`18d83f1`, `Zylg SL` permission legalization bug)**:
+      Gating `SL` only on `C` instead of `C ∧ W` allows `SL = true` with `W = false`.
+      → Refutes `legalizePermsAndMode_64_rules`.
+  12. **`mtvec` / `prepare_trap_vector` Unrepresentable Bounds Corruption**:
+      Demonstrates directly on the REAL `prepare_trap_vector` (which blindly copies
+      `{ tvec with address := addr }` without `setCapAddrChecked`) that omitting
+      `tvec_y_vector_range_check` lets a vectored interrupt corrupt tagged `nextPCC`
+      bounds from `[0, 0x100)` to `[0x4000, 0x4100)` — refuting `AllCapsBoundedBy Auth`!
 -/
 
 import CheriProofs.MainTheorems
+import CheriProofs.CsrAndTraps
+import CheriProofs.IntegrityAndMemChecks
 
 open Sail
 open Sail.ConcurrencyInterfaceV1
@@ -535,5 +561,336 @@ theorem buggy_yhiw_breaks_well_formedness :
   have hmal_true : capIsMalformed forged = true := by decide
   rw [hmal_true] at hmal
   cases hmal
+
+/-! ### 7. Bug 6 — PR #58 (`f0d34b2`): `YSEALE` Missing `capIsMalformed` Check -/
+
+/-- A tagged, unsealed capability with non-zero reserved bit `reserved_0 = 1#15` (`capIsMalformed = true`). -/
+private def malformedTaggedCap : Capability :=
+  { root_cap with reserved_0 := 1#15 }
+
+/-- **BUGGY `YSEALE` (pre-PR #58 `f0d34b2`)**: omits `|| capIsMalformed rs2_cap`! -/
+def execute_YSEALE_buggy_pr58 (rd : regidx) (rs2 : regidx) : SailM ExecutionResult := do
+  let rs2_cap ← rY_bits rs2
+  let sealed_cap := sealCap (clearTagIf rs2_cap (capIsSealed rs2_cap))
+  wY_bits rd sealed_cap
+  pure RETIRE_SUCCESS
+
+/-- **Regression Test 6 (PR #58)**: `DestCapWF` is **FORMALLY FALSE** on `execute_YSEALE_buggy_pr58`! -/
+theorem buggy_yseale_malformed_caught :
+    ¬ (∀ (rd rs2 : regidx), DestCapWF rd (execute_YSEALE_buggy_pr58 rd rs2)) := by
+  intro hspec
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert Register.x1 malformedTaggedCap }
+  let resCap := sealCap malformedTaggedCap
+  let s1 : State := { s0 with regs := s0.regs.insert Register.x2 resCap }
+  have hrun : (execute_YSEALE_buggy_pr58 (regidx.Regidx 2#5) (regidx.Regidx 1#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s1 := by
+    unfold execute_YSEALE_buggy_pr58
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    have hx1 : (rY_bits (regidx.Regidx 1#5)) s0 = EStateM.Result.ok malformedTaggedCap s0 := by
+      unfold rY_bits rY rX_full
+      exact readReg_eval (by unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp)
+    rw [hx1]; dsimp only
+    rfl
+  have hr : (rY_bits (regidx.Regidx 2#5)).run s1 = EStateM.Result.ok resCap s1 := by
+    unfold rY_bits rY rX_full EStateM.run
+    exact readReg_eval (by unfold s1; rw [Std.ExtDHashMap.get?_insert]; simp)
+  have hwf := hspec (regidx.Regidx 2#5) (regidx.Regidx 1#5) s0 RETIRE_SUCCESS s1 hrun resCap s1 hr
+  have hmal : capIsMalformed resCap = false := hwf rfl
+  have hmal_true : capIsMalformed resCap = true := by decide
+  rw [hmal_true] at hmal; cases hmal
+
+/-! ### 8. Bug 7 — `30c6654`: `YMODEW` Missing `capIsMalformed` Check -/
+
+/-- **BUGGY `YMODEW` (pre-`30c6654`)**: omits `|| capIsMalformed rs1_cap`! -/
+def execute_YMODEW_buggy_30c6654 (rd : regidx) (rs1 : regidx) (rs2 : regidx) :
+    SailM ExecutionResult := do
+  let rs1_cap ← rY_bits rs1
+  let mode := pointer_mode_encdec_backwards (BitVec.access (← rX_bits rs2) 0)
+  let hasMode ← canX rs1_cap
+  let newCap ←
+    if hasMode then setCapMode (clearTagIf rs1_cap (capIsSealed rs1_cap)) mode
+    else pure (clearTagIf rs1_cap (capIsSealed rs1_cap))
+  wY_bits rd newCap
+  pure RETIRE_SUCCESS
+
+/-- **Regression Test 7 (`30c6654`)**: `DestCapWF` is **FORMALLY FALSE** on `execute_YMODEW_buggy_30c6654`! -/
+theorem buggy_ymodew_malformed_caught :
+    ¬ (∀ (rd rs1 rs2 : regidx), DestCapWF rd (execute_YMODEW_buggy_30c6654 rd rs1 rs2)) := by
+  intro hspec
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert Register.x1 malformedTaggedCap }
+  let s1 : State := { s0 with regs := s0.regs.insert Register.x2 malformedTaggedCap }
+  have hrun : (execute_YMODEW_buggy_30c6654 (regidx.Regidx 2#5) (regidx.Regidx 1#5) (regidx.Regidx 0#5)).run s0 =
+      EStateM.Result.ok RETIRE_SUCCESS s1 := by
+    unfold execute_YMODEW_buggy_30c6654
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    have hx1 : (rY_bits (regidx.Regidx 1#5)) s0 = EStateM.Result.ok malformedTaggedCap s0 := by
+      unfold rY_bits rY rX_full
+      exact readReg_eval (by unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp)
+    have hx0 : (rX_bits (regidx.Regidx 0#5)) s0 = EStateM.Result.ok 0#64 s0 := rfl
+    have hcanX : (canX malformedTaggedCap) s0 = EStateM.Result.ok false s0 := by
+      unfold canX getArchPermsLegalized getArchPerms getCapPermsAndMode
+      have hm : capIsMalformed malformedTaggedCap = true := by decide
+      simp [hm, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, null_perms]
+    rw [hx1]; dsimp only
+    rw [hx0]; dsimp only
+    rw [hcanX]; dsimp only
+    rfl
+  have hr : (rY_bits (regidx.Regidx 2#5)).run s1 = EStateM.Result.ok malformedTaggedCap s1 := by
+    unfold rY_bits rY rX_full EStateM.run
+    exact readReg_eval (by unfold s1; rw [Std.ExtDHashMap.get?_insert]; simp)
+  have hwf := hspec (regidx.Regidx 2#5) (regidx.Regidx 1#5) (regidx.Regidx 0#5) s0 RETIRE_SUCCESS s1 hrun
+    malformedTaggedCap s1 hr
+  have hmal : capIsMalformed malformedTaggedCap = false := hwf rfl
+  have hmal_true : capIsMalformed malformedTaggedCap = true := by decide
+  rw [hmal_true] at hmal; cases hmal
+
+/-! ### 9. Bug 8 — PR #51 (`bba5483`): `anyByteInCapBounds` Zero-Length CBO Bug -/
+
+/-- **BUGGY `anyByteInCapBounds` (pre-PR #51 `bba5483`)**: omits `(top >b base)` check! -/
+def anyByteInCapBounds_buggy_pr51 (cap : Capability) (addr : BitVec 64) (size : Nat) : SailM Bool := do
+  sail_assert (size >b 0) "size > 0"
+  match ← getCapBounds cap with
+  | none => pure false
+  | some (base, top) =>
+    let a := BitVec.toNatInt addr
+    pure (((a <b (top : Int)) && ((a + (size : Int)) >b (base : Int))) || decodedBoundsInfinite base top)
+
+/-- Concrete zero-length capability with `base = top = 0x1000`. -/
+private def zeroLenCap : Capability :=
+  { root_cap with internal_exponent := false, E := 0, B := 0x1000#14, T := 0x1000#14, address := 0x1000#64 }
+
+/-- **Regression Test 8 (PR #51)**: `anyByteInCapBounds_zero_len_false` is **FORMALLY FALSE**
+    on `anyByteInCapBounds_buggy_pr51` — a 64-byte CBO at `0x0FF8` straddling the zero-length
+    capability `[0x1000, 0x1000)` erroneously returns `true`! -/
+theorem buggy_anyByteInCapBounds_zero_len_caught :
+    ¬ (∀ (cap : Capability) (addr : BitVec 64) (size base : Nat),
+        size > 0 → capBounds cap = some (base, base) → base < 2 ^ 64 →
+        ∀ s res s',
+          (anyByteInCapBounds_buggy_pr51 cap addr size).run s = EStateM.Result.ok res s' →
+          res = false) := by
+  intro hspec
+  have hcb : capBounds zeroLenCap = some (0x1000, 0x1000) := by decide
+  have hrun : (anyByteInCapBounds_buggy_pr51 zeroLenCap 0x0FF8#64 64).run default =
+      EStateM.Result.ok true default := by
+    unfold anyByteInCapBounds_buggy_pr51
+    simp only [Bind.bind, EStateM.run, EStateM.bind, sail_assert, PreSail.sail_assert,
+               show decide (64 > 0) = true by decide, ↓reduceIte, Pure.pure, EStateM.pure]
+    rw [getCapBounds_eq_of_capBounds zeroLenCap default 0x1000 0x1000 hcb]
+    simp only [EStateM.pure]
+    exact congrArg (fun b => EStateM.Result.ok b default) (by decide)
+  have hfalse := hspec zeroLenCap 0x0FF8#64 64 0x1000 (by decide) hcb (by decide) default true default hrun
+  cases hfalse
+
+/-! ### 10. Bug 9 — PR #44 (`f7877ca`): `AMOSwapCap` PTE `else if` Bypass -/
+
+/-- **BUGGY `pte_permission_ok` (pre-PR #44 `f7877ca`)**: makes `isTaggedWrite` and
+    `isTaggedRead` mutually exclusive via `else if`, so `AMOSwapCap` (`ReadWrite (Tagged, Tagged)`)
+    skips the read-side `YR`/`YRG` check! -/
+def pte_permission_ok_buggy_pr44
+    (ac : AccessType ext_access_type) (priv : Privilege) (mxr do_sum : Bool)
+    (pte : BitVec 8) (ext : Option (BitVec 10)) (ptw : ext_ptw) :
+    SailM (Bool × ext_ptw) := do
+  let non_cheri_page_ok :=
+    (← pte_rwxu_permission_ok ac priv mxr do_sum pte) &&
+    (plat_enable_dirty_update || (((_get_PTE_Flags_A pte) == 1#1) && (((_get_PTE_Flags_D pte) == 1#1) || Functions.not (isWriteAc ac))))
+  let pte_u_ok ← match (ac, priv) with
+    | (_, Privilege.User) => pure (_get_PTE_Flags_U pte == 1#1)
+    | (AccessType.InstructionFetch (), Privilege.Supervisor) => pure (_get_PTE_Flags_U pte == 0#1)
+    | (_, Privilege.Supervisor) => pure (_get_PTE_Flags_U pte == 0#1 || do_sum)
+    | (_, Privilege.Machine) => internal_error "buggy_pr44" 0 "m-mode"
+  let (cap_load_behaviour, cheri_page_fault) ← match ext with
+    | some ext =>
+      if (_get_Mstatus_YRGE (← readReg Register.mstatus)) == 0#1 then
+        pure (CapLoadBehaviour.CapLoadOk, none)
+      else
+        let pte_rvy := Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy ext)
+        -- BUG INJECTED HERE: `if isTaggedWrite ... else if isTaggedRead ...`!
+        if isTaggedWrite ac then
+          let cpf := if pte_u_ok && (_get_PTE_RVY_SVYRG_YW pte_rvy == 0#1)
+                     then some CheriPageAccess.CheriPage_St else none
+          pure (CapLoadBehaviour.CapLoadOk, cpf)
+        else if isTaggedRead ac then
+          match (_get_PTE_RVY_SVYRG_YR pte_rvy, _get_PTE_RVY_SVYRG_YRG pte_rvy) with
+          | (0#1, 0#1) => pure (CapLoadBehaviour.CapLoadClear, none)
+          | _ => pure (CapLoadBehaviour.CapLoadOk, none)
+        else pure (CapLoadBehaviour.CapLoadOk, none)
+    | none => pure (CapLoadBehaviour.CapLoadOk, none)
+  let ptw' := { ptw with cap_load_behaviour := cap_load_behaviour, cheri_page_fault := cheri_page_fault }
+  pure (non_cheri_page_ok && (cheri_page_fault == none), ptw')
+
+/-- **Regression Test 9 (PR #44)**: `pte_permission_ok_amoswap_checks_read` is **FORMALLY FALSE**
+    on `pte_permission_ok_buggy_pr44`! -/
+theorem buggy_amoswap_pte_elseif_caught :
+    ¬ (∀ (priv : Privilege) (mxr do_sum : Bool) (pte : BitVec 8) (ext : BitVec 10) (ptw : ext_ptw)
+        (s : State) (ok : Bool) (ptw' : ext_ptw) (s' : State),
+        (∃ ms, s.regs.get? Register.mstatus = some ms ∧ _get_Mstatus_YRGE ms = 1#1) →
+        _get_PTE_RVY_SVYRG_YR (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy ext)) = 0#1 →
+        _get_PTE_RVY_SVYRG_YRG (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy ext)) = 0#1 →
+        (pte_permission_ok_buggy_pr44
+          (AccessType.ReadWrite (ext_access_type.Tagged, ext_access_type.Tagged))
+          priv mxr do_sum pte (some ext) ptw).run s = EStateM.Result.ok (ok, ptw') s' →
+        ptw'.cap_load_behaviour = CapLoadBehaviour.CapLoadClear) := by
+  intro hspec
+  let ms : BitVec 64 := _update_Mstatus_YRGE 0#64 1#1
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert Register.mstatus ms }
+  let ptw0 : ext_ptw := { cap_load_behaviour := CapLoadBehaviour.CapLoadOk, cheri_page_fault := none }
+  let ext0 : BitVec 10 := 0#10
+  have hms : s0.regs.get? Register.mstatus = some ms := by
+    unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hrun : (pte_permission_ok_buggy_pr44
+      (AccessType.ReadWrite (ext_access_type.Tagged, ext_access_type.Tagged))
+      Privilege.User false false 0xFF#8 (some ext0) ptw0).run s0 =
+      EStateM.Result.ok (false, { cap_load_behaviour := CapLoadBehaviour.CapLoadOk,
+                                  cheri_page_fault := some CheriPageAccess.CheriPage_St }) s0 := by
+    unfold pte_permission_ok_buggy_pr44 pte_rwxu_permission_ok
+    simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
+               readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get,
+               EStateM.get, hms]
+    have h1 : (_get_Mstatus_YRGE ms == 0#1) = false := by decide
+    have h2 : isTaggedWrite (AccessType.ReadWrite (ext_access_type.Tagged, ext_access_type.Tagged)) = true := rfl
+    have h3 : (_get_PTE_Flags_U 0xFF#8 == 1#1) = true := by decide
+    have h4 : (_get_PTE_RVY_SVYRG_YW (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy ext0)) == 0#1) = true := by decide
+    simp only [h1, h2, h3, h4, Bool.false_eq_true, Bool.true_and, ↓reduceIte,
+               EStateM.bind, EStateM.pure]
+    rfl
+  have hclr := hspec Privilege.User false false 0xFF#8 ext0 ptw0 s0 false _ s0
+    ⟨ms, hms, by decide⟩ (by decide) (by decide) hrun
+  cases hclr
+
+/-! ### 11. Bug 10 — PR #34 (`9c444d1`): `getCapPermsLegalized` Malformed `G`/`SDP` Leak -/
+
+/-- **BUGGY `getCapPermsLegalized` (pre-PR #34 `9c444d1`)**: preserves raw `c.g` and `c.sd_perms`
+    when `capIsMalformed c = true` instead of zeroing them! -/
+def getCapPermsLegalized_buggy_pr34 (c : Capability) : SailM BitPerms := do
+  if capIsMalformed c then pure (packPerms null_perms c.g c.sd_perms)
+  else getCapPermsLegalized c
+
+/-- **Regression Test 10 (PR #34)**: `getCapPermsLegalized_malformed_zero` is **FORMALLY FALSE**
+    on `getCapPermsLegalized_buggy_pr34`! -/
+theorem buggy_getCapPermsLegalized_malformed_g_caught :
+    ¬ (∀ (c : Capability), capIsMalformed c = true →
+        ∀ s res s',
+          (getCapPermsLegalized_buggy_pr34 c).run s = EStateM.Result.ok res s' →
+          _get_BitPerms_G res = 0#1) := by
+  intro hspec
+  have hrun : (getCapPermsLegalized_buggy_pr34 malformedTaggedCap).run default =
+      EStateM.Result.ok (packPerms null_perms malformedTaggedCap.g malformedTaggedCap.sd_perms) default := by
+    unfold getCapPermsLegalized_buggy_pr34
+    have hm : capIsMalformed malformedTaggedCap = true := by decide
+    simp [hm, Pure.pure, EStateM.run, EStateM.pure]
+  have hg := hspec malformedTaggedCap (by decide) default _ default hrun
+  have hg1 : _get_BitPerms_G (packPerms null_perms malformedTaggedCap.g malformedTaggedCap.sd_perms) = 1#1 := by
+    decide
+  rw [hg1] at hg; cases hg
+
+/-! ### 12. Bug 11 — PR #43 (`18d83f1`): `Zylg SL` Permission Legalization Rule -/
+
+/-- **BUGGY `legalizePermsAndMode_64` (pre-PR #43 `18d83f1`)**: gates `SL` only on `C`
+    instead of `C ∧ W`! -/
+def legalizePermsAndMode_64_buggy_pr43 (p : ArchPerms) (m : PointerMode) :
+    ArchPerms × PointerMode :=
+  let (p', m') := legalizePermsAndMode_64 p m
+  ({ p' with SL := p.SL && p'.C }, m')
+
+/-- **Regression Test 11 (PR #43)**: `legalizePermsAndMode_64_rules` (`SL → C ∧ W`) is
+    **FORMALLY FALSE** on `legalizePermsAndMode_64_buggy_pr43`! -/
+theorem buggy_legalizePermsAndMode_sl_caught :
+    ¬ (∀ (p : ArchPerms) (m : PointerMode),
+        let r := legalizePermsAndMode_64_buggy_pr43 p m
+        r.1.SL = true → r.1.C = true ∧ r.1.W = true) := by
+  intro hspec
+  let pBad : ArchPerms :=
+    { R := true, W := false, C := true, X := false, LM := false, SL := true, LG := false, ASR := false }
+  have hcw := hspec pBad PointerMode.IntPtrMode (by decide)
+  have hw : (legalizePermsAndMode_64_buggy_pr43 pBad PointerMode.IntPtrMode).1.W = false := by decide
+  rw [hw] at hcw
+  cases hcw.2
+
+/-! ### 13. Bug 12 — `mtvec` / `prepare_trap_vector` Unrepresentable Bounds Corruption -/
+
+/-- Bounded small capability `[0x0000, 0x0100)` (`E = 0`) placed at `0x2FFD` (Vectored mode,
+    2 bytes below its representable limit `R = 0x3000`). -/
+private def smallEdgeMtvec : Capability :=
+  { root_cap with internal_exponent := false, E := 0, B := 0#14, T := 0x100#14, address := 0x2FFD#64 }
+
+/-- **Regression Test 12 (`mtvec` / REAL `prepare_trap_vector`)**:
+    Proves directly on the **REAL** `LeanRV64D.Functions.prepare_trap_vector` (which blindly
+    executes `set_next_pcc { tvec with address := addr }` WITHOUT calling `setCapAddrChecked`)
+    that WITHOUT `tvec_y_vector_range_check`'s representability invariant `hpre`, a vectored
+    interrupt (`cause = 1`, target `0x3000`) **silently corrupts the bounds of tagged `nextPCC`**
+    from `[0x0000, 0x0100)` to `[0x4000, 0x4100)` — **refuting `AllCapsBoundedBy Auth`!** -/
+theorem real_prepare_trap_vector_requires_mtvec_range_check :
+    ¬ (∀ (Auth : AuthoritySet) (p : Privilege) (c : BitVec 64),
+        PreservesInv (AllCapsBoundedBy Auth) (prepare_trap_vector p c) (fun _ => True)) := by
+  intro hspec
+  let Auth : AuthoritySet := derivableFrom (fun cap => cap = smallEdgeMtvec)
+  let s0 : State :=
+    { (default : State) with
+      regs := ((∅ : Std.ExtDHashMap Register RegisterType).insert
+        Register.mtvec_y smallEdgeMtvec).insert
+        Register.debug_mode_active false }
+  have hwf_m : capWellFormed smallEdgeMtvec := by intro _; decide
+  have hcb_m : capBounds smallEdgeMtvec = some (0, 0x100) := by decide
+  have hall0 : AllCapsBoundedBy Auth s0 := by
+    intro r v hget
+    unfold s0 at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget
+    split at hget
+    · rename_i h; have hr : Register.debug_mode_active = r := eq_of_beq h; subst hr; cases hget
+      trivial
+    · rw [Std.ExtDHashMap.get?_insert] at hget
+      split at hget
+      · rename_i h; have hr : Register.mtvec_y = r := eq_of_beq h; subst hr; cases hget
+        exact Or.inr ⟨smallEdgeMtvec, rfl,
+          capLeq_refl_of_wf hwf_m (fun _ => ⟨0, 0x100, hcb_m⟩)⟩
+      · simp at hget
+  -- Vectored interrupt cause = 1: `tvec_addr(0x2FFD, 0x8000...0001) = some 0x3000`.
+  let mcause1 : BitVec 64 := 0x8000000000000001#64
+  let corrupted : Capability := { smallEdgeMtvec with address := 0x3000#64 }
+  let s1 : State := { s0 with regs := s0.regs.insert Register.nextPCC corrupted }
+  have hrun : (prepare_trap_vector Privilege.Machine mcause1).run s0 =
+      EStateM.Result.ok 0x3000#64 s1 := by
+    unfold prepare_trap_vector
+    simp only [Bind.bind, EStateM.run, EStateM.bind]
+    have hmtv : (readReg Register.mtvec_y) s0 = EStateM.Result.ok smallEdgeMtvec s0 :=
+      readReg_eval (by unfold s0; simp [Std.ExtDHashMap.get?_insert])
+    have hdbg : (readReg Register.debug_mode_active) s0 = EStateM.Result.ok false s0 :=
+      readReg_eval (by unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp)
+    have hta : tvec_addr (Mk_Mtvec smallEdgeMtvec.address) mcause1 = some 0x3000#64 := by decide
+    have hconv : (convertInvalidAddrCap corrupted) s0 = EStateM.Result.ok corrupted s0 := by
+      unfold convertInvalidAddrCap
+      simp only [convertInvalidAddrBits, validAddr, bne_self_eq_false, Bool.false_and,
+                 Functions.not, Bool.not_false, Bool.true_or, Bool.or_true, Bool.and_true,
+                 andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, clearTagIf]
+      have hcb_c : capBounds corrupted = some (0x4000, 0x4100) := by decide
+      unfold capBoundsInfinite
+      simp only [Bind.bind, EStateM.bind]
+      rw [getCapBounds_eq_of_capBounds corrupted s0 0x4000 0x4100 hcb_c]
+      simp [decodedBoundsInfinite, Pure.pure, EStateM.pure]
+    rw [hmtv]; dsimp only
+    rw [hta]; dsimp only
+    simp only [EStateM.bind]
+    rw [hdbg]; dsimp only
+    simp only [Functions.not, Bool.not_false, ↓reduceIte, set_next_pcc, Bind.bind, EStateM.bind]
+    rw [hconv]; dsimp only
+    rfl
+  have hall1 := (hspec Auth Privilege.Machine mcause1 s0 0x3000#64 s1 hall0 hrun).1
+  have hnpcc : s1.regs.get? Register.nextPCC = some corrupted := by
+    unfold s1; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hhold := hall1 Register.nextPCC corrupted hnpcc
+  rcases hhold with huntag | ⟨src, hsrc, hle⟩
+  · cases huntag
+  · subst hsrc
+    obtain ⟨b1, t1, b2, t2, hb1, hb2, _, htle⟩ := (hle rfl).2.2.2.1
+    have hcb_c : capBounds corrupted = some (0x4000, 0x4100) := by decide
+    rw [hcb_c] at hb1; rw [hcb_m] at hb2
+    cases hb1; cases hb2
+    omega
 
 end CheriProofs.RegressionTests

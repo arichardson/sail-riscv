@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regression test harness for CheriProofs:
-#   1. Verifies all positive security theorems and all 5 formal bug-injection
+#   1. Verifies all positive security theorems and all 12 formal bug-injection
 #      counterexample proofs (`CheriProofs.RegressionTests`) build with 0 errors.
 #   2. Verifies there are 0 `sorry`s and 0 custom `axiom`s in `CheriProofs/`.
 #   3. Verifies Lean rejects `tests/jalr_bug_rejected.lean` (non-zero exit code)
@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROOF_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$PROOF_DIR"
 
-echo "=== [1/3] Building CheriProofs (positive proofs + 5 formal counterexample proofs) ==="
+echo "=== [1/3] Building CheriProofs (positive proofs + 12 formal counterexample proofs) ==="
 lake build CheriProofs
 
 echo "=== [2/3] Checking for forbidden sorry / axiom declarations ==="
