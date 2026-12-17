@@ -409,9 +409,7 @@ theorem execute_StoreCapImm_no_C_no_tag (rs2 rs1 : regidx) (imm : BitVec 12) (s 
   unfold execute_StoreCapImm at hrun
   rw [esm_bind_ok hga, esm_bind_ok hse] at hrun; dsimp only at hrun
   sail_step hrun => raw, s1a, hr2
-  have hs1a : s1a = s1 := by
-    unfold rY_bits rY rX_full at hr2; cases rs2; dsimp only at hr2
-    split at hr2; exact (pure_ok_iff.mp hr2).2.symm; all_goals exact (readReg_ok_elim hr2).2
+  have hs1a := stateEq_rY_bits rs2 s1 raw s1a hr2
   subst s1a; rw [esm_bind_ok hnoC] at hrun; simp only [pure_bind] at hrun
   sail_step hrun => rs2_cap, s1b, hls
   have ⟨hs1b, htag_f, _⟩ := legalizeStoredPermissions_spec _ auth_val s1 rs2_cap s1b hls; subst s1b
@@ -525,21 +523,13 @@ def pteUOk (ac : AccessType ext_access_type) (priv : Privilege) (do_sum : Bool) 
   | (_, Privilege.Supervisor) => (_get_PTE_Flags_U pte == 0#1) || do_sum
   | (_, Privilege.Machine) => false
 
-private theorem pte_rwxu_stateEq (ac : AccessType ext_access_type) (priv : Privilege) (mxr do_sum : Bool)
-    (pte : BitVec 8) {s s' : State} {b : Bool}
-    (h : (pte_rwxu_permission_ok ac priv mxr do_sum pte).run s = .ok b s') : s' = s := by
-  unfold pte_rwxu_permission_ok at h
-  cases ac with
-  | Cache c => cases c <;> cases priv <;> first | exact (pure_ok_iff.mp h).2.symm | exact absurd h internal_error_not_ok
-  | _ => cases priv <;> first | exact (pure_ok_iff.mp h).2.symm | exact absurd h internal_error_not_ok
-
 private theorem pte_u_ok_step (ac : AccessType ext_access_type) (priv : Privilege) (do_sum : Bool) (pte : BitVec 8)
-    {s s' : State} {b : Bool}
+    {file : String} {line : Int} {msg : String} {s s' : State} {b : Bool}
     (h : (match (ac, priv) with
       | (_, Privilege.User) => (Pure.pure (_get_PTE_Flags_U pte == 1#1) : SailM Bool)
       | (AccessType.InstructionFetch (), Privilege.Supervisor) => Pure.pure (_get_PTE_Flags_U pte == 0#1)
       | (_, Privilege.Supervisor) => Pure.pure ((_get_PTE_Flags_U pte == 0#1) || do_sum)
-      | (_, Privilege.Machine) => internal_error "cheri/cheri_vmem_pte_ext.sail" 27 "m-mode mem perm check").run s = .ok b s') :
+      | (_, Privilege.Machine) => internal_error file line msg).run s = .ok b s') :
     s' = s ∧ b = pteUOk ac priv do_sum pte := by
   cases priv with
   | Machine => exact False.elim (internal_error_not_ok h)
@@ -562,7 +552,7 @@ theorem pte_permission_ok_YRGE0_spec
       ((pte_u_ok && isTaggedWrite ac) = true → ok = false)) ∧
     (y = 1#1 → ptw'.cap_load_behaviour = .CapLoadOk ∧ ptw'.cheri_page_fault = none) := by
   unfold pte_permission_ok at hrun
-  sail_step hrun => _, s1, hrwx; rw [pte_rwxu_stateEq ac priv mxr do_sum pte hrwx] at hrun
+  sail_step hrun => _, s1, hrwx; rw [stateEq_pte_rwxu_permission_ok ac priv mxr do_sum pte _ _ _ hrwx] at hrun
   simp only [pure_bind] at hrun; sail_step hrun => _, s2, hu_ok
   have ⟨hs2, hu_eq⟩ := pte_u_ok_step ac priv do_sum pte hu_ok; subst s2; subst hu_eq
   simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
@@ -616,7 +606,7 @@ theorem pte_permission_ok_YRGE1_spec
     (isTaggedRead ac = true → yr = 1#1 → yrg = xYRG → ptw'.cap_load_behaviour = .CapLoadOk) ∧
     (isTaggedRead ac = true → yr = 1#1 → yrg ≠ xYRG → ptw'.cap_load_behaviour = .CapLoadTrap) := by
   unfold pte_permission_ok at hrun
-  sail_step hrun => _, s1, hrwx; rw [pte_rwxu_stateEq ac priv mxr do_sum pte hrwx] at hrun
+  sail_step hrun => _, s1, hrwx; rw [stateEq_pte_rwxu_permission_ok ac priv mxr do_sum pte _ _ _ hrwx] at hrun
   simp only [pure_bind] at hrun; sail_step hrun => _, s2, hu_ok
   have ⟨hs2, hu_eq⟩ := pte_u_ok_step ac priv do_sum pte hu_ok; subst s2; subst hu_eq
   simp only [bind_assoc] at hrun; sail_step hrun => ms', s3, hms'

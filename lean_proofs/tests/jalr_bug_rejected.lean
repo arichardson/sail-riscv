@@ -6,8 +6,8 @@
   This file MUST FAIL to typecheck (`lake env lean tests/jalr_bug_rejected.lean`
   must exit non-zero). It is executed by `tests/test_bug_detection.sh`.
   Note that `CheriProofs.RegressionTests` goes even further by proving the formal
-  negation (`¬ ...`) for all 5 injected bugs, guaranteeing NO proof script of any
-  kind can ever verify those buggy instructions.
+  negation (`¬ ...`) for all 17 injected / historical bugs, guaranteeing NO proof
+  script of any kind can ever verify those buggy instructions.
 -/
 
 import CheriProofs.RegressionTests
@@ -33,16 +33,6 @@ private theorem bind_unpriv_helper {α β : Type} {P : State → Prop} {Q : α �
     obtain ⟨hp1, hqa⟩ := hm s a s1 hp h
     exact hf a hqa s1 b s' hp1 hrun
 
-private theorem currentlyEnabled_Zca_preservesRegs :
-    PreservesRegs (currentlyEnabled extension.Ext_Zca) (fun _ => True) := by
-  have hc : PreservesRegs (currentlyEnabled extension.Ext_C) (fun _ => True) := by
-    rw [currentlyEnabled.eq_def]
-    refine PreservesRegs.andM (PreservesRegs.pure trivial) ?_
-    exact PreservesRegs.bind (PreservesRegs.readReg _) (fun _ _ => PreservesRegs.pure trivial)
-  rw [currentlyEnabled.eq_def]
-  refine PreservesRegs.andM (PreservesRegs.pure trivial) ?_
-  exact PreservesRegs.bind hc (fun _ _ => PreservesRegs.pure trivial)
-
 -- Every step up to `set_next_pc` succeeds identically to `execute_JALR_capmode_sentry_discipline`;
 -- Lean rejects the proof right at the injected bug (`setCapAddr` instead of `setCapAddrChecked`).
 theorem should_fail_buggy_jalr_no_tag_clear (Auth : AuthoritySet) (s0 : State)
@@ -52,22 +42,20 @@ theorem should_fail_buggy_jalr_no_tag_clear (Auth : AuthoritySet) (s0 : State)
       (execute_JALR_capmode_buggy_no_tag_clear imm rs1 rd).run s = EStateM.Result.ok res s' →
       UnprivInvOrSentry Auth s0 imm s' := by
   unfold execute_JALR_capmode_buggy_no_tag_clear
-  refine bind_unpriv_helper (rY_bits_unpriv Auth s0 rs1) fun c1 hc1 => ?_
+  refine bind_unpriv_helper ((UnprivCapInv.unpriv Auth s0).rY_bits rs1) fun c1 hc1 => ?_
   refine bind_unpriv_helper
-    ((PreservesRegs.andM (PreservesRegs.pure trivial)
-      (PreservesRegs.bind currentlyEnabled_Zca_preservesRegs fun _ _ =>
-        PreservesRegs.pure trivial)).toPreservesInv (regOnly_unprivInv Auth s0)) ?_
+    ((StateEq.andM (StateEq.pure _)
+      (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun _ => StateEq.pure _)).toPreservesInv) ?_
   intro misalign _
   cases misalign
   · refine bind_unpriv_helper (PreservesInv.readReg_unpriv Auth s0 Register.PCC) fun pcc hpcc => ?_
-    refine bind_unpriv_helper
-      ((PreservesRegs.readReg Register.nextPC).toPreservesInv (regOnly_unprivInv Auth s0)) fun npc _ => ?_
+    refine bind_unpriv_helper (StateEq.readReg Register.nextPC).toPreservesInv fun npc _ => ?_
     refine bind_unpriv_helper
       ((preservesRegs_setCapAddr pcc npc).toPreservesInv (regOnly_unprivInv Auth s0)) ?_
     intro ⟨success, linkCap⟩ ⟨hnew, hrep⟩
     dsimp only at hnew hrep
-    refine bind_unpriv_helper (PreservesInv.assert (regOnly_unprivInv Auth s0) success _) fun _ hsucc => ?_
-    refine bind_unpriv_helper (PreservesInv.assert (regOnly_unprivInv Auth s0) _ _) fun _ huns => ?_
+    refine bind_unpriv_helper (PreservesInv.assertAny success _) fun _ hsucc => ?_
+    refine bind_unpriv_helper (PreservesInv.assertAny _ _) fun _ huns => ?_
     have hauth_link : Auth.holds (sealCap linkCap) := by
       refine Auth.downward _ pcc hpcc.1.1 ?_
       intro ht'
@@ -85,11 +73,10 @@ theorem should_fail_buggy_jalr_no_tag_clear (Auth : AuthoritySet) (s0 : State)
       unfold capIsSealed at huns
       rw [hnew, hs_pcc] at huns
       simp [Functions.not] at huns
-    refine bind_unpriv_helper (wY_bits_unpriv Auth s0 rd ⟨hauth_link, by unfold sealCap; rw [hnew]; exact hpcc.2⟩) fun _ _ => ?_
-    refine bind_unpriv_helper (set_next_pc_unpriv Auth s0 _) fun _ _ => ?_
+    refine bind_unpriv_helper ((UnprivCapInv.unpriv Auth s0).wY_bits rd ⟨hauth_link, by unfold sealCap; rw [hnew]; exact hpcc.2⟩) fun _ _ => ?_
+    refine bind_unpriv_helper ((UnprivCapInv.unpriv Auth s0).set_next_pc _) fun _ _ => ?_
     -- EXACT BUG SITE: buggy JALR calls `setCapAddr` without `setCapAddrChecked`!
-    refine bind_unpriv_helper
-      ((preservesRegs_setCapAddrChecked_full _ _ false).toPreservesInv (regOnly_unprivInv Auth s0)) ?_
+    refine bind_unpriv_helper (pureSail_setCapAddrChecked_full _ _ false).toPreservesInvAny ?_
     intro _ _ _ _ _ _ _; exact UnprivInv.toOrSentry (by assumption)
   · intro s _ s' hinv hrun
     simp only [Pure.pure, EStateM.run] at hrun; cases hrun

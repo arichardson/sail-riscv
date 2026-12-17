@@ -7,8 +7,9 @@
   proved generically over `UnprivCapInv`.
 -/
 
-import CheriProofs.MemorySafety
+import CheriProofs.StateTransitions
 import CheriProofs.Compression
+import LeanRV64D.RiscvInstsEnd
 
 namespace CheriProofs
 

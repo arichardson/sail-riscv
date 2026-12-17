@@ -63,21 +63,6 @@ private theorem stateEq_cbop_priv_check (p : Privilege) : StateEq (cbop_priv_che
 theorem ext_check_system_priv_eq :
     ext_check_system_priv () = pcc_access_system_regs () := rfl
 
-theorem pcc_access_system_regs_eval (s : State) (pcc : Capability)
-    (hpcc : s.regs.get? Register.PCC = some pcc) :
-    (pcc_access_system_regs ()).run s = (canASR pcc).run s := by
-  unfold pcc_access_system_regs
-  have hread : (readReg Register.PCC).run s = .ok pcc s := by
-    sail_run_simp; simp only [hpcc]; rfl
-  exact esm_bind_ok hread
-
-theorem canASR_stateEq (c : Capability) : StateEq (canASR c) :=
-  fun _ _ _ h => (pureSail_canASR c).stateEq h
-
-theorem stateEq_pcc_access_system_regs : StateEq (pcc_access_system_regs ()) := by
-  unfold pcc_access_system_regs
-  exact StateEq.bind (StateEq.readReg Register.PCC) fun pcc => canASR_stateEq pcc
-
 /-! ### 2. `MRET` and `SRET` Exact ASR Enforcement -/
 
 /-- **`MRET` ASR Enforcement**: Whenever `pcc_access_system_regs` returns `false`,

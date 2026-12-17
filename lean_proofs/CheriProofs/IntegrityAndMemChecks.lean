@@ -8,7 +8,7 @@
   4. `AMOSwapCap` PTE read check, U-bit priority over `CheriPage_St`, and trap-before-write ordering.
 -/
 
-import CheriProofs.Monotonicity
+import CheriProofs.MemorySafety
 
 open Sail
 open Sail.ConcurrencyInterfaceV1

@@ -516,10 +516,6 @@ theorem pureSail_setCapAddrChecked_full (c : Capability) (addr : BitVec 64) (all
     · exact h
     · cases h
 
-theorem preservesRegs_setCapAddrChecked_full (c : Capability) (addr : BitVec 64) (allow : Bool) :
-    PreservesRegs (setCapAddrChecked c addr allow) (fun c' => capWellFormed c' ∧ capLeq c' c ∧ c'.address = addr) :=
-  ((pureSail_setCapAddrChecked_full c addr allow).weaken fun _ ⟨h1, h2, h3, _, _⟩ => ⟨h1, h2, h3⟩).toPreservesRegs
-
 theorem pureSail_incCapAddrChecked (c : Capability) (delta : BitVec 64) :
     PureSail (incCapAddrChecked c delta) (fun c' => capWellFormed c' ∧ capLeq c' c ∧ (CapCanonical c → CapCanonical c')) :=
   (pureSail_setCapAddrChecked_full c (c.address + delta) false).weaken fun _ ⟨h1, h2, _, _, h5⟩ => ⟨h1, h2, h5⟩

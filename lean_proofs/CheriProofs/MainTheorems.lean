@@ -9,6 +9,7 @@
   4. Sentry Invocation Discipline (`cheri_jalr_sentry_discipline`, no `hsentry` assumption)
 -/
 
+import CheriProofs.MemorySafety
 import CheriProofs.Monotonicity
 
 namespace CheriProofs

@@ -570,9 +570,6 @@ structure PlatformExterns : Prop where
   cancel_reservation_capState : PreservesCapState (cancel_reservation ())
   plat_term_write_capState : ∀ (byte : BitVec 8), PreservesCapState (plat_term_write byte)
 
-theorem StateEq.sail_assert (b : Bool) (msg : String) :
-    StateEq (LeanRV64D.sail_assert b msg) := fun _ _ _ h => (sail_assert_ok_elim h).2
-
 theorem StateEq.toPreservesCapState {α : Type} {m : SailM α}
     (h : StateEq m) : PreservesCapState m :=
   fun s a s' hrun => by
@@ -950,7 +947,7 @@ private theorem stateEq_pte_is_invalid (f : BitVec 8) (e : Option (BitVec 10)) :
         (StateEq.andM (StateEq.pure _) (StateEq.bind (stateEq_currentlyEnabled .Ext_Svpbmt) fun _ => StateEq.pure _))
         fun _ => StateEq.pure _)
 
-private theorem stateEq_pte_rwxu_permission_ok (ac : AccessType ext_access_type) (priv : Privilege)
+theorem stateEq_pte_rwxu_permission_ok (ac : AccessType ext_access_type) (priv : Privilege)
     (mxr do_sum : Bool) (pte : BitVec 8) :
     StateEq (pte_rwxu_permission_ok ac priv mxr do_sum pte) := by
   unfold pte_rwxu_permission_ok

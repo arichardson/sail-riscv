@@ -272,7 +272,7 @@ theorem StateEq.bind {α β : Type} {m : SailM α} {f : α → SailM β}
 theorem StateEq.readReg (r : Register) : StateEq (LeanRV64D.readReg r) :=
   fun _ _ _ h => (readReg_ok_elim h).2
 
-theorem StateEq.assert (p : Bool) (msg : String) : StateEq (LeanRV64D.sail_assert p msg) :=
+theorem StateEq.sail_assert (p : Bool) (msg : String) : StateEq (LeanRV64D.sail_assert p msg) :=
   fun _ _ _ h => (sail_assert_ok_elim h).2
 
 theorem StateEq.internal_error {α : Type} (f : String) (l : Int) (msg : String) :
@@ -407,10 +407,6 @@ theorem PreservesInv.weaken {I : State → Prop} {α : Type} {m : SailM α} {P Q
     (hm : PreservesInv I m P) (himp : ∀ a, P a → Q a) : PreservesInv I m Q :=
   fun s a s' hs hrun => let ⟨hs', hp⟩ := hm s a s' hs hrun; ⟨hs', himp a hp⟩
 
-theorem PreservesInv.ignore {I : State → Prop} {α : Type} {m : SailM α} {P : α → Prop}
-    (hm : PreservesInv I m P) : PreservesInv I m (fun _ => True) :=
-  hm.weaken fun _ _ => trivial
-
 theorem PreservesRegs.weaken {α : Type} {m : SailM α} {P Q : α → Prop}
     (hm : PreservesRegs m P) (himp : ∀ a, P a → Q a) : PreservesRegs m Q :=
   fun s a s' hrun => let ⟨hr, hp⟩ := hm s a s' hrun; ⟨hr, himp a hp⟩
@@ -426,10 +422,6 @@ theorem PureSail.toPreservesRegs {α : Type} {m : SailM α} {Q : α → Prop}
 theorem PureSail.toPreservesInvAny {I : State → Prop} {α : Type} {m : SailM α} {Q : α → Prop}
     (h : PureSail m Q) : PreservesInv I m Q :=
   fun s a s' hs hrun => let ⟨hs', hq, _⟩ := h s a s' hrun; ⟨hs' ▸ hs, hq⟩
-
-theorem PureSail.toPreservesInv {I : State → Prop} (_hI : RegOnlyInv I)
-    {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q) : PreservesInv I m Q :=
-  h.toPreservesInvAny
 
 theorem PureSail.toStateEq {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q) :
     StateEq m :=
@@ -455,21 +447,9 @@ theorem PureSail.assert (p : Bool) (msg : String) :
   obtain ⟨rfl, rfl⟩ := sail_assert_ok_elim hrun
   exact ⟨rfl, rfl, fun _ => rfl⟩
 
-theorem PreservesRegs.assert (p : Bool) (msg : String) :
-    PreservesRegs (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
-  (PureSail.assert p msg).toPreservesRegs
-
 theorem PreservesInv.assertAny {I : State → Prop} (p : Bool) (msg : String) :
     PreservesInv I (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
   (PureSail.assert p msg).toPreservesInvAny
-
-theorem PreservesInv.assert {I : State → Prop} (_hI : RegOnlyInv I) (p : Bool) (msg : String) :
-    PreservesInv I (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
-  PreservesInv.assertAny p msg
-
-theorem PreservesWF.assert (p : Bool) (msg : String) :
-    PreservesWF (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
-  PreservesInv.assert regOnly_stateWellFormed p msg
 
 theorem preservesRegs_internal_error {α : Type} (f : String) (l : Int) (msg : String) (P : α → Prop) :
     PreservesRegs (internal_error f l msg : SailM α) P :=
@@ -490,17 +470,9 @@ theorem readReg_regPred (P : (r : Register) → RegisterType r → Prop) (r : Re
 
 theorem writeReg_regPred (P : (r : Register) → RegisterType r → Prop)
     (r : Register) (v : RegisterType r) (hv : P r v) :
-    PreservesInv (RegPredInv P) (LeanRV64D.writeReg r v) (fun _ => True) := by
-  intro s a s' hinv hrun
+    PreservesInv (RegPredInv P) (LeanRV64D.writeReg r v) (fun _ => True) := fun s _ s' hinv hrun => by
   rw [writeReg_ok_elim hrun]
-  refine ⟨fun r' v' hget => ?_, trivial⟩
-  dsimp only at hget
-  rw [Std.ExtDHashMap.get?_insert] at hget
-  split at hget
-  · rename_i heq
-    have hrr : r = r' := by simpa [beq_iff_eq] using heq
-    subst hrr; simp only [cast_eq, Option.some.injEq] at hget; subst hget; exact hv
-  · exact hinv r' v' hget
+  exact ⟨regPredInv_insert hinv r v hv, trivial⟩
 
 theorem PreservesWF.readReg (r : Register) : PreservesWF (LeanRV64D.readReg r) (RegValWellFormed r) :=
   readReg_regPred RegValWellFormed r
@@ -518,15 +490,6 @@ theorem PreservesRegs.orM {m1 m2 : SailM Bool}
     (h1 : PreservesRegs m1 (fun _ => True)) (h2 : PreservesRegs m2 (fun _ => True)) :
     PreservesRegs (m1 <||> m2) (fun _ => True) :=
   PreservesRegs.bind h1 fun b _ => by cases b; exact h2; exact PreservesRegs.pure trivial
-
-theorem PreservesRegs.andM_both {m1 m2 : SailM Bool} {P1 P2 : Prop}
-    (h1 : PreservesRegs m1 (fun b => b = true → P1))
-    (h2 : P1 → PreservesRegs m2 (fun b => b = true → P2)) :
-    PreservesRegs (m1 <&&> m2) (fun b => b = true → P1 ∧ P2) :=
-  PreservesRegs.bind h1 fun b hb => by
-    cases b
-    · exact PreservesRegs.pure (fun h => by cases h)
-    · exact (h2 (hb rfl)).weaken (fun _ hb2 h => ⟨hb rfl, hb2 h⟩)
 
 theorem PureSail.andM {m1 m2 : SailM Bool}
     (h1 : PureSail m1 (fun _ => True)) (h2 : PureSail m2 (fun _ => True)) :

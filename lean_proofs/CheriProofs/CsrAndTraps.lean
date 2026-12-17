@@ -24,9 +24,6 @@ abbrev AllCapRegBounded (Auth : AuthoritySet) : (r : Register) → RegisterType 
 abbrev AllCapsBoundedBy (Auth : AuthoritySet) : State → Prop :=
   RegPredInv (AllCapRegBounded Auth)
 
-theorem regOnly_allCapsBoundedBy (Auth : AuthoritySet) : RegOnlyInv (AllCapsBoundedBy Auth) :=
-  regOnly_regPred (AllCapRegBounded Auth)
-
 theorem allCapsBoundedBy_to_stateBoundedBy {Auth : AuthoritySet} {s : State}
     (h : AllCapsBoundedBy Auth s)
     (hpcc : ∀ pcc, s.regs.get? Register.PCC = some pcc → PccNotSealed pcc) :

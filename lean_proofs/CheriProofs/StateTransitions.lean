@@ -29,9 +29,6 @@ theorem stateEq_xreg_write_callback (reg : regidx) (value : BitVec 64) :
     StateEq (xreg_write_callback reg value) :=
   StateEq.bind (stateEq_reg_name_forwards reg) fun _ => StateEq.pure _
 
-theorem preservesRegs_reg_name_forwards (reg : regidx) : PreservesRegs (reg_name_forwards reg) :=
-  (stateEq_reg_name_forwards reg).toPreservesRegs
-
 theorem preservesRegs_xreg_write_callback (reg : regidx) (value : BitVec 64) :
     PreservesRegs (xreg_write_callback reg value) :=
   (stateEq_xreg_write_callback reg value).toPreservesRegs
@@ -137,9 +134,6 @@ theorem stateEq_get_cheri_mode_cap_addr (base_reg : regidx) (offset : BitVec 64)
 
 theorem preservesRegs_currentlyEnabled (ext : extension) : PreservesRegs (currentlyEnabled ext) :=
   (stateEq_currentlyEnabled ext).toPreservesRegs
-
-theorem preservesRegs_effective_cheri_mode : PreservesRegs (effective_cheri_mode ()) :=
-  stateEq_effective_cheri_mode.toPreservesRegs
 
 theorem preservesRegs_rX_bits (r : regidx) : PreservesRegs (rX_bits r) :=
   (stateEq_rX_bits r).toPreservesRegs
@@ -328,14 +322,7 @@ theorem get_cheri_mode_cap_addr (U : UnprivCapInv) (base_reg : regidx) (offset :
 
 end UnprivCapInv
 
-/-! ### 3. Read-After-Write Register Law (`wY_bits_read_eq`) & Corollaries -/
-
-theorem writeReg_readReg_eq (r : Register) (c : RegisterType r) {s s' s'' : State} {v : RegisterType r}
-    (hw : (LeanRV64D.writeReg r c).run s = EStateM.Result.ok () s')
-    (hr : (LeanRV64D.readReg r).run s' = EStateM.Result.ok v s'') : v = c := by
-  have hget := (readReg_ok_elim hr).1
-  rw [writeReg_ok_elim hw] at hget
-  simpa [Std.ExtDHashMap.get?_insert] using hget.symm
+/-! ### 3. Read-After-Write Register Law (`wY_bits_read_eq`) -/
 
 /-- Reading register `rd` immediately after `wY_bits rd c` returns either `null_cap` (when `rd = x0`)
     or `c` (when `rd = x1..x31`). -/
@@ -362,16 +349,5 @@ theorem wY_bits_read_eq (rd : regidx) (c : Capability) {s s' s'' : State} {v : C
       rw [hregs, writeReg_ok_elim hwr] at hget
       exact Or.inr (by simpa [Std.ExtDHashMap.get?_insert] using hget.symm)
     | n + 32 => omega
-
-theorem rY_bits_unpriv (Auth : AuthoritySet) (s0 : State) (r : regidx) :
-    PreservesInv (UnprivInv Auth s0) (rY_bits r) (fun c => Auth.holds c ∧ CapCanonical c) :=
-  (UnprivCapInv.unpriv Auth s0).rY_bits r
-
-theorem wY_bits_unpriv (Auth : AuthoritySet) (s0 : State) (r : regidx) {v : Capability}
-    (hv : Auth.holds v ∧ CapCanonical v) :
-    PreservesInv (UnprivInv Auth s0) (wY_bits r v) := (UnprivCapInv.unpriv Auth s0).wY_bits r hv
-
-theorem set_next_pc_unpriv (Auth : AuthoritySet) (s0 : State) (pc : BitVec 64) :
-    PreservesInv (UnprivInv Auth s0) (set_next_pc pc) := (UnprivCapInv.unpriv Auth s0).set_next_pc pc
 
 end CheriProofs

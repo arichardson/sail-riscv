@@ -21,13 +21,19 @@ if grep -rnE '\b(sorry|axiom)\b' CheriProofs/ CheriProofs.lean; then
 fi
 echo "PASS: 0 sorry, 0 custom axioms."
 
-echo "=== [3/3] Verifying Lean rejects buggy JALR proof attempt ==="
+echo "=== [3/3] Verifying Lean rejects buggy JALR proof attempt at the exact bug site ==="
 if lake env lean tests/jalr_bug_rejected.lean >/tmp/jalr_bug_rejected.log 2>&1; then
   echo "FAIL: Lean unexpectedly accepted tests/jalr_bug_rejected.lean!" >&2
   cat /tmp/jalr_bug_rejected.log >&2
   exit 1
 fi
-echo "PASS: Lean rejected tests/jalr_bug_rejected.lean as expected."
+if ! grep -q "setCapAddrChecked" /tmp/jalr_bug_rejected.log || ! grep -q "setCapAddr " /tmp/jalr_bug_rejected.log; then
+  echo "FAIL: Lean rejected tests/jalr_bug_rejected.lean for an unexpected reason (not the setCapAddrChecked vs setCapAddr bug):" >&2
+  cat /tmp/jalr_bug_rejected.log >&2
+  rm -f /tmp/jalr_bug_rejected.log
+  exit 1
+fi
+echo "PASS: Lean rejected tests/jalr_bug_rejected.lean at the exact setCapAddrChecked/setCapAddr bug site."
 grep -E "error:" /tmp/jalr_bug_rejected.log | head -n 6
 rm -f /tmp/jalr_bug_rejected.log
 
