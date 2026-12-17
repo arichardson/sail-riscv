@@ -11,4 +11,5 @@ import CheriProofs.LoadStoreAndPte
 import CheriProofs.VmemAndPte
 import CheriProofs.Compression
 import CheriProofs.AsrEnforcement
+import CheriProofs.TrapAndXret
 import CheriProofs.RegressionTests
