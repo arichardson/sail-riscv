@@ -43,7 +43,8 @@ theorem permsLeq_trans {p1 p2 p3 : BitVec 64}
 /-- `capLeq c_new c_src` means `c_new` conveys **no more authority** than `c_src`:
     untagged capabilities carry zero authority; tagged ones must come from a tagged
     source, be well-formed, have contained bounds, subset permissions (including `G`),
-    and preserve sealing + address if `c_src` is sealed. -/
+    and — if `c_src` is sealed — preserve sealing, address, encoded permissions + pointer mode
+    (`ap_p`), software-defined permissions (`sd_perms`), and bounds (only `G` may be cleared). -/
 def capLeq (c_new c_src : Capability) : Prop :=
   c_new.tag = true →
     c_src.tag = true ∧
@@ -58,7 +59,12 @@ def capLeq (c_new c_src : Capability) : Prop :=
       capPackedPerms c_src = some p2 ∧
       permsLeq p1 p2) ∧
     c_new.g.toNat ≤ c_src.g.toNat ∧
-    (c_src.sealed = true → c_new.sealed = true ∧ c_new.address = c_src.address)
+    (c_src.sealed = true →
+      c_new.sealed = true ∧
+      c_new.address = c_src.address ∧
+      c_new.ap_p = c_src.ap_p ∧
+      c_new.sd_perms = c_src.sd_perms ∧
+      capBounds c_new = capBounds c_src)
 
 theorem capLeq_of_untagged {c_new : Capability} (h : c_new.tag = false) (c_src : Capability) :
     capLeq c_new c_src := fun ht => by rw [h] at ht; cases ht
@@ -76,9 +82,9 @@ theorem capLeq_trans {c1 c2 c3 : Capability}
           ⟨b1, t1, b3, t3, hb1, hb3, Nat.le_trans hbl23 hbl12, Nat.le_trans htu12 htu23⟩,
           ⟨p1, p3, hp1, hp3, permsLeq_trans hpl12 hpl23⟩,
           Nat.le_trans hg12 hg23, fun hs3 => ?_⟩
-  obtain ⟨hs2, ha23⟩ := hseal23 hs3
-  obtain ⟨hs1, ha12⟩ := hseal12 hs2
-  exact ⟨hs1, ha12.trans ha23⟩
+  obtain ⟨hs2, ha23, hap23, hsd23, hbd23⟩ := hseal23 hs3
+  obtain ⟨hs1, ha12, hap12, hsd12, hbd12⟩ := hseal12 hs2
+  exact ⟨hs1, ha12.trans ha23, hap12.trans hap23, hsd12.trans hsd23, hbd12.trans hbd23⟩
 
 /-! ### 3. Authority Sets & Reachable Closure -/
 
@@ -111,14 +117,26 @@ def derivableFrom (S : Capability → Prop) : AuthoritySet where
 
 /-! ### 4. Unprivileged State Bounding & Privileged CSR Isolation -/
 
-/-- The 9 privileged capability CSRs in RV64D. -/
+/-- The 8 M/S-mode privileged capability CSRs in RV64D (`utidc` is U-mode readable, so it
+    is bounded by `Auth.holds` alongside GPRs and `ddc`). -/
 def isPrivCapCsr : Register → Bool
   | .mtvec_y | .stvec_y | .mepc_y | .sepc_y
-  | .mscratch_y | .sscratch_y | .mtidc | .stidc | .utidc => true
+  | .mscratch_y | .sscratch_y | .mtidc | .stidc => true
   | _ => false
 
-abbrev RegBoundedBy (Auth : AuthoritySet) : (r : Register) → RegisterType r → Prop :=
-  RegCapProp Auth.holds capWellFormed
+/-- Architectural executing-`PCC` invariant: any tagged `PCC` is unsealed (enforced on
+    instruction fetch by `ext_fetch_check_pc` and preserved by `tick_pc` / `force_pc`). -/
+def PccNotSealed (c : Capability) : Prop :=
+  c.tag = true → c.sealed = false
+
+/-- Per-register authority bound:
+    - `PCC`: bounded by `Auth.holds` AND unsealed when tagged (`PccNotSealed`),
+    - all other 34 U-mode-readable capability registers (`x1`–`x31`, `nextPCC`, `ddc`, `utidc`):
+      bounded by `Auth.holds`,
+    - the 8 M/S-mode privileged capability CSRs: `capWellFormed`. -/
+def RegBoundedBy (Auth : AuthoritySet) : (r : Register) → RegisterType r → Prop
+  | .PCC, c => Auth.holds c ∧ PccNotSealed c
+  | r, v => RegCapProp Auth.holds capWellFormed r v
 
 abbrev StateBoundedBy (Auth : AuthoritySet) : State → Prop :=
   RegPredInv (RegBoundedBy Auth)
@@ -126,38 +144,66 @@ abbrev StateBoundedBy (Auth : AuthoritySet) : State → Prop :=
 theorem StateBoundedBy.toWellFormed {Auth : AuthoritySet} {s : State}
     (hb : StateBoundedBy Auth s) : StateWellFormed s := fun r v hget => by
   have h := hb r v hget
-  cases r <;> first | exact Auth.wellFormed _ h | exact h
+  cases r <;> first | exact Auth.wellFormed _ h.1 | exact Auth.wellFormed _ h | exact h
 
 theorem regOnly_stateBoundedBy (Auth : AuthoritySet) : RegOnlyInv (StateBoundedBy Auth) :=
   regOnly_regPred (RegBoundedBy Auth)
 
-/-- System Register Isolation: every privileged capability CSR in `s` equals its value in `s0`. -/
+theorem capRegOnly_stateBoundedBy (Auth : AuthoritySet) : CapRegOnlyInv (StateBoundedBy Auth) := by
+  intro s1 s2 heq h1 r v hget
+  cases r
+  all_goals
+    first
+    | trivial
+    | exact h1 _ v ((heq _ rfl).trans hget)
+
+/-- System Register Isolation: every M/S-mode privileged capability CSR in `s` equals its value in `s0`. -/
 def PrivCsrsEq (s0 s : State) : Prop :=
   ∀ r, isPrivCapCsr r = true → s.regs.get? r = s0.regs.get? r
 
 theorem regOnly_privCsrsEq (s0 : State) : RegOnlyInv (PrivCsrsEq s0) :=
   fun _ _ hregs h1 r hpriv => hregs ▸ h1 r hpriv
 
-/-- Combined unprivileged invariant: `StateBoundedBy Auth` ∧ `PrivCsrsEq s0`. -/
+theorem capRegOnly_privCsrsEq (s0 : State) : CapRegOnlyInv (PrivCsrsEq s0) := by
+  intro s1 s2 heq h1 r hpriv
+  have hcap : isCapReg r = true := by cases r <;> simp [isPrivCapCsr, isCapReg] at hpriv ⊢
+  rw [← heq r hcap]; exact h1 r hpriv
+
+/-- Combined unprivileged register invariant:
+    `StateBoundedBy Auth s` ∧ `StateCanonical s` ∧ `PrivCsrsEq s0 s`.
+    Tracking `StateCanonical s` independently of `AuthoritySet.downward` guarantees all
+    43 capability registers remain 129-bit hardware-representable without imposing any
+    vacuous constraint on `Auth`. -/
 def UnprivInv (Auth : AuthoritySet) (s0 : State) (s : State) : Prop :=
-  StateBoundedBy Auth s ∧ PrivCsrsEq s0 s
+  StateBoundedBy Auth s ∧ StateCanonical s ∧ PrivCsrsEq s0 s
 
 theorem regOnly_unprivInv (Auth : AuthoritySet) (s0 : State) : RegOnlyInv (UnprivInv Auth s0) :=
-  fun s1 s2 hregs ⟨hb, hp⟩ =>
-    ⟨regOnly_stateBoundedBy Auth s1 s2 hregs hb, regOnly_privCsrsEq s0 s1 s2 hregs hp⟩
+  fun s1 s2 hregs ⟨hb, hc, hp⟩ =>
+    ⟨regOnly_stateBoundedBy Auth s1 s2 hregs hb,
+     regOnly_regPred _ s1 s2 hregs hc,
+     regOnly_privCsrsEq s0 s1 s2 hregs hp⟩
+
+theorem capRegOnly_unprivInv (Auth : AuthoritySet) (s0 : State) : CapRegOnlyInv (UnprivInv Auth s0) :=
+  fun s1 s2 heq ⟨hb, hc, hp⟩ =>
+    ⟨capRegOnly_stateBoundedBy Auth s1 s2 heq hb,
+     capRegOnly_stateCanonical s1 s2 heq hc,
+     capRegOnly_privCsrsEq s0 s1 s2 heq hp⟩
 
 theorem PreservesInv.readReg_unpriv (Auth : AuthoritySet) (s0 : State) (r : Register) :
-    PreservesInv (UnprivInv Auth s0) (LeanRV64D.readReg r) (RegBoundedBy Auth r) := by
-  intro s a s' ⟨hb, hp⟩ hrun
-  obtain ⟨hb', hv⟩ := readReg_regPred (RegBoundedBy Auth) r s a s' hb hrun
-  exact ⟨⟨hb', (readReg_ok_elim hrun).2 ▸ hp⟩, hv⟩
+    PreservesInv (UnprivInv Auth s0) (LeanRV64D.readReg r)
+      (fun v => RegBoundedBy Auth r v ∧ RegCapProp CapCanonical CapCanonical r v) := by
+  intro s a s' ⟨hb, hc, hp⟩ hrun
+  obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+  exact ⟨⟨hb, hc, hp⟩, hb r a hget, hc r a hget⟩
 
 theorem PreservesInv.writeReg_unpriv (Auth : AuthoritySet) (s0 : State)
     (r : Register) (hnotpriv : isPrivCapCsr r = false)
-    (v : RegisterType r) (hv : RegBoundedBy Auth r v) :
+    (v : RegisterType r) (hv : RegBoundedBy Auth r v)
+    (hcan : RegCapProp CapCanonical CapCanonical r v) :
     PreservesInv (UnprivInv Auth s0) (LeanRV64D.writeReg r v) (fun _ => True) := by
-  intro s a s' ⟨hb, hp⟩ hrun
-  refine ⟨⟨(writeReg_regPred (RegBoundedBy Auth) r v hv s a s' hb hrun).1, ?_⟩, trivial⟩
+  intro s a s' ⟨hb, hc, hp⟩ hrun
+  refine ⟨⟨(writeReg_regPred (RegBoundedBy Auth) r v hv s a s' hb hrun).1,
+           (writeReg_regPred (RegCapProp CapCanonical CapCanonical) r v hcan s a s' hc hrun).1, ?_⟩, trivial⟩
   rw [writeReg_ok_elim hrun]
   intro r' hpriv
   dsimp only

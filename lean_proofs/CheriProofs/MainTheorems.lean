@@ -66,7 +66,8 @@ inductive CheriUnprivOp where
   | YBNDSWI (rd rs1 : regidx) (uimm9 : BitVec 9)
   | YBNDSW (rd rs1 rs2 : regidx)
   | YBNDSRW (rd rs1 rs2 : regidx)
-  -- Capmode control flow & PC tick (6)
+  -- Capmode control flow, PC-relative & PC tick (7)
+  | AUIPC_capmode (imm : BitVec 20) (rd : regidx)
   | JAL_capmode (imm : BitVec 21) (rd : regidx)
   | C_JAL_capmode (imm : BitVec 12)
   | JALR_capmode (imm : BitVec 12) (rs1 rd : regidx)
@@ -114,6 +115,7 @@ noncomputable def execCheriUnprivOp : CheriUnprivOp → SailM Unit
   | .YBNDSWI rd rs1 uimm9 => do let _ ← execute_YBNDSWI rd rs1 uimm9; pure ()
   | .YBNDSW rd rs1 rs2 => do let _ ← execute_YBNDSW rd rs1 rs2; pure ()
   | .YBNDSRW rd rs1 rs2 => do let _ ← execute_YBNDSRW rd rs1 rs2; pure ()
+  | .AUIPC_capmode imm rd => do let _ ← execute_AUIPC_capmode imm rd; pure ()
   | .JAL_capmode imm rd => do let _ ← execute_JAL_capmode imm rd; pure ()
   | .C_JAL_capmode imm => do let _ ← execute_C_JAL_capmode imm; pure ()
   | .JALR_capmode imm rs1 rd => do let _ ← execute_JALR_capmode imm rs1 rd; pure ()
@@ -127,7 +129,7 @@ noncomputable def execTrace : List CheriUnprivOp → SailM Unit
 
 /-! ### 2. Unified Single-Step & Trace Dispatcher (`UnprivStepCtx`) -/
 
-/-- Hypotheses needed to dispatch all 45 unprivileged CHERI operations against a
+/-- Hypotheses needed to dispatch all 46 unprivileged CHERI operations against a
     register invariant `U : UnprivCapInv` (instantiated for both well-formedness
     and authority monotonicity). -/
 structure UnprivStepCtx (U : UnprivCapInv) : Prop where
@@ -179,6 +181,7 @@ theorem cheri_unpriv_step_inv (U : UnprivCapInv) (ctx : UnprivStepCtx U)
   | YBNDSWI rd rs1 uimm9 => exact disc (execute_YBNDSWI_inv U ctx.bounds rd rs1 uimm9)
   | YBNDSW rd rs1 rs2 => exact disc (execute_YBNDSW_inv U ctx.bounds rd rs1 rs2)
   | YBNDSRW rd rs1 rs2 => exact disc (execute_YBNDSRW_inv U ctx.bounds rd rs1 rs2)
+  | AUIPC_capmode imm rd => exact disc (execute_AUIPC_capmode_inv U imm rd)
   | JAL_capmode imm rd => exact disc (execute_JAL_capmode_inv U imm rd)
   | C_JAL_capmode _ => exact disc (execute_JAL_capmode_inv U _ ra)
   | JALR_capmode imm rs1 rd => exact disc (execute_JALR_capmode_inv U ctx.unsealOk imm rs1 rd)
@@ -195,7 +198,7 @@ theorem execTrace_inv {I : State → Prop}
 
 /-! ### 3. Headline Security Theorems -/
 
-/-- **Theorem 1a (Single-Step Well-Formedness)**: Every unprivileged CHERI operation
+/-- **Theorem 1a (Single-Step Well-Formedness)**: Every operation in `CheriUnprivOp`
     preserves `StateWellFormed` (no tagged register can hold malformed or non-zero reserved bits),
     assuming no memory-subsystem fault (`hmem`) and register-preserving platform externs (`hplat`). -/
 theorem cheri_unpriv_step_well_formed (hmem : MemorySubsystemNoFault)
@@ -205,7 +208,7 @@ theorem cheri_unpriv_step_well_formed (hmem : MemorySubsystemNoFault)
     ⟨UnprivMemInv.ofRegOnly regOnly_stateWellFormed hmem hplat hmem.mem_read_cap_wf,
      boundsNarrowingClosed_wf, fun _ => capWellFormed_unsealCap⟩ op
 
-/-- **Theorem 1b (Trace Well-Formedness)**: Any finite trace of unprivileged CHERI operations
+/-- **Theorem 1b (Trace Well-Formedness)**: Any finite trace of `CheriUnprivOp`s
     preserves `StateWellFormed`. -/
 theorem cheri_trace_well_formed (hmem : MemorySubsystemNoFault)
     (hplat : PlatformExternsPreserveRegs) (trace : List CheriUnprivOp) :
@@ -224,31 +227,29 @@ theorem cheri_mem_access_authorised (auth_val : Capability) (vaddr : virtaddr)
   cap_mem_standard_errors_spec auth_val vaddr acc_type
 
 /-- **Theorem 3a (Single-Step Authority Monotonicity & Privileged CSR Isolation)**:
-    Every unprivileged CHERI operation preserves `StateBoundedBy Auth` (no new authority can be
-    forged beyond `Auth`) and leaves all privileged CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, ...) equal to `s0`.
-    CHERI Concentrate bounds compression monotonicity is proved directly in `CheriProofs.Compression`
-    for all 129-bit hardware-representable (`CapCanonical`) capabilities — zero compression assumptions! -/
+    Every operation in `CheriUnprivOp` preserves `UnprivInv Auth s0` (`StateBoundedBy Auth`,
+    `StateCanonical`, and all 8 M/S-mode privileged capability CSRs equal to `s0`), assuming
+    `Auth` is closed under sentry unsealing (`hsentry`, for `JALR_capmode`; see Theorem 4 for
+    exact single-step sentry discipline without `hsentry`). -/
 theorem cheri_unpriv_step_monotonicity (Auth : AuthoritySet) (s0 : State)
     (hmem : MemoryAuthorityBounded Auth) (hplat : PlatformExternsPreserveRegs)
-    (hcan : ∀ c, Auth.holds c → c.tag = true → CapCanonical c)
     (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
     (op : CheriUnprivOp) : PreservesInv (UnprivInv Auth s0) (execCheriUnprivOp op) (fun _ => True) :=
   cheri_unpriv_step_inv (.unpriv Auth s0)
     ⟨UnprivMemInv.ofRegOnly (regOnly_unprivInv Auth s0) hmem.toMemorySubsystemNoFault hplat hmem.mem_read_cap_auth,
-     boundsNarrowingClosed_unpriv Auth s0 hcan, hsentry⟩ op
+     boundsNarrowingClosed_unpriv Auth s0, fun _ ⟨ha, hc⟩ => ⟨hsentry _ ha, hc⟩⟩ op
 
 /-- **Theorem 3b (Trace Authority Monotonicity & Privileged CSR Isolation)**:
-    Any finite trace of unprivileged CHERI operations starting in a state bounded by `Auth`
-    ends in a state bounded by `Auth` with all privileged CSRs unchanged. -/
+    Any finite trace of `CheriUnprivOp`s starting in a canonical state bounded by `Auth`
+    ends in a canonical state bounded by `Auth` with all 8 M/S-mode privileged CSRs unchanged. -/
 theorem cheri_unpriv_trace_monotonicity (Auth : AuthoritySet) (s0 : State)
     (hmem : MemoryAuthorityBounded Auth) (hplat : PlatformExternsPreserveRegs)
-    (hcan : ∀ c, Auth.holds c → c.tag = true → CapCanonical c)
     (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (trace : List CheriUnprivOp) (hinit : StateBoundedBy Auth s0) (s' : State)
+    (trace : List CheriUnprivOp) (hinit : StateBoundedBy Auth s0) (hcan0 : StateCanonical s0) (s' : State)
     (hrun : (execTrace trace).run s0 = EStateM.Result.ok () s') :
-    StateBoundedBy Auth s' ∧ PrivCsrsEq s0 s' :=
-  (execTrace_inv (cheri_unpriv_step_monotonicity Auth s0 hmem hplat hcan hsentry) trace
-    s0 () s' ⟨hinit, fun _ _ => rfl⟩ hrun).1
+    StateBoundedBy Auth s' ∧ StateCanonical s' ∧ PrivCsrsEq s0 s' :=
+  (execTrace_inv (cheri_unpriv_step_monotonicity Auth s0 hmem hplat hsentry) trace
+    s0 () s' ⟨hinit, hcan0, fun _ _ => rfl⟩ hrun).1
 
 /-- **Theorem 4 (JALR Sentry Invocation Discipline, no `hsentry` assumption)**:
     `JALR_capmode` never unseals a sentry into any GPR, and can only install an unsealed

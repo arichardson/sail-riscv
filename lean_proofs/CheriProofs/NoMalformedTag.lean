@@ -864,8 +864,12 @@ theorem mem_write_cap_fullWF (htag : TagRamContract) (hsub : MemSubsysFullWF)
 def UnprivCapInv.fullWF (htag : TagRamContract) : UnprivCapInv where
   inv := FullWellFormed
   cap := capWellFormed
-  untagged _ := capWellFormed_of_tag_false
+  pcc_cap := capWellFormed
+  pcc_to_cap h := h
+  untagged _ h _ := capWellFormed_of_tag_false h
   downwardOf _ _ hc2 h := h.1 hc2
+  downward_pair _ _ _ _ _ hwf _ _ := hwf
+  downward_pcc _ _ hpcc hwf _ _ := hwf hpcc
   rX_full r := fun s c s' hfull hrun => by
     have ⟨_, hwf_c⟩ := UnprivCapInv.wf.rX_full r s c s' hfull.1 hrun
     rw [stateEq_rX_full r s c s' hrun]
@@ -885,7 +889,7 @@ def UnprivCapInv.fullWF (htag : TagRamContract) : UnprivCapInv where
     exact ⟨hfull, hfull.1 Register.ddc c hget⟩
   writePC pc := fullWellFormed_writeReg htag Register.PC pc trivial
   writeNextPC pc := fullWellFormed_writeReg htag Register.nextPC pc trivial
-  writePCC {c} hc := fullWellFormed_writeReg htag Register.PCC c hc
+  writePCC {c} hc _ := fullWellFormed_writeReg htag Register.PCC c hc
   writeNextPCC {c} hc := fullWellFormed_writeReg htag Register.nextPCC c hc
 
 theorem UnprivMemInv.fullWF (htag : TagRamContract) (hsub : MemSubsysFullWF) :
@@ -931,10 +935,11 @@ def AllCapInv.fullWF (htag : TagRamContract) : AllCapInv where
 
 /-! ### 6. Full-System Operation Set & Closed-Loop Main Theorems -/
 
-/-- Complete set of architectural capability-touching and RAM-touching operations:
-    - All 45 unprivileged CHERI instructions (including all 9 capability memory ops
-      and `tick_pc`),
-    - `AUIPC_capmode`, `wX_bits` (all integer ALU/load writes), and `force_pc`,
+/-- Architectural capability-touching and RAM-touching operations covered by
+    the closed-loop `FullWellFormed` theorem:
+    - All 46 unprivileged CHERI instructions (including `AUIPC_capmode`, all 9
+      capability memory ops, and `tick_pc`),
+    - `wX_bits` (all integer ALU/load writes) and `force_pc`,
     - All 10 YLEN CSR writes (`write_ylen_csr`, `write_ylen_csr_with_xlen`),
     - Trap, NMI, and xRET transitions (`prepare_trap_vector`, `handle_trap_extension`,
       `handle_nmi_extension`, `prepare_xret_target`),
@@ -987,14 +992,10 @@ theorem cheri_system_step_full_wf (htag : TagRamContract) (hsub : MemSubsysFullW
   | unpriv uop =>
     exact cheri_unpriv_step_inv (UnprivCapInv.fullWF htag)
       ⟨UnprivMemInv.fullWF htag hsub,
-       fun _ _ _ _ _ _ _ _ _ _ => by
-         intro ht
-         have h := (clearTagIf_tag_eq_true ht).2
-         simp only [Bool.or_eq_false_iff] at h
-         exact h.2.1,
+       fun _ _ _ _ _ _ _ _ _ _ _ => capWellFormed_clearTagIf_malformed_mid _ _ _,
        fun _ => capWellFormed_unsealCap⟩ uop
   | auipc_capmode imm rd =>
-    exact disc (execute_AUIPC_capmode_wf_inv (UnprivCapInv.fullWF htag) (fun _ h => h) imm rd)
+    exact disc (execute_AUIPC_capmode_inv (UnprivCapInv.fullWF htag) imm rd)
   | write_x_bits rd v =>
     exact (UnprivCapInv.fullWF htag).wX_bits rd v
   | force_pc addr =>

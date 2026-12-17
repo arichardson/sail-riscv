@@ -69,7 +69,7 @@ theorem should_fail_buggy_jalr_no_tag_clear (Auth : AuthoritySet) (s0 : State)
     refine bind_unpriv_helper (PreservesInv.assert (regOnly_unprivInv Auth s0) success _) fun _ hsucc => ?_
     refine bind_unpriv_helper (PreservesInv.assert (regOnly_unprivInv Auth s0) _ _) fun _ huns => ?_
     have hauth_link : Auth.holds (sealCap linkCap) := by
-      refine Auth.downward _ pcc hpcc ?_
+      refine Auth.downward _ pcc hpcc.1.1 ?_
       intro ht'
       obtain ⟨base, top, hb1, hb2, hm1, hm2⟩ := hrep hsucc
       have ht_pcc : pcc.tag = true := by rw [hnew] at ht'; exact ht'
@@ -85,7 +85,7 @@ theorem should_fail_buggy_jalr_no_tag_clear (Auth : AuthoritySet) (s0 : State)
       unfold capIsSealed at huns
       rw [hnew, hs_pcc] at huns
       simp [Functions.not] at huns
-    refine bind_unpriv_helper (wY_bits_unpriv Auth s0 rd hauth_link) fun _ _ => ?_
+    refine bind_unpriv_helper (wY_bits_unpriv Auth s0 rd ⟨hauth_link, by unfold sealCap; rw [hnew]; exact hpcc.2⟩) fun _ _ => ?_
     refine bind_unpriv_helper (set_next_pc_unpriv Auth s0 _) fun _ _ => ?_
     -- EXACT BUG SITE: buggy JALR calls `setCapAddr` without `setCapAddrChecked`!
     refine bind_unpriv_helper

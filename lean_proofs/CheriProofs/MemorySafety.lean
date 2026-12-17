@@ -143,7 +143,7 @@ structure MemorySubsystemNoFault : Prop where
 structure MemoryAuthorityBounded (Auth : AuthoritySet) : Prop extends MemorySubsystemNoFault where
   mem_read_cap_auth : ∀ typ addr pbmt aq rl res,
     PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-      (fun r => match r with | .Ok c => Auth.holds c | .Err _ => True)
+      (fun r => match r with | .Ok c => Auth.holds c ∧ CapCanonical c | .Err _ => True)
 
 theorem stored_cap_well_formed (rs2_cap auth_val : Capability) (hwf : capWellFormed rs2_cap) :
     PreservesRegs
@@ -162,9 +162,11 @@ theorem stored_cap_bounded_by_auth (Auth : AuthoritySet) (rs2_cap auth_val : Cap
       Auth.holds :=
   (PureSail.bind (pureSail_canC auth_val) fun cPerm _ =>
     (pureSail_legalizeStoredPermissions _ auth_val).weaken fun _ h =>
-      let hc1 : Auth.holds (clearTagIf rs2_cap (Functions.not cPerm)) :=
-        (UnprivCapInv.unpriv Auth default).clearTagIf_cap hauth _
-      Auth.downward _ _ hc1 (h.2 (Auth.wellFormed _ hc1) (Auth.hasBounds _ hc1))).toPreservesRegs
+      let hc1 : Auth.holds (clearTagIf rs2_cap (Functions.not cPerm)) := by
+        cases cPerm
+        · exact Auth.untagged _ (by simp [clearTagIf, Functions.not])
+        · simpa [clearTagIf, Functions.not] using hauth
+      Auth.downward _ _ hc1 (h.2.2 (Auth.wellFormed _ hc1) (Auth.hasBounds _ hc1))).toPreservesRegs
 
 /-! ### 3. Unified Capability Memory Instruction Proofs (`UnprivCapInv`) -/
 

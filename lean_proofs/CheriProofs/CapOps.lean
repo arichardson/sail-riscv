@@ -19,9 +19,10 @@ namespace CheriProofs
 
 /-! ### 1. Basic Well-Formedness & Monotonicity Helpers -/
 
-/-- Shorthand: `c'` preserves well-formedness and never exceeds `c`'s authority. -/
+/-- Shorthand: `c'` preserves well-formedness, preserves `CapCanonical`, and never exceeds `c`'s authority. -/
 abbrev CapMonotone (c c' : Capability) : Prop :=
   (capWellFormed c → capWellFormed c') ∧
+  (CapCanonical c → CapCanonical c') ∧
   (capWellFormed c → (c.tag = true → ∃ b t, capBounds c = some (b, t)) → capLeq c' c)
 
 theorem capWellFormed_null_cap : capWellFormed null_cap := fun h => by cases h
@@ -55,7 +56,7 @@ private theorem capIsMalformed_false_parts {c : Capability} (hm : capIsMalformed
   simp only [Bool.or_eq_false_iff, Functions.not, Bool.not_eq_false'] at hm
   exact ⟨hm.2.2, hm.2.1, hm.1⟩
 
-/-! ### 3. Exhaustive Finite Proofs for RV64 Architectural Permissions -/
+/-! ### 2. Exhaustive Finite Proofs for RV64 Architectural Permissions -/
 
 def archPermsLeq (p1 p2 : ArchPerms) : Bool :=
   (!p1.R || p2.R) && (!p1.W || p2.W) && (!p1.C || p2.C) && (!p1.X || p2.X) &&
@@ -104,7 +105,7 @@ private theorem archPermsLeq_refl (p : ArchPerms) : archPermsLeq p p = true := b
   rcases p with ⟨_, _, _, _, _, _, _, _⟩
   unfold archPermsLeq; dsimp only; bv_decide
 
-private theorem archPermsLeq_trans {p1 p2 p3 : ArchPerms}
+theorem archPermsLeq_trans {p1 p2 p3 : ArchPerms}
     (h12 : archPermsLeq p1 p2 = true) (h23 : archPermsLeq p2 p3 = true) :
     archPermsLeq p1 p3 = true := by
   rcases p1 with ⟨_, _, _, _, _, _, _, _⟩; rcases p2 with ⟨_, _, _, _, _, _, _, _⟩
@@ -288,24 +289,32 @@ theorem capPackedPerms_some_of_wf {c : Capability} (hwf : capWellFormed c) (htag
       simp only [hm, Bool.false_eq_true, ↓reduceIte, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure]
       rw [hrun']; rfl)
 
+theorem getCapBounds_run_of_capBounds {c : Capability} {b t : Nat}
+    (hb : capBounds c = some (b, t)) (s : State) :
+    (getCapBounds c).run s = EStateM.Result.ok (some (b, t)) s := by
+  unfold capBounds at hb
+  cases h : (getCapBounds c).run default with
+  | error _ _ => rw [h] at hb; cases hb
+  | ok opt0 s0 => rw [h] at hb; subst hb; exact (pureSail_getCapBounds c).transfer h s
+
 theorem capLeq_refl_of_bounds {c : Capability} (hwf : capWellFormed c)
     (hb : c.tag = true → ∃ b t, capBounds c = some (b, t)) : capLeq c c := by
   intro ht
   obtain ⟨b, t, hbt⟩ := hb ht
   obtain ⟨p, hp, _⟩ := capPackedPerms_some_of_wf hwf ht
   exact ⟨ht, hwf, hwf, ⟨b, t, b, t, hbt, hbt, Nat.le_refl _, Nat.le_refl _⟩,
-         ⟨_, _, hp, hp, permsLeq_refl _⟩, Nat.le_refl _, fun hs => ⟨hs, rfl⟩⟩
+         ⟨_, _, hp, hp, permsLeq_refl _⟩, Nat.le_refl _, fun hs => ⟨hs, rfl, rfl, rfl, rfl⟩⟩
 
 theorem CapMonotone.refl (c : Capability) : CapMonotone c c :=
-  ⟨id, fun hwf hb => capLeq_refl_of_bounds hwf hb⟩
+  ⟨id, id, fun hwf hb => capLeq_refl_of_bounds hwf hb⟩
 
 theorem CapMonotone.trans {c c1 c2 : Capability} (h1 : CapMonotone c c1) (h2 : CapMonotone c1 c2) :
     CapMonotone c c2 := by
-  refine ⟨fun hwf => h2.1 (h1.1 hwf), fun hwf hb => ?_⟩
-  have hle1 := h1.2 hwf hb
+  refine ⟨fun hwf => h2.1 (h1.1 hwf), fun hcan => h2.2.1 (h1.2.1 hcan), fun hwf hb => ?_⟩
+  have hle1 := h1.2.2 hwf hb
   have hb1 : c1.tag = true → ∃ b t, capBounds c1 = some (b, t) := fun ht1 => by
     obtain ⟨_, _, _, ⟨b, t, _, _, hbt, _⟩, _⟩ := hle1 ht1; exact ⟨b, t, hbt⟩
-  exact capLeq_trans (h2.2 (h1.1 hwf) hb1) hle1
+  exact capLeq_trans (h2.2.2 (h1.1 hwf) hb1) hle1
 
 theorem capBounds_with_ap_p (cap : Capability) (ap : BitVec 9)
     (hm1 : capIsMalformed cap = false) (hm2 : capIsMalformed { cap with ap_p := ap } = false) :
@@ -342,11 +351,13 @@ private theorem ap_p_encode_legalize_roundtrip (perms : ArchPerms) (mode : Point
       simp only [BEq.beq, instBEqArchPerms.beq] at hb; grind
     refine ⟨h.1, dec.2, hpeq ▸ (pureSail_ap_p_decode ap default dec s' hdec).2.1⟩
 
-/-- Shared `capLeq` builder for operations that only update `ap_p` to a subset of `cap`'s perms. -/
+/-- Shared `capLeq` builder for operations that only update `ap_p` to a subset of an
+    unsealed capability's permissions (or leave `ap_p` untouched when sealed). -/
 private theorem capLeq_of_ap_p {cap c' : Capability} {p' : ArchPerms}
     (heq : c' = { cap with ap_p := c'.ap_p })
     (hwf : capWellFormed cap) (hwf' : capWellFormed c')
     (hb : cap.tag = true → ∃ b t, capBounds cap = some (b, t))
+    (huns : cap.tag = true → cap.sealed = false)
     (hpack : capIsMalformed c' = false → capPackedPerms c' = some (packPerms p' cap.g cap.sd_perms))
     (hsub : ∀ p, cap.tag = true → capPackedPerms cap = some (packPerms p cap.g cap.sd_perms) →
       archPermsLeq p' p = true) : capLeq c' cap := by
@@ -358,7 +369,7 @@ private theorem capLeq_of_ap_p {cap c' : Capability} {p' : ArchPerms}
   obtain ⟨p, hp, _⟩ := capPackedPerms_some_of_wf hwf ht
   refine ⟨ht, hwf', hwf, ⟨b, t, b, t, hbt', hbt, Nat.le_refl _, Nat.le_refl _⟩,
           ⟨_, _, hpack (hwf' ht'), hp, permsLeq_packPerms (hsub p ht hp) BitVec.and_self BitVec.and_self⟩,
-          by rw [heq]; exact Nat.le_refl _, fun hs => by rw [heq]; exact ⟨hs, rfl⟩⟩
+          by rw [heq]; exact Nat.le_refl _, fun hs => by rw [huns ht] at hs; cases hs⟩
 
 theorem pureSail_setCapPermsAndMode (cap : Capability) (perms : ArchPerms) (mode : PointerMode) :
     PureSail (setCapPermsAndMode cap (perms, mode))
@@ -389,29 +400,38 @@ theorem pureSail_setArchPerms (cap : Capability) (perms : ArchPerms) :
         (capWellFormed cap → capWellFormed c') ∧
         (capWellFormed cap →
           (cap.tag = true → ∃ b t, capBounds cap = some (b, t)) →
+          (cap.tag = true → cap.sealed = false) →
           (∀ p, cap.tag = true → capPackedPerms cap = some (packPerms p cap.g cap.sd_perms) →
             archPermsLeq perms p = true) →
           capLeq c' cap)) := by
   unfold setArchPerms
   refine PureSail.bind (pureSail_getCapMode cap) fun mode _ =>
     (pureSail_setCapPermsAndMode cap perms mode).weaken fun c' ⟨heq, _, hwf_imp, hpack⟩ =>
-      ⟨heq, hwf_imp, fun hwf hb hsub => capLeq_of_ap_p heq hwf (hwf_imp hwf) hb hpack
+      ⟨heq, hwf_imp, fun hwf hb huns hsub => capLeq_of_ap_p heq hwf (hwf_imp hwf) hb huns hpack
         (fun p ht hp => archPermsLeq_trans (legalizePermsAndMode_sub perms mode) (hsub p ht hp))⟩
 
 theorem pureSail_setCapMode (cap : Capability) (mode : PointerMode) :
-    PureSail (setCapMode cap mode) (CapMonotone cap) := by
+    PureSail (setCapMode cap mode)
+      (fun c' =>
+        (capWellFormed cap → capWellFormed c') ∧
+        (CapCanonical cap → CapCanonical c') ∧
+        (capWellFormed cap →
+          (cap.tag = true → ∃ b t, capBounds cap = some (b, t)) →
+          (cap.tag = true → cap.sealed = false) →
+          capLeq c' cap)) := by
   unfold setCapMode getArchPermsLegalized; simp only [bind_assoc]
   refine PureSail.bind (pureSail_getArchPerms cap) fun optP hoptP => ?_
   cases optP with
   | none =>
     simp only [pure_bind]
     exact (pureSail_setCapPermsAndMode cap null_perms mode).weaken fun c' ⟨heq, _, hwf_imp, _⟩ =>
-      ⟨hwf_imp, fun hwf _ ht' => by
+      ⟨hwf_imp, fun hcan => by rw [heq]; exact hcan, fun hwf _ _ ht' => by
         have hm := hwf (by rw [heq] at ht'; exact ht'); rw [hoptP] at hm; cases hm⟩
   | some p =>
     simp only [pure_bind]
     refine (pureSail_setCapPermsAndMode cap p mode).weaken fun c' ⟨heq, _, hwf_imp, hpack⟩ =>
-      ⟨hwf_imp, fun hwf hb => capLeq_of_ap_p heq hwf (hwf_imp hwf) hb hpack fun p0 _ hp0 => ?_⟩
+      ⟨hwf_imp, fun hcan => by rw [heq]; exact hcan,
+       fun hwf hb huns => capLeq_of_ap_p heq hwf (hwf_imp hwf) hb huns hpack fun p0 _ hp0 => ?_⟩
     rw [hoptP.2] at hp0; rw [packPerms_inj (Option.some.inj hp0).symm]
     exact legalizePermsAndMode_sub p mode
 
@@ -456,16 +476,17 @@ theorem preservesRegs_setCapAddr (c : Capability) (addr : BitVec 64) :
           capIsMalformed c = false ∧ capIsMalformed res.2 = false)) :=
   (pureSail_setCapAddr c addr).toPreservesRegs
 
-/-- Unified `setCapAddrChecked` spec: well-formed, authority-monotone, exact address, and
-    unsealed whenever `allowSealedUnchanged = false` and tagged. -/
+/-- Unified `setCapAddrChecked` spec: well-formed, authority-monotone, exact address,
+    unsealed whenever `allowSealedUnchanged = false` and tagged, and preserves `CapCanonical`. -/
 theorem pureSail_setCapAddrChecked_full (c : Capability) (addr : BitVec 64) (allowSealedUnchanged : Bool) :
     PureSail (setCapAddrChecked c addr allowSealedUnchanged)
       (fun c' => capWellFormed c' ∧ capLeq c' c ∧ c'.address = addr ∧
-        (allowSealedUnchanged = false → c'.tag = true → c'.sealed = false)) := by
+        (allowSealedUnchanged = false → c'.tag = true → c'.sealed = false) ∧
+        (CapCanonical c → CapCanonical c')) := by
   unfold setCapAddrChecked
   refine PureSail.bind (pureSail_setCapAddr c addr) fun ⟨rep, newCap⟩ ⟨hnew, hrep⟩ => ?_
   dsimp only at hnew hrep
-  refine PureSail.pure ⟨?_, ?_, by unfold clearTagIf; rw [hnew], ?_⟩
+  refine PureSail.pure ⟨?_, ?_, by unfold clearTagIf; rw [hnew], ?_, fun hcan => by unfold clearTagIf; rw [hnew]; exact hcan⟩
   · intro ht'
     have h := (clearTagIf_tag_eq_true ht').2
     simp only [Bool.or_eq_false_iff] at h
@@ -485,7 +506,7 @@ theorem pureSail_setCapAddrChecked_full (c : Capability) (addr : BitVec 64) (all
     unfold clearTagIf; rw [hnew]
     unfold capIsSealed at hseal
     simp only [hs, Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hseal
-    exact ⟨hs, hseal.2⟩
+    exact ⟨hs, hseal.2, rfl, rfl, by rw [← hnew]; exact hb2.trans hb1.symm⟩
   · intro hall ht'
     have hcond := (clearTagIf_tag_eq_true ht').2
     simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, hall, Functions.not, Bool.not_false,
@@ -497,11 +518,11 @@ theorem pureSail_setCapAddrChecked_full (c : Capability) (addr : BitVec 64) (all
 
 theorem preservesRegs_setCapAddrChecked_full (c : Capability) (addr : BitVec 64) (allow : Bool) :
     PreservesRegs (setCapAddrChecked c addr allow) (fun c' => capWellFormed c' ∧ capLeq c' c ∧ c'.address = addr) :=
-  ((pureSail_setCapAddrChecked_full c addr allow).weaken fun _ ⟨h1, h2, h3, _⟩ => ⟨h1, h2, h3⟩).toPreservesRegs
+  ((pureSail_setCapAddrChecked_full c addr allow).weaken fun _ ⟨h1, h2, h3, _, _⟩ => ⟨h1, h2, h3⟩).toPreservesRegs
 
 theorem pureSail_incCapAddrChecked (c : Capability) (delta : BitVec 64) :
-    PureSail (incCapAddrChecked c delta) (fun c' => capWellFormed c' ∧ capLeq c' c) :=
-  (pureSail_setCapAddrChecked_full c (c.address + delta) false).weaken fun _ ⟨h1, h2, _⟩ => ⟨h1, h2⟩
+    PureSail (incCapAddrChecked c delta) (fun c' => capWellFormed c' ∧ capLeq c' c ∧ (CapCanonical c → CapCanonical c')) :=
+  (pureSail_setCapAddrChecked_full c (c.address + delta) false).weaken fun _ ⟨h1, h2, _, _, h5⟩ => ⟨h1, h2, h5⟩
 
 theorem pureSail_capIsSubset (c0 c1 : Capability) :
     PureSail (capIsSubset c0 c1)
@@ -548,14 +569,14 @@ theorem pureSail_restrictLoadedG (loaded auth : Capability) :
     (PureSail.bind (pureSail_canLG auth) fun _ _ => PureSail.pure trivial)) fun restrictG _ => ?_
   cases restrictG
   · exact PureSail.pure (CapMonotone.refl loaded)
-  · refine PureSail.pure ⟨fun hwf ht => hwf ht, fun hwf hb ht => ?_⟩
+  · refine PureSail.pure ⟨fun hwf ht => hwf ht, id, fun hwf hb ht => ?_⟩
     obtain ⟨b, t, hbt⟩ := hb ht
     obtain ⟨p, hp, hget⟩ := capPackedPerms_some_of_wf hwf ht
     have hp' : capPackedPerms { loaded with g := 0#1 } = some (packPerms p 0#1 loaded.sd_perms) := by
       unfold capPackedPerms; rw [show (getArchPerms { loaded with g := 0#1 }).run default = .ok (some p) default from hget]
     exact ⟨ht, fun ht' => hwf ht', hwf, ⟨b, t, b, t, hbt, hbt, Nat.le_refl _, Nat.le_refl _⟩,
            ⟨_, _, hp', hp, permsLeq_packPerms (archPermsLeq_refl p) (by bv_decide) BitVec.and_self⟩,
-           Nat.zero_le _, fun hs => ⟨hs, rfl⟩⟩
+           Nat.zero_le _, fun hs => ⟨hs, rfl, rfl, rfl, rfl⟩⟩
 
 private theorem archPermsLeq_clearWLM_LG (p : ArchPerms) (clearWLM clearLG : Bool) :
     archPermsLeq
@@ -567,24 +588,33 @@ private theorem archPermsLeq_clearWLM_LG (p : ArchPerms) (clearWLM clearLG : Boo
 theorem pureSail_legalizeLoadedArchPerms (loaded auth : Capability) :
     PureSail (legalizeLoadedArchPerms loaded auth) (CapMonotone loaded) := by
   unfold legalizeLoadedArchPerms
-  refine PureSail.bind (PureSail.andM (PureSail.pure trivial)
-    (PureSail.bind (pureSail_canLM auth) fun _ _ => PureSail.pure trivial)) fun clearWLM _ =>
-    PureSail.bind (PureSail.andM (PureSail.pure trivial)
-      (PureSail.bind (pureSail_canLG auth) fun _ _ => PureSail.pure trivial)) fun clearLG _ => ?_
+  refine PureSail.bind (PureSail.andM_both (PureSail.pure id) fun _ =>
+    PureSail.bind (pureSail_canLM auth) fun _ _ => PureSail.pure fun _ => trivial) fun clearWLM hWLM =>
+    PureSail.bind (PureSail.andM_both (PureSail.pure id) fun _ =>
+      PureSail.bind (pureSail_canLG auth) fun _ _ => PureSail.pure fun _ => trivial) fun clearLG hLG => ?_
   dsimp only
-  cases (clearWLM || clearLG)
+  cases hclr : (clearWLM || clearLG)
   · simp only [Bool.false_eq_true, ↓reduceIte]; exact PureSail.pure (CapMonotone.refl loaded)
-  · simp only [↓reduceIte]; unfold getArchPermsLegalized; simp only [bind_assoc]
+  · have huns : loaded.sealed = false := by
+      have htu : (loaded.tag && Functions.not (capIsSealed loaded)) = true := by
+        cases clearWLM <;> cases clearLG <;> simp at hclr
+        · exact (hLG rfl).1
+        · exact (hWLM rfl).1
+        · exact (hWLM rfl).1
+      simp [capIsSealed, Functions.not] at htu; exact htu.2
+    simp only [↓reduceIte]; unfold getArchPermsLegalized; simp only [bind_assoc]
     refine PureSail.bind (pureSail_getArchPerms loaded) fun optP hoptP => ?_
     cases optP with
     | none =>
       simp only [pure_bind]
       exact (pureSail_setArchPerms loaded _).weaken fun c' ⟨heq, hwf_imp, _⟩ =>
-        ⟨hwf_imp, fun hwf _ ht' => by have hm := hwf (by rw [heq] at ht'; exact ht'); rw [hoptP] at hm; cases hm⟩
+        ⟨hwf_imp, fun hcan => by rw [heq]; exact hcan,
+         fun hwf _ ht' => by have hm := hwf (by rw [heq] at ht'; exact ht'); rw [hoptP] at hm; cases hm⟩
     | some p =>
       simp only [pure_bind]
-      exact (pureSail_setArchPerms loaded _).weaken fun c' ⟨_, hwf_imp, hleq⟩ =>
-        ⟨hwf_imp, fun hwf hb => hleq hwf hb fun p0 _ hp0 => by
+      exact (pureSail_setArchPerms loaded _).weaken fun c' ⟨heq, hwf_imp, hleq⟩ =>
+        ⟨hwf_imp, fun hcan => by rw [heq]; exact hcan,
+         fun hwf hb => hleq hwf hb (fun _ => huns) fun p0 _ hp0 => by
           rw [hoptP.2] at hp0; rw [packPerms_inj (Option.some.inj hp0).symm]
           exact archPermsLeq_clearWLM_LG p clearWLM clearLG⟩
 
@@ -600,11 +630,13 @@ theorem pureSail_legalizeStoredPermissions (stored auth : Capability) :
     PureSail (legalizeStoredPermissions stored auth) (CapMonotone stored) := by
   unfold legalizeStoredPermissions legalizeSL; simp only [pure_bind]
   refine PureSail.bind (pureSail_canSL auth) fun sl _ =>
-    PureSail.pure ⟨fun hwf => capWellFormed_clearTagIf hwf _, fun hwf hb => ?_⟩
+    PureSail.pure ⟨fun hwf => capWellFormed_clearTagIf hwf _, id, fun hwf hb => ?_⟩
   cases (Functions.not sl && (stored.g == zeros (n := 1)))
   · simpa [clearTagIf, Functions.not] using capLeq_refl_of_bounds hwf hb
   · exact capLeq_of_untagged (by simp [clearTagIf, Functions.not]) stored
 
+/-- In RV64D (`xlen = 64`), `validAddr` holds identically for all 64-bit addresses,
+    so `convertInvalidAddrCap` is a state-independent identity function. -/
 theorem pureSail_convertInvalidAddrCap (cap : Capability) :
     PureSail (convertInvalidAddrCap cap) (fun c' => c' = cap) := by
   unfold convertInvalidAddrCap convertInvalidAddrBits validAddr; dsimp only
@@ -614,11 +646,11 @@ theorem pureSail_convertInvalidAddrCap (cap : Capability) :
     PureSail.pure (by simp [clearTagIf, Functions.not])
 
 theorem pureSail_setCapCSRAddr (c : Capability) (addr : BitVec 64) :
-    PureSail (setCapCSRAddr c addr) (fun c' => capWellFormed c' ∧ capLeq c' c) := by
+    PureSail (setCapCSRAddr c addr) (fun c' => capWellFormed c' ∧ capLeq c' c ∧ (CapCanonical c → CapCanonical c')) := by
   unfold setCapCSRAddr
-  refine PureSail.bind (pureSail_setCapAddrChecked_full c addr false) fun c1 ⟨hwf1, hle1, _⟩ =>
+  refine PureSail.bind (pureSail_setCapAddrChecked_full c addr false) fun c1 ⟨hwf1, hle1, _, _, hcan1⟩ =>
     PureSail.bind (PureSail.orM (PureSail.pure trivial) (pureSail_capBoundsInfinite c1)) fun ok _ =>
-      PureSail.pure ⟨capWellFormed_clearTagIf hwf1 (Functions.not ok), ?_⟩
+      PureSail.pure ⟨capWellFormed_clearTagIf hwf1 (Functions.not ok), ?_, hcan1⟩
   cases ok
   · exact capLeq_of_untagged (by simp [clearTagIf, Functions.not]) c
   · simpa [clearTagIf, Functions.not] using hle1

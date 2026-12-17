@@ -51,20 +51,31 @@ private theorem capWellFormed_sentryAt (addr : BitVec 64) : capWellFormed (sentr
 
 private theorem testState_unprivInv (addr : BitVec 64) (hbt_s : capBounds (sentryAt addr) = some (0, 2 ^ 64)) :
     UnprivInv (testAuth addr) (testState addr) (testState addr) := by
-  refine ⟨fun r v hget => ?_, fun _ _ => rfl⟩
-  unfold testState at hget
-  rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
-  · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; exact (testAuth addr).untagged _ rfl
-  · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
-    · rename_i h; have hr := eq_of_beq h; subst hr; cases hget
-      exact Or.inr ⟨sentryAt addr, Or.inr rfl, capLeq_refl_of_bounds (capWellFormed_sentryAt addr) (fun _ => ⟨0, 2 ^ 64, hbt_s⟩)⟩
+  refine ⟨fun r v hget => ?_, fun r v hget => ?_, fun _ _ => rfl⟩
+  · unfold testState at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; exact (testAuth addr).untagged _ rfl
     · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
-      · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; trivial
+      · rename_i h; have hr := eq_of_beq h; subst hr; cases hget
+        exact Or.inr ⟨sentryAt addr, Or.inr rfl, capLeq_refl_of_bounds (capWellFormed_sentryAt addr) (fun _ => ⟨0, 2 ^ 64, hbt_s⟩)⟩
       · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
-        · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget
-          exact Or.inr ⟨pccCap, Or.inl rfl,
-            capLeq_refl_of_bounds capWellFormed_pccCap (fun _ => ⟨0, 2 ^ 64, show capBounds pccCap = some (0, 2 ^ 64) from rfl⟩)⟩
-        · simp at hget
+        · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; trivial
+        · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+          · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget
+            exact ⟨Or.inr ⟨pccCap, Or.inl rfl,
+              capLeq_refl_of_bounds capWellFormed_pccCap (fun _ => ⟨0, 2 ^ 64, show capBounds pccCap = some (0, 2 ^ 64) from rfl⟩)⟩,
+              fun _ => rfl⟩
+          · simp at hget
+  · unfold testState at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; exact capCanonical_null_cap
+    · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+      · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; exact capCanonical_root_cap
+      · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+        · rename_i h; have hr := eq_of_beq h; subst hr; cases hget; trivial
+        · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+          · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget; exact capCanonical_root_cap
+          · simp at hget
 
 private theorem testAuth_global_must_keep_sentry {addr : BitVec 64} {v : Capability}
     (hv : (testAuth addr).holds v) (ht : v.tag = true) (hg : v.g = 1#1) :
@@ -73,7 +84,8 @@ private theorem testAuth_global_must_keep_sentry {addr : BitVec 64} {v : Capabil
   · rw [h0] at ht; cases ht
   · rcases hs with rfl | rfl
     · have := (hle ht).2.2.2.2.2.1; simp [pccCap, hg] at this
-    · exact (hle ht).2.2.2.2.2.2 rfl
+    · have h := (hle ht).2.2.2.2.2.2 rfl
+      exact ⟨h.1, h.2.1⟩
 
 private theorem readReg_app {r : Register} {s : State} {v : RegisterType r}
     (h : s.regs.get? r = some v) : (readReg r) s = .ok v s := readReg_eval h

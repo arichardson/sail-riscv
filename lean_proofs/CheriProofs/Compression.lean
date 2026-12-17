@@ -40,19 +40,7 @@ theorem internal_exponent_encdec_backwards_eq (x : BitVec 1) :
   revert x; decide
 
 /-! ### 1. Canonical 129-bit Capabilities & `bitsToCap ∘ capToBits` Round-Trip -/
-
-/-- A `Capability` struct is **canonical** when its internal bounds fields `(internal_exponent, E, B, T)`
-    satisfy the CHERI Concentrate normalization invariant (equivalently, it is in the image of
-    `bitsToCap`, i.e., representable as a 129-bit hardware capability). -/
-def CapCanonical (c : Capability) : Prop :=
-  match c.internal_exponent with
-  | false =>
-      c.E = 0 ∧ Sail.BitVec.extractLsb (c.T - c.B) 13 12 = 0#2
-  | true =>
-      (-11 : Int) ≤ c.E ∧ c.E ≤ 52 ∧
-      Sail.BitVec.extractLsb c.B 2 0 = 0#3 ∧
-      Sail.BitVec.extractLsb c.T 2 0 = 0#3 ∧
-      Sail.BitVec.extractLsb (c.T - c.B) 13 12 = 1#2
+-- `CapCanonical`, `capCanonical_null_cap`, and `capCanonical_root_cap` are defined in `Basic.lean`.
 
 private theorem bitsToCap_canonical_bv (meta_bits : BitVec 64) :
     let m := dec_EncMetadata meta_bits
@@ -225,13 +213,6 @@ theorem capCanonical_iff_bitsToCap (c : Capability) :
     CapCanonical c ↔ ∃ cap_bits : BitVec 128, bitsToCap c.tag cap_bits = c :=
   ⟨fun hc => ⟨capToMetadataBits c +++ c.address, bitsToCap_capToBits_roundtrip c hc⟩,
    fun ⟨bits, h⟩ => h ▸ capCanonical_bitsToCap c.tag bits⟩
-
-theorem capCanonical_null_cap : CapCanonical null_cap := by
-  unfold CapCanonical null_cap Functions.cap_max_E Functions.cap_mantissa_width zeros Sail.BitVec.extractLsb
-  dsimp only
-  exact ⟨by decide, by decide, by decide, by decide, by decide⟩
-
-theorem capCanonical_root_cap : CapCanonical root_cap := capCanonical_null_cap
 
 /-! ### 2. Exact Arithmetic Decoding of `getCapBoundsBits` / `getCapBounds` -/
 

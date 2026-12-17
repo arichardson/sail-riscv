@@ -369,7 +369,7 @@ theorem legalize_tvec_y_clears_sealed_tag (o v : Capability) (s : State) (t' : C
     t'.tag = false := by
   unfold legalize_tvec_y at hrun
   sail_step hrun => c1, s1, hc1
-  obtain ⟨_, ⟨_, _, _, huns⟩, _⟩ := pureSail_setCapAddrChecked_full v (legalize_tvec (Mk_Mtvec o.address) v.address) false s c1 s1 hc1
+  obtain ⟨_, ⟨_, _, _, huns, _⟩, _⟩ := pureSail_setCapAddrChecked_full v (legalize_tvec (Mk_Mtvec o.address) v.address) false s c1 s1 hc1
   have hc1_untagged : c1.tag = false := by
     cases ht : c1.tag
     · rfl
@@ -552,7 +552,7 @@ theorem tick_pc_wf_and_coupled (s s' : State)
   sail_step hrun => npcc, s1, h1; obtain ⟨_, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
   sail_step hrun => npc, s2, h2; obtain ⟨hget_npc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
   sail_step hrun => newPcc, s3, h3
-  obtain ⟨hs3, ⟨hwf_new, _, haddr_new, _⟩, _⟩ := pureSail_setCapAddrChecked_full npcc npc false s newPcc s3 h3
+  obtain ⟨hs3, ⟨hwf_new, _, haddr_new, _, _⟩, _⟩ := pureSail_setCapAddrChecked_full npcc npc false s newPcc s3 h3
   rw [hs3] at hrun
   sail_step hrun => _, s4, h4
   have hs4 := writeReg_ok_elim h4; rw [hs4] at hrun
@@ -592,7 +592,7 @@ theorem force_pc_wf_and_coupled (addr : BitVec 64) (s s' : State)
   have hs1 := writeReg_ok_elim h1; rw [hs1] at hrun
   sail_step hrun => pcc, s2, h2; obtain ⟨_, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
   sail_step hrun => newPcc, s3, h3
-  obtain ⟨hs3, ⟨hwf_new, _, haddr_new, _⟩, _⟩ :=
+  obtain ⟨hs3, ⟨hwf_new, _, haddr_new, _, _⟩, _⟩ :=
     pureSail_setCapAddrChecked_full pcc (Sail.BitVec.truncate addr Functions.xlen) false _ newPcc s3 h3
   rw [hs3] at hrun
   have hs' := writeReg_ok_elim hrun
@@ -615,14 +615,12 @@ theorem force_pc_wf_and_coupled (addr : BitVec 64) (s s' : State)
     exact hself
 
 /-- **`execute_AUIPC_capmode` Authority Monotonicity**:
-    Whenever `StateBoundedBy Auth s` holds and the executing `PCC` is unsealed
-    (`pcc.sealed = false`, guaranteed by `ext_fetch_check_pc`), `execute_AUIPC_capmode imm rd`
-    preserves `UnprivInv Auth s` (i.e., `StateBoundedBy Auth` and privileged registers unchanged).
-    (Unconditional well-formedness is proved in `CheriProofs.Monotonicity.execute_AUIPC_capmode_wf`.) -/
+    Whenever `StateBoundedBy Auth s` (which includes `PccNotSealed` on `PCC`) and
+    `StateCanonical s` hold, `execute_AUIPC_capmode imm rd` preserves `UnprivInv Auth s`
+    and returns `RETIRE_SUCCESS`. -/
 theorem execute_AUIPC_capmode_bounded (Auth : AuthoritySet) (imm : BitVec 20) (rd : regidx)
     (s s' : State) (res : ExecutionResult)
-    (hinv : StateBoundedBy Auth s)
-    (hpcc_unsealed : ∀ pcc, s.regs.get? Register.PCC = some pcc → pcc.sealed = false)
+    (hinv : StateBoundedBy Auth s) (hcan : StateCanonical s)
     (hrun : (execute_AUIPC_capmode imm rd).run s = .ok res s') :
     UnprivInv Auth s s' ∧ res = RETIRE_SUCCESS := by
   unfold execute_AUIPC_capmode at hrun
@@ -632,8 +630,8 @@ theorem execute_AUIPC_capmode_bounded (Auth : AuthoritySet) (imm : BitVec 20) (r
   obtain ⟨hs3, ⟨hnew, hrep⟩, _⟩ :=
     pureSail_setCapAddr pcc (pc + sign_extend (m := 64) (imm +++ 0x000#12)) s pair s3 h3
   rw [hs3] at hrun
-  have hpcc_auth : Auth.holds pcc := hinv Register.PCC pcc hget_pcc
-  have huns : pcc.sealed = false := hpcc_unsealed pcc hget_pcc
+  have ⟨hpcc_auth, hpcc_ns⟩ := hinv Register.PCC pcc hget_pcc
+  have hpcc_can : CapCanonical pcc := hcan Register.PCC pcc hget_pcc
   have hle : capLeq (clearTagIf pair.2 (Functions.not pair.1)) pcc := by
     intro ht
     obtain ⟨ht2, hcond⟩ := clearTagIf_tag_eq_true ht
@@ -650,11 +648,12 @@ theorem execute_AUIPC_capmode_bounded (Auth : AuthoritySet) (imm : BitVec 20) (r
             ⟨base, top, base, top, hb2, hb1, Nat.le_refl _, Nat.le_refl _⟩,
             ⟨_, _, by rw [hnew]; exact hp, hp, permsLeq_refl _⟩,
             by rw [hnew]; exact Nat.le_refl _, fun hs => ?_⟩
-    rw [huns] at hs; cases hs
-  have hauth_c : Auth.holds (clearTagIf pair.2 (Functions.not pair.1)) :=
-    Auth.downward _ pcc hpcc_auth hle
+    rw [hpcc_ns ht_pcc] at hs; cases hs
+  have hauth_c : Auth.holds (clearTagIf pair.2 (Functions.not pair.1)) ∧
+      CapCanonical (clearTagIf pair.2 (Functions.not pair.1)) :=
+    ⟨Auth.downward _ pcc hpcc_auth hle, by unfold clearTagIf; rw [hnew]; exact hpcc_can⟩
   sail_step hrun => _, s4, h4
-  have hu0 : UnprivInv Auth s s := ⟨hinv, fun _ _ => rfl⟩
+  have hu0 : UnprivInv Auth s s := ⟨hinv, hcan, fun _ _ => rfl⟩
   have ⟨hu4, _⟩ := (UnprivCapInv.unpriv Auth s).wY_bits rd hauth_c s () s4 hu0 h4
   obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun
   exact ⟨hs' ▸ hu4, hres.symm⟩

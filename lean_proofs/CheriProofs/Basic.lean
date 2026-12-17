@@ -39,17 +39,49 @@ theorem capWellFormed_iff (c : Capability) :
   exact ⟨fun h ht => let ⟨⟨h0, h1⟩, hp, hb⟩ := h ht; ⟨h0, h1, hp, hb⟩,
          fun h ht => let ⟨h0, h1, hp, hb⟩ := h ht; ⟨⟨h0, h1⟩, hp, hb⟩⟩
 
+/-- A `Capability` struct is **canonical** when its internal bounds fields `(internal_exponent, E, B, T)`
+    satisfy the CHERI Concentrate normalization invariant (proved in `CheriProofs.Compression` to be
+    equivalent to lying in the image of 129-bit hardware decoding `bitsToCap`). -/
+def CapCanonical (c : Capability) : Prop :=
+  match c.internal_exponent with
+  | false =>
+      c.E = 0 ∧ Sail.BitVec.extractLsb (c.T - c.B) 13 12 = 0#2
+  | true =>
+      (-11 : Int) ≤ c.E ∧ c.E ≤ 52 ∧
+      Sail.BitVec.extractLsb c.B 2 0 = 0#3 ∧
+      Sail.BitVec.extractLsb c.T 2 0 = 0#3 ∧
+      Sail.BitVec.extractLsb (c.T - c.B) 13 12 = 1#2
+
+theorem capCanonical_null_cap : CapCanonical null_cap := by
+  unfold CapCanonical null_cap Functions.cap_max_E Functions.cap_mantissa_width zeros Sail.BitVec.extractLsb
+  dsimp only
+  exact ⟨by decide, by decide, by decide, by decide, by decide⟩
+
+theorem capCanonical_root_cap : CapCanonical root_cap := capCanonical_null_cap
+
+/-- True for all 43 `Capability`-typed architectural registers in RV64D. -/
+def isCapReg : Register → Bool
+  | .x1 | .x2 | .x3 | .x4 | .x5 | .x6 | .x7 | .x8
+  | .x9 | .x10 | .x11 | .x12 | .x13 | .x14 | .x15 | .x16
+  | .x17 | .x18 | .x19 | .x20 | .x21 | .x22 | .x23 | .x24
+  | .x25 | .x26 | .x27 | .x28 | .x29 | .x30 | .x31
+  | .PCC | .nextPCC | .ddc | .utidc
+  | .mtvec_y | .stvec_y | .mepc_y | .sepc_y
+  | .mscratch_y | .sscratch_y | .mtidc | .stidc => true
+  | _ => false
+
 /-- Parameterized predicate over all 43 `Capability`-typed architectural registers:
-    `P_unpriv` applies to the 34 unprivileged capability registers (`x1`–`x31`, `PCC`, `nextPCC`, `ddc`),
-    `P_priv` applies to the 9 privileged capability CSRs, and non-capability registers are `True`. -/
+    `P_unpriv` applies to the 35 U-mode-readable capability registers (`x1`–`x31`, `PCC`,
+    `nextPCC`, `ddc`, `utidc`), `P_priv` applies to the 8 M/S-mode privileged capability CSRs,
+    and non-capability registers are `True`. -/
 def RegCapProp (P_unpriv P_priv : Capability → Prop) : (r : Register) → RegisterType r → Prop
   | .x1, c | .x2, c | .x3, c | .x4, c | .x5, c | .x6, c | .x7, c | .x8, c
   | .x9, c | .x10, c | .x11, c | .x12, c | .x13, c | .x14, c | .x15, c | .x16, c
   | .x17, c | .x18, c | .x19, c | .x20, c | .x21, c | .x22, c | .x23, c | .x24, c
   | .x25, c | .x26, c | .x27, c | .x28, c | .x29, c | .x30, c | .x31, c
-  | .PCC, c | .nextPCC, c | .ddc, c => P_unpriv c
+  | .PCC, c | .nextPCC, c | .ddc, c | .utidc, c => P_unpriv c
   | .mtvec_y, c | .stvec_y, c | .mepc_y, c | .sepc_y, c
-  | .mscratch_y, c | .sscratch_y, c | .mtidc, c | .stidc, c | .utidc, c => P_priv c
+  | .mscratch_y, c | .sscratch_y, c | .mtidc, c | .stidc, c => P_priv c
   | _, _ => True
 
 /-- Every stored architectural register satisfies `P r v`. -/
@@ -60,6 +92,15 @@ abbrev RegValWellFormed : (r : Register) → RegisterType r → Prop :=
   RegCapProp capWellFormed capWellFormed
 
 abbrev StateWellFormed : State → Prop := RegPredInv RegValWellFormed
+
+/-- Every stored capability register in `s` (tagged or untagged) is 129-bit `CapCanonical`. -/
+abbrev StateCanonical : State → Prop :=
+  RegPredInv (RegCapProp CapCanonical CapCanonical)
+
+/-- Two machine states agree on all 43 `Capability`-typed registers (allowing non-capability
+    registers such as `tlb`, `mip`, `mtime`, `mtimecmp`, or `htif_*` to differ). -/
+def CapRegsEq (s1 s2 : State) : Prop :=
+  ∀ r, isCapReg r = true → s1.regs.get? r = s2.regs.get? r
 
 /-! ### 2. `SailM` Stepping Lemmas & Tactics -/
 
@@ -279,6 +320,38 @@ theorem regOnly_regPred (P : (r : Register) → RegisterType r → Prop) : RegOn
   fun _ _ hregs h1 r v hget => h1 r v (hregs ▸ hget)
 
 theorem regOnly_stateWellFormed : RegOnlyInv StateWellFormed := regOnly_regPred RegValWellFormed
+
+theorem regPredInv_insert {P : (r : Register) → RegisterType r → Prop} {s : State}
+    (h : RegPredInv P s) (r : Register) (v : RegisterType r) (hv : P r v) :
+    RegPredInv P { s with regs := s.regs.insert r v } := by
+  intro r' v' hget
+  dsimp only at hget
+  rw [Std.ExtDHashMap.get?_insert] at hget
+  split at hget
+  · rename_i heq
+    have hrr : r = r' := by simpa [beq_iff_eq] using heq
+    subst hrr; simp only [cast_eq, Option.some.injEq] at hget; subst hget; exact hv
+  · exact h r' v' hget
+
+/-- A state predicate depends only on the 43 `Capability`-typed registers (insensitive to
+    updates of non-capability registers like `tlb`, `mip`, `mtime`, `mtimecmp`, `htif_*`). -/
+def CapRegOnlyInv (I : State → Prop) : Prop :=
+  ∀ s1 s2, CapRegsEq s1 s2 → I s1 → I s2
+
+theorem capRegOnly_regCapProp (P_u P_p : Capability → Prop) :
+    CapRegOnlyInv (RegPredInv (RegCapProp P_u P_p)) := by
+  intro s1 s2 heq h1 r v hget
+  cases r
+  all_goals
+    first
+    | trivial
+    | exact h1 _ v ((heq _ rfl).trans hget)
+
+theorem capRegOnly_stateWellFormed : CapRegOnlyInv StateWellFormed :=
+  capRegOnly_regCapProp capWellFormed capWellFormed
+
+theorem capRegOnly_stateCanonical : CapRegOnlyInv StateCanonical :=
+  capRegOnly_regCapProp CapCanonical CapCanonical
 
 theorem PreservesRegs.toPreservesInv {I : State → Prop} (hI : RegOnlyInv I)
     {α : Type} {m : SailM α} {Q : α → Prop} (h : PreservesRegs m Q) : PreservesInv I m Q := by
