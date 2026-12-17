@@ -191,6 +191,7 @@ theorem cheri_fetch_addr_check_ok_spec (addr : BitVec 64) (auth_cap : Capability
     ∀ s vaddr s', s.regs.get? Register.debug_mode_active = some false →
       (cheri_fetch_addr_check addr addr auth_cap len).run s =
         EStateM.Result.ok (Ext_FetchAddr_Check.Ext_FetchAddr_OK vaddr) s' →
+      s' = s ∧ vaddr = virtaddr.Virtaddr addr ∧
       capTaggedAndNotMalformed auth_cap = true ∧ capIsSealed auth_cap = false ∧
       (canX auth_cap).run s = EStateM.Result.ok true s ∧
       (inCapBounds auth_cap addr len).run s = EStateM.Result.ok true s := by
@@ -207,8 +208,9 @@ theorem cheri_fetch_addr_check_ok_spec (addr : BitVec 64) (auth_cap : Capability
     obtain ⟨sc, hx, h3⟩ := andM_ok_true h2
     have hsc := (pureSail_canX auth_cap).stateEq hx; rw [hsc] at hx h3
     obtain ⟨sd, hd1, hinb⟩ := andM_ok_true h3; rw [orM_validAddr_capBoundsInfinite_stateEq hd1] at hinb
-    have hs1 := (pureSail_inCapBounds auth_cap _ _).stateEq hinb; rw [hs1] at hinb
-    exact ⟨htm, by simpa [Functions.not] using hns, hx, hinb⟩
+    have hs1 := (pureSail_inCapBounds auth_cap _ _).stateEq hinb; rw [hs1] at hinb hrun
+    obtain ⟨hv, hs'⟩ := pure_ok_iff.mp hrun
+    exact ⟨hs'.symm, by cases hv; rfl, htm, by simpa [Functions.not] using hns, hx, hinb⟩
 
 /-! ### 4. PTE Permissions & `AMOSwapCap` Trap-Before-Write (PR #44, #40, #38) -/
 

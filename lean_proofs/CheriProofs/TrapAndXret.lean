@@ -299,29 +299,39 @@ theorem prepare_xret_target_unseals_epc (p : Privilege) (s s' : State) (ret_addr
     ∃ epc_y : Capability,
       (match p with | .Machine => (get_mepc_y ()).run s | .Supervisor => (get_sepc_y ()).run s | .User => .ok epc_y s) = .ok epc_y s ∧
       ret_addr = epc_y.address ∧
+      BitVec.access ret_addr 0 = 0#1 ∧
       s' = { s with regs := s.regs.insert Register.nextPCC (unsealCap epc_y) } ∧
       (unsealCap epc_y).sealed = false := by
   unfold prepare_xret_target at hrun
   sail_step hrun => epc_y, s1, hepc
   have hpriv : p ≠ Privilege.User := by
     intro hu; subst hu; exact internal_error_not_ok hepc
-  have hse_epc : ∀ r : YlenReg,
-      StateEq (do let c1 ← r.read; let c2 ← r.read; setCapAddrChecked c1 (← align_pc c2.address) true) :=
-    fun r => StateEq.bind (by cases r <;> exact StateEq.readReg _) fun c1 =>
+  have hget_epc_spec : ∀ r : YlenReg,
+      ∀ s0 c s1, (do let c1 ← r.read; let c2 ← r.read; setCapAddrChecked c1 (← align_pc c2.address) true).run s0 = .ok c s1 →
+        s1 = s0 ∧ BitVec.access c.address 0 = 0#1 := fun r => by
+    have hse : StateEq (do let c1 ← r.read; let c2 ← r.read; setCapAddrChecked c1 (← align_pc c2.address) true) :=
+      StateEq.bind (by cases r <;> exact StateEq.readReg _) fun c1 =>
       StateEq.bind (by cases r <;> exact StateEq.readReg _) fun c2 =>
-        StateEq.bind (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun b => by cases b <;> exact StateEq.pure _) fun al =>
-          (pureSail_setCapAddrChecked_full c1 al true).toStateEq
-  have hs1 : s1 = s := by
+      StateEq.bind (stateEq_align_pc c2.address) fun al =>
+      (pureSail_setCapAddrChecked_full c1 al true).toStateEq
+    have hbit0 : PreservesRegs (do let c1 ← r.read; let c2 ← r.read; setCapAddrChecked c1 (← align_pc c2.address) true)
+        (fun c => BitVec.access c.address 0 = 0#1) :=
+      PreservesRegs.bind (by cases r <;> exact PreservesRegs.readReg _) fun c1 _ =>
+      PreservesRegs.bind (by cases r <;> exact PreservesRegs.readReg _) fun c2 _ =>
+      PreservesRegs.bind (preservesRegs_align_pc c2.address) fun al hal =>
+      (pureSail_setCapAddrChecked_full c1 al true).toPreservesRegs.weaken fun _ ⟨_, _, haddr, _, _⟩ => haddr ▸ hal
+    exact fun s0 c s1 hr => ⟨hse s0 c s1 hr, (hbit0 s0 c s1 hr).2⟩
+  have ⟨hs1, hbit0⟩ : s1 = s ∧ BitVec.access epc_y.address 0 = 0#1 := by
     cases p with
     | User => exact absurd rfl hpriv
-    | Machine => exact hse_epc .mepc_y s epc_y s1 hepc
-    | Supervisor => exact hse_epc .sepc_y s epc_y s1 hepc
+    | Machine => exact hget_epc_spec .mepc_y s epc_y s1 hepc
+    | Supervisor => exact hget_epc_spec .sepc_y s epc_y s1 hepc
   rw [hs1] at hepc hrun
   sail_step hrun => _, s2, hset
   have hs2 := set_next_pcc_ok_elim (unsealCap epc_y) s s2 hset
   rw [hs2] at hrun
   obtain ⟨haddr, hs'⟩ := pure_ok_iff.mp hrun
-  refine ⟨hpriv, epc_y, ?_, haddr.symm, hs'.symm, rfl⟩
+  refine ⟨hpriv, epc_y, ?_, haddr.symm, haddr ▸ hbit0, hs'.symm, rfl⟩
   cases p with
   | Machine | Supervisor => exact hepc
   | User => exact absurd rfl hpriv
