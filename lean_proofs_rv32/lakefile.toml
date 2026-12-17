@@ -1,0 +1,17 @@
+name = "cheri_proofs_rv32"
+defaultTargets = ["CheriProofsRV32"]
+moreLeanArgs = ["--tstack=400000"]
+
+[[require]]
+name = "Lean_RV32D"
+path = "../build/model/Lean_RV32D"
+
+[[lean_lib]]
+name = "CheriProofsRV32"
+
+[[lean_lib]]
+name = "TestsRV32"
+srcDir = "tests"
+roots = [
+  "TestRV32",
+]
