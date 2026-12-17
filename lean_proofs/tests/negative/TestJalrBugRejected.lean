@@ -1,23 +1,21 @@
 /-
-  Negative Test: Verify Lean immediately rejects the `JALR_capmode` sentry-discipline
-  proof at the exact injected bug site when `JALR_capmode` has a bug:
-    - `execute_JALR_capmode_buggy_no_tag_clear` (replaces `setCapAddrChecked` with `setCapAddr`).
+  Negative Test: `TestJalrBugRejected`
+  ====================================
+  Verifies Lean immediately rejects the `JALR_capmode` sentry-discipline proof
+  at the exact injected bug site (`setCapAddr` instead of `setCapAddrChecked`).
 
-  This file MUST FAIL to typecheck (`lake env lean tests/jalr_bug_rejected.lean`
-  must exit non-zero). It is executed by `tests/test_bug_detection.sh`.
-  Note that `CheriProofs.RegressionTests` goes even further by proving the formal
-  negation (`¬ ...`) for all 17 injected / historical bugs, guaranteeing NO proof
-  script of any kind can ever verify those buggy instructions.
+  This file MUST FAIL to typecheck (`lake env lean tests/negative/TestJalrBugRejected.lean`
+  must exit non-zero). Executed by `tests/test_bug_detection.sh`.
 -/
 
-import CheriProofs.RegressionTests
+import TestSentryDiscipline
 
 open Sail
 open Sail.ConcurrencyInterfaceV1
 open LeanRV64D
 open LeanRV64D.Functions
 open CheriProofs
-open CheriProofs.RegressionTests
+open CheriProofs.Tests.SentryDiscipline
 
 private theorem bind_unpriv_helper {α β : Type} {P : State → Prop} {Q : α → Prop} {R : State → Prop}
     {m : SailM α} {f : α → SailM β}

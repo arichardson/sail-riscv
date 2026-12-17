@@ -8,3 +8,17 @@ path = "../build/model/Lean_RV64D"
 
 [[lean_lib]]
 name = "CheriProofs"
+
+[[lean_lib]]
+name = "Tests"
+srcDir = "tests"
+roots = [
+  "TestCommon",
+  "TestCapMonotonicity",
+  "TestNoMalformedTag",
+  "TestSentryDiscipline",
+  "TestMemAndFetchSafety",
+  "TestAsrAndCsrIsolation",
+  "TestLoadStoreAndPte",
+]
+

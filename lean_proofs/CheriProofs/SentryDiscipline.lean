@@ -1,0 +1,139 @@
+/-
+  CheriProofs.SentryDiscipline
+  ============================
+  Single-step `JALR_capmode` sentry invocation discipline (with NO `hsentry`
+  closure assumption on `Auth`):
+
+    - `cheri_jalr_sentry_discipline` / `execute_JALR_capmode_sentry_discipline`:
+      `JALR_capmode` never unseals a sentry into any GPR, and can only install
+      an unsealed sentry into `nextPCC` when `imm = 0`, `rs1.address[0] = 0`,
+      and `nextPCC` equals that exact unsealed sentry (same address, bounds,
+      and permissions).
+    - `execute_JALR_capmode_nonzero_imm_unpriv`: whenever `imm ≠ 0#12`,
+      `JALR_capmode` strictly preserves `UnprivInv Auth s0` without `hsentry`.
+-/
+
+import CheriProofs.Monotonicity
+
+namespace CheriProofs
+
+open Sail
+open Sail.ConcurrencyInterfaceV1
+open LeanRV64D
+open LeanRV64D.Functions
+
+/-- **Sentry Invocation Discipline** post-state predicate for `JALR_capmode` (NO `hsentry` on `Auth`!). -/
+def UnprivInvOrSentry (Auth : AuthoritySet) (s0 : State) (imm : BitVec 12) (s' : State) : Prop :=
+  (∀ (r : Register) (v : RegisterType r),
+    s'.regs.get? r = some v →
+    match r with
+    | .nextPCC =>
+        Auth.holds v ∨
+        (imm = 0#12 ∧
+         ∃ c1, Auth.holds c1 ∧ c1.tag = true ∧ c1.sealed = true ∧
+           BitVec.access c1.address 0 = 0#1 ∧ v.address = c1.address ∧ capLeq v (unsealCap c1))
+    | r => RegBoundedBy Auth r v) ∧
+  StateCanonical s' ∧
+  PrivCsrsEq s0 s'
+
+theorem UnprivInv.toOrSentry {Auth : AuthoritySet} {s0 s' : State} {imm : BitVec 12}
+    (h : UnprivInv Auth s0 s') : UnprivInvOrSentry Auth s0 imm s' :=
+  ⟨fun r v hget => by have hr := h.1 r v hget; cases r with | nextPCC => exact Or.inl hr | _ => exact hr,
+   h.2.1, h.2.2⟩
+
+private theorem UnprivInvOrSentry.elim {Auth : AuthoritySet} {s0 s' : State} {imm : BitVec 12}
+    (h : UnprivInvOrSentry Auth s0 imm s')
+    (hnext : ∀ v, imm = 0#12 → (∃ c1, Auth.holds c1 ∧ c1.tag = true ∧ c1.sealed = true ∧
+      BitVec.access c1.address 0 = 0#1 ∧ v.address = c1.address ∧ capLeq v (unsealCap c1)) → Auth.holds v) :
+    UnprivInv Auth s0 s' :=
+  ⟨fun r v hget => by
+    have hr := h.1 r v hget
+    cases r with
+    | nextPCC => rcases hr with h1 | ⟨h0, hc⟩; exact h1; exact hnext v h0 hc
+    | _ => exact hr, h.2.1, h.2.2⟩
+
+private theorem set_next_pcc_orSentry (Auth : AuthoritySet) (s0 : State) (imm : BitVec 12)
+    {pcc : Capability} (hcan : CapCanonical pcc)
+    (hpcc : Auth.holds pcc ∨
+      (imm = 0#12 ∧ ∃ c1, Auth.holds c1 ∧ c1.tag = true ∧ c1.sealed = true ∧
+        BitVec.access c1.address 0 = 0#1 ∧ pcc.address = c1.address ∧ capLeq pcc (unsealCap c1))) :
+    Hoare (UnprivInv Auth s0) (set_next_pcc pcc) (fun _ => UnprivInvOrSentry Auth s0 imm) := by
+  intro s res s' hinv hrun
+  unfold set_next_pcc at hrun
+  obtain ⟨c', s1, hconv, hwr⟩ := bind_ok_elim hrun
+  obtain ⟨rfl, rfl, _⟩ := pureSail_convertInvalidAddrCap pcc s c' s1 hconv
+  rw [writeReg_ok_elim hwr]
+  refine ⟨fun r v hget => ?_, regPredInv_insert hinv.2.1 Register.nextPCC c' hcan, fun r hpriv => ?_⟩
+  · dsimp only at hget; rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i hb; have heq : Register.nextPCC = r := eq_of_beq hb; subst heq; cases hget; exact hpcc
+    · have hr := hinv.1 r v hget; cases r with | nextPCC => exact Or.inl hr | _ => exact hr
+  · dsimp only; rw [Std.ExtDHashMap.get?_insert]
+    have hne : (Register.nextPCC == r) = false := by cases r <;> simp [isPrivCapCsr] at hpriv ⊢
+    simpa [hne] using hinv.2.2 r hpriv
+
+private theorem hoare_bind_inv {P : State → Prop} {α β : Type} {Q : α → Prop} {R : β → State → Prop}
+    {m : SailM α} {f : α → SailM β} (hm : PreservesInv P m Q) (hf : ∀ a, Q a → Hoare P (f a) R) :
+    Hoare P (m >>= f) R :=
+  Hoare.bind (Hoare.ofPreservesInv hm) fun a s b s' ⟨hp, hq⟩ hrun => hf a hq s b s' hp hrun
+
+private theorem bitvec_update_bit0_eq (x : BitVec 64) (h0 : BitVec.access x 0 = 0#1) :
+    BitVec.update x 0 0#1 = x := by
+  have hx0 : x[0] = false := by simp only [BitVec.access] at h0; cases hx : x[0] <;> simp [hx] at h0 ⊢
+  simp only [BitVec.update, Sail.BitVec.updateSubrange']; bv_decide
+
+/-- **Sentry Invocation Discipline for `JALR_capmode` (NO `hsentry` assumption on `Auth`)**:
+    `JALR_capmode` never unseals a sentry into any GPR, and can only install an unsealed
+    sentry into `nextPCC` when `imm = 0`, `rs1.address[0] = 0`, and `nextPCC` equals that
+    exact unsealed sentry (same address, bounds, and permissions). -/
+theorem cheri_jalr_sentry_discipline (Auth : AuthoritySet) (s0 : State)
+    (imm : BitVec 12) (rs1 rd : regidx) :
+    ∀ s res s', UnprivInv Auth s0 s →
+      (execute_JALR_capmode imm rs1 rd).run s = EStateM.Result.ok res s' →
+      UnprivInvOrSentry Auth s0 imm s' := by
+  change Hoare (UnprivInv Auth s0) (execute_JALR_capmode imm rs1 rd) (fun _ => UnprivInvOrSentry Auth s0 imm)
+  let U := UnprivCapInv.unpriv Auth s0
+  unfold execute_JALR_capmode
+  refine hoare_bind_inv (U.rY_bits rs1) fun c1 ⟨hc1_auth, hc1_can⟩ =>
+    hoare_bind_inv (U.liftStateEq (StateEq.andM (StateEq.pure _)
+      (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun _ => StateEq.pure _))) fun misalign _ => ?_
+  cases misalign
+  · refine hoare_bind_inv U.readPCC fun pcc hpcc =>
+      hoare_bind_inv (U.liftStateEq (StateEq.readReg Register.nextPC)) fun npc _ =>
+      hoare_bind_inv (U.liftPure (pureSail_setCapAddr pcc npc)) fun ⟨success, _⟩ ⟨hnew, hrep⟩ =>
+      hoare_bind_inv (PreservesInv.assertAny success _) fun _ hsucc =>
+      hoare_bind_inv (PreservesInv.assertAny _ _) fun _ huns =>
+      hoare_bind_inv (U.wY_bits rd (cap_sealCap_linkCap U (U.pcc_to_cap hpcc) hnew (hrep hsucc) huns)) fun _ _ =>
+      hoare_bind_inv (U.set_next_pc _) fun _ _ =>
+      hoare_bind_inv (U.liftPure (pureSail_setCapAddrChecked_full _ _ false)) fun finalPcc ⟨_, hle_pcc, haddr_pcc, _, hcan_pcc⟩ =>
+      Hoare.bind (set_next_pcc_orSentry Auth s0 imm ?_ ?_) fun _ => Hoare.pure fun _ h => h
+    · exact hcan_pcc (by split <;> exact hc1_can)
+    · by_cases hcond : ((sign_extend (m := 64) imm == zeros (n := 64)) && (BitVec.access c1.address 0 == 0#1)) = true
+      · simp only [hcond, ↓reduceIte] at hle_pcc
+        have ⟨hse_z, hbit0⟩ : sign_extend (m := 64) imm = zeros (n := 64) ∧ BitVec.access c1.address 0 = 0#1 := by
+          simpa [Bool.and_eq_true, beq_iff_eq] using hcond
+        have himm0 : imm = 0#12 := by have hse : BitVec.signExtend 64 imm = 0#64 := hse_z; bv_decide
+        have hpc_eq : BitVec.update (c1.address + sign_extend (m := 64) imm) 0 0#1 = c1.address := by
+          rw [hse_z, show c1.address + zeros (n := 64) = c1.address by show c1.address + 0#64 = c1.address; bv_decide]
+          exact bitvec_update_bit0_eq c1.address hbit0
+        cases hseal : c1.sealed with
+        | false =>
+          rw [show unsealCap c1 = c1 by cases c1; simp [unsealCap] at hseal ⊢; exact hseal] at hle_pcc
+          exact Or.inl (Auth.downward finalPcc c1 hc1_auth hle_pcc)
+        | true =>
+          cases htag : c1.tag with
+          | false =>
+            exact Or.inl (Auth.untagged finalPcc (by cases hft : finalPcc.tag; rfl; have := (hle_pcc hft).1; simp [unsealCap, htag] at this))
+          | true => exact Or.inr ⟨himm0, c1, hc1_auth, htag, hseal, hbit0, haddr_pcc.trans hpc_eq, hle_pcc⟩
+      · simp only [hcond] at hle_pcc; exact Or.inl (Auth.downward finalPcc c1 hc1_auth hle_pcc)
+  · exact Hoare.pure fun _ h => h.toOrSentry
+
+/-- Corollary: whenever `imm ≠ 0#12`, `JALR_capmode` strictly preserves `UnprivInv Auth s0`
+    with ZERO `hsentry` assumption. -/
+theorem execute_JALR_capmode_nonzero_imm_unpriv (Auth : AuthoritySet) (s0 : State)
+    (imm : BitVec 12) (himm : imm ≠ 0#12) (rs1 rd : regidx) :
+    PreservesInv (UnprivInv Auth s0) (execute_JALR_capmode imm rs1 rd) :=
+  fun s res s' hinv hrun =>
+    ⟨(cheri_jalr_sentry_discipline Auth s0 imm rs1 rd s res s' hinv hrun).elim
+      fun _ h0 _ => absurd h0 himm, trivial⟩
+
+end CheriProofs

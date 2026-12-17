@@ -9,18 +9,14 @@
      unless there was a fault in the memory/platform hardware (`TagRamContract`
      or `PlatformExterns`)."
 
-  All byte-RAM, tag-RAM, PMP, PMA, MMIO, VMEM (`translateAddr`), and
-  `mem_read_cap`/`mem_write_cap` proofs live in `CheriProofs.MemorySubsystem`
-  and `CheriProofs.MemorySafety`, while full-ISA `execute (instr : instruction)`
-  preservation over all 386 opcodes lives in `CheriProofs.AllInstructions`. This
-  module lifts `FullWellFormed` across the full-system operation set
-  `CheriSystemOp` (every instruction in `LeanRV64D.instruction`, unprivileged
-  CHERI ops, integer register writes, `force_pc`, all 10 YLEN CSR writes,
-  trap/NMI/xRET transitions, and raw RAM writes) and states both the forward
-  theorem and its contrapositive.
+  Covers ALL 386 instructions in Sail's top-level `execute (instr : instruction)`
+  (RV64GCBVK + Zicond + Zicbo + Zicsr + Zfh + Zfa + Zb* + CHERI RVY64D, including
+  `MRET`, `SRET`, `CSRReg`, `CSRImm`), `tick_pc`, integer writes (`wX_bits`),
+  `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET transitions, and raw RAM writes.
 -/
 
 import CheriProofs.AllInstructions
+import CheriProofs.TrapAndXret
 
 namespace CheriProofs
 
@@ -28,26 +24,207 @@ open Sail
 open Sail.ConcurrencyInterfaceV1
 open LeanRV64D
 open LeanRV64D.Functions
+open NonCapAuto
 open physaddr
 
-/-! ### 1. Full-System Operation Set & Closed-Loop Preservation -/
+/-! ### 1. Privileged Instruction Well-Formedness (`MRET`, `SRET`, `doCSR`) -/
+
+def AllCapInv.fullWF (htag : TagRamContract) : AllCapInv where
+  inv := FullWellFormed
+  cap := capWellFormed
+  untagged _ := capWellFormed_of_tag_false
+  readY r := by
+    cases r <;> exact fun s c s' hfull hrun => by
+      obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+      exact ⟨hfull, hfull.1 _ _ hget⟩
+  writeY r v hv := by
+    cases r <;> exact (by apply fullWellFormed_writeReg htag; exact hv)
+  downward _ _ _ hw _ := hw
+
+private theorem exception_handler_xret_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
+    (cur_priv : Privilege) (ctl : ctl_result)
+    (hctl : ctl = .CTL_MRET () ∨ ctl = .CTL_SRET ()) (pc : BitVec 64) :
+    PreservesInv FullWellFormed (exception_handler cur_priv ctl pc) := by
+  rcases hctl with rfl | rfl <;> (
+    unfold exception_handler; dsimp only
+    repeat (first
+      | exact prepare_xret_target_wf_inv (AllCapInv.fullWF htag) (fun _ => capWellFormed_unsealCap) _
+      | (refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
+         · exact (by noncap_auto : NonCapRel _).toPreservesFullWF)))
+
+theorem execute_MRET_full_wf (htag : TagRamContract) (hplat : PlatformExterns) (u : Unit) :
+    PreservesInv FullWellFormed (execute_MRET u) := by
+  unfold execute_MRET
+  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
+  have hcond : NonCapRel (pure (p != Privilege.Machine) <||>
+      (do let a ← ext_check_system_priv (); pure (Functions.not a))) := by
+    unfold ext_check_system_priv pcc_access_system_regs
+    noncap_auto
+  refine PreservesInv.bind hcond.toPreservesFullWF fun c _ => ?_
+  split
+  · exact PreservesInv.pure trivial
+  · refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p2 _ => ?_
+    refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
+    refine PreservesInv.bind (exception_handler_xret_full_wf htag hplat p2 (.CTL_MRET ()) (.inl rfl) pc) fun npc _ => ?_
+    refine PreservesInv.bind (NonCapRel.set_next_pc htag npc).toPreservesFullWF fun _ _ => ?_
+    exact PreservesInv.pure trivial
+
+theorem execute_SRET_full_wf (htag : TagRamContract) (hplat : PlatformExterns) (u : Unit) :
+    PreservesInv FullWellFormed (execute_SRET u) := by
+  unfold execute_SRET
+  have hcond : NonCapRel ((do
+      match ← cur_privilege () with
+      | Privilege.User => pure true
+      | Privilege.Supervisor =>
+        pure (Functions.not (← currentlyEnabled extension.Ext_S)) <||>
+        (do pure (_get_Mstatus_TSR (← readReg Register.mstatus) == 1#1))
+      | Privilege.Machine => pure (Functions.not (← currentlyEnabled extension.Ext_S))) <||>
+      (do let a ← ext_check_system_priv (); pure (Functions.not a))) := by
+    unfold ext_check_system_priv pcc_access_system_regs
+    noncap_auto
+  refine PreservesInv.bind hcond.toPreservesFullWF fun c _ => ?_
+  dsimp only
+  split
+  · exact PreservesInv.pure trivial
+  · refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
+    refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
+    refine PreservesInv.bind (exception_handler_xret_full_wf htag hplat p (.CTL_SRET ()) (.inr rfl) pc) fun npc _ => ?_
+    refine PreservesInv.bind (NonCapRel.set_next_pc htag npc).toPreservesFullWF fun _ _ => ?_
+    exact PreservesInv.pure trivial
+
+private theorem read_ylen_csr_full_wf (htag : TagRamContract) (csr : BitVec 12) (w : Capability) :
+    PreservesInv FullWellFormed (read_ylen_csr csr w) capWellFormed := by
+  unfold read_ylen_csr
+  let A := AllCapInv.fullWF htag
+  split
+  · exact A.readY .mtvec_y
+  · exact A.readY .mscratch_y
+  · exact get_epc_y_inv A .mepc_y
+  · exact A.readY .stvec_y
+  · exact A.readY .sscratch_y
+  · exact get_epc_y_inv A .sepc_y
+  · exact A.readY .ddc
+  · exact A.readY .mtidc
+  · exact A.readY .stidc
+  · exact A.readY .utidc
+  · exact preservesInv_internal_error _ _ _ _
+
+private theorem handle_csr_op_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
+    (csr : BitVec 12) (rs1 rd : regidx) (is_imm : Bool) (op : csrop) (isW isR : Bool) :
+    PreservesInv FullWellFormed (handle_csr_op csr rs1 rd is_imm op isW isR) := by
+  unfold handle_csr_op
+  cases hyl : is_ylen_csr csr with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact (noncap_default_handle_csr_op_non_ylen htag hplat csr hyl rs1 rd is_imm op isW isR).toPreservesFullWF
+  | true =>
+    simp only [↓reduceIte]
+    let U := UnprivCapInv.fullWF htag
+    let A := AllCapInv.fullWF htag
+    refine PreservesInv.bind stateEq_effective_cheri_mode.toPreservesInv fun _ _ => ?_
+    refine PreservesInv.bind (P := fun _ => True) (PreservesInv.pure trivial) fun yw _ => ?_
+    cases is_imm <;> simp only [Bool.false_eq_true, ↓reduceIte] <;>
+      (refine PreservesInv.bind (P := fun _ => True) ?_ fun wv _ => ?_;
+       · first
+         | exact PreservesInv.pure trivial
+         | (cases yw
+            · exact PreservesInv.bind (stateEq_rX_bits rs1).toPreservesInv fun _ _ => PreservesInv.pure trivial
+            · exact (stateEq_rY_bits rs1).toPreservesInv)
+       · cases isR <;> simp only [Bool.false_eq_true, ↓reduceIte] <;>
+           (refine PreservesInv.bind (P := capWellFormed) ?_ fun cv hwf_cv => ?_;
+            · first
+              | exact PreservesInv.pure (capWellFormed_of_tag_false rfl)
+              | exact read_ylen_csr_full_wf htag csr wv
+            · refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
+              · cases isW
+                · exact PreservesInv.pure trivial
+                · cases yw
+                  · exact write_ylen_csr_with_xlen_inv A csr _
+                  · refine write_ylen_csr_inv A csr wv fun ht => ?_
+                    simp only [Bool.and_eq_true, Functions.not, Bool.not_eq_true',
+                               Bool.or_eq_false_iff, Bool.not_eq_false'] at ht
+                    change capIsMalformed wv = false
+                    unfold capIsMalformed; simp [Functions.not, ht.2.1, ht.2.2.1, ht.2.2.2]
+              · refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => PreservesInv.pure trivial
+                refine PreservesInv.bind stateEq_effective_cheri_mode.toPreservesInv fun _ _ => ?_
+                split
+                · exact U.wY_bits rd hwf_cv
+                · exact (NonCapRel.wX_bits htag rd cv.address).toPreservesFullWF))
+
+theorem doCSR_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
+    (csr : BitVec 12) (rs1 rd : regidx) (op : csrop) (isW isImm : Bool) :
+    PreservesInv FullWellFormed (doCSR csr rs1 rd op isW isImm) := by
+  unfold doCSR
+  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
+  refine PreservesInv.bind (noncap_check_CSR htag hplat csr p isW).toPreservesFullWF fun ok _ => ?_
+  split
+  · exact PreservesInv.pure trivial
+  · exact handle_csr_op_full_wf htag hplat csr rs1 rd isImm op isW _
+
+theorem execute_CSRReg_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
+    (csr : BitVec 12) (rs1 rd : regidx) (op : csrop) :
+    PreservesInv FullWellFormed (execute_CSRReg csr rs1 rd op) :=
+  doCSR_full_wf htag hplat csr rs1 rd op _ false
+
+theorem execute_CSRImm_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
+    (csr : BitVec 12) (imm : BitVec 5) (rd : regidx) (op : csrop) :
+    PreservesInv FullWellFormed (execute_CSRImm csr imm rd op) :=
+  doCSR_full_wf htag hplat csr (.Regidx imm) rd op _ true
+
+/-! ### 2. Full-ISA Well-Formedness Over All 386 Instructions (`execute_all_well_formed`) -/
+
+/-- **Full-ISA Single-Step Well-Formedness (ALL 386 Instructions)**:
+    Executing ANY instruction `instr : LeanRV64D.instruction` via Sail's top-level
+    executor `execute instr` (in any privilege mode U/S/M, with or without `PCC.ASR`)
+    preserves `FullWellFormed` across all 43 capability registers and all tagged
+    16-byte RAM slots, assuming only `TagRamContract` and `PlatformExterns`. -/
+theorem execute_all_well_formed (htag : TagRamContract) (hplat : PlatformExterns)
+    (instr : instruction) :
+    PreservesInv FullWellFormed (execute instr) := by
+  let ctx : UnprivStepCtx (UnprivCapInv.fullWF htag) :=
+    ⟨UnprivMemInv.fullWF htag hplat,
+     fun _ _ _ _ _ _ _ _ _ _ _ => capWellFormed_clearTagIf_malformed_mid _ _ _,
+     fun _ => capWellFormed_unsealCap⟩
+  cases instr <;> (rename_i sub; cases sub)
+  all_goals dsimp only [LeanRV64D.Functions.execute]
+  all_goals dispatch_execute_o1 (UnprivCapInv.fullWF htag), ctx
+  all_goals first
+    | exact execute_MRET_full_wf htag hplat _
+    | exact execute_SRET_full_wf htag hplat _
+    | exact execute_CSRReg_full_wf htag hplat _ _ _ _
+    | exact execute_CSRImm_full_wf htag hplat _ _ _ _
+
+/-- **Full-ISA Trace Well-Formedness**: Any finite trace of arbitrary instructions
+    from `LeanRV64D.instruction` (all 386 opcodes) preserves `FullWellFormed`. -/
+theorem execute_all_trace_well_formed (htag : TagRamContract) (hplat : PlatformExterns)
+    (trace : List instruction) :
+    PreservesInv FullWellFormed (execInstrTrace trace) := by
+  induction trace with
+  | nil => exact PreservesInv.pure trivial
+  | cons instr rest ih =>
+    refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ih
+    unfold execInstrStep
+    refine PreservesInv.bind (StateEq.readReg Register.PCC).toPreservesInv fun pcc _ => ?_
+    split
+    · exact PreservesInv.bind (execute_all_well_formed htag hplat instr) fun _ _ =>
+        (UnprivCapInv.fullWF htag).tick_pc
+    · exact PreservesInv.pure trivial
+
+/-! ### 3. Full-System Operation Set & Closed-Loop Trace Preservation -/
 
 /-- Architectural capability-touching and RAM-touching operations covered by
     the closed-loop `FullWellFormed` theorem:
     - Any instruction `instr : LeanRV64D.instruction` executed via Sail's top-level
       `execute` (all 386 RV64GCBVK + CHERI opcodes, including `MRET`/`SRET`/`CSR*`),
-    - All 46 unprivileged CHERI instructions (including `AUIPC_capmode`, all 9
-      capability memory ops, and `tick_pc`),
-    - `wX_bits` (all integer ALU/load writes) and `force_pc`,
+    - `tick_pc`, `wX_bits` (all integer ALU/load writes), and `force_pc`,
     - All 10 YLEN CSR writes (`write_ylen_csr`, `write_ylen_csr_with_xlen`),
     - Trap, NMI, and xRET transitions (`prepare_trap_vector`, `handle_trap_extension`,
       `handle_nmi_extension`, `prepare_xret_target`),
-    - Arbitrary non-capability RAM data writes (`write_ram ... false`, any width
-      `0 < width ≤ 2^64 - 16`, clearing overlapping tags), and
-    - Well-formed capability RAM writes (`write_ram ... 16 data true`). -/
+    - Arbitrary non-capability RAM data writes (`write_ram ... false`, clearing
+      overlapping tags) and well-formed capability RAM writes (`write_ram ... true`). -/
 inductive CheriSystemOp where
   | exec_instr (instr : instruction)
-  | unpriv (op : CheriUnprivOp)
+  | tick_pc
   | write_x_bits (rd : regidx) (v : BitVec 64)
   | force_pc (addr : BitVec 64)
   | write_ylen_csr (csr : BitVec 12) (value : Capability)
@@ -63,7 +240,7 @@ inductive CheriSystemOp where
 
 noncomputable def execCheriSystemOp : CheriSystemOp → SailM Unit
   | .exec_instr instr => do let _ ← execute instr; pure ()
-  | .unpriv op => execCheriUnprivOp op
+  | .tick_pc => tick_pc ()
   | .write_x_bits rd v => wX_bits rd v
   | .force_pc addr => force_pc addr
   | .write_ylen_csr csr value => do let _ ← write_ylen_csr csr value; pure ()
@@ -91,8 +268,8 @@ theorem cheri_system_step_full_wf (htag : TagRamContract) (hplat : PlatformExter
   cases op with
   | exec_instr instr =>
     exact disc (execute_all_well_formed htag hplat instr)
-  | unpriv uop =>
-    exact cheri_unpriv_step_well_formed htag hplat uop
+  | tick_pc =>
+    exact (UnprivCapInv.fullWF htag).tick_pc
   | write_x_bits rd v =>
     exact (UnprivCapInv.fullWF htag).wX_bits rd v
   | force_pc addr =>
@@ -128,7 +305,7 @@ theorem cheri_system_trace_full_wf (htag : TagRamContract) (hplat : PlatformExte
   | cons op rest ih =>
     exact PreservesInv.bind (cheri_system_step_full_wf htag hplat op) fun _ _ => ih
 
-/-! ### 3. Main Closed-Loop Theorems (Forward & Contrapositive) -/
+/-! ### 4. Headline Theorems — Forward & Contrapositive -/
 
 /-- Explicit field-level validity predicate: whenever `c.tag = true`, all reserved
     fields are zero (`reserved_0 = 0#15`, `reserved_1 = 0#7`) and neither permissions

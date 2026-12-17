@@ -5,12 +5,18 @@ import CheriProofs.CapOps
 import CheriProofs.Compression
 import CheriProofs.StateTransitions
 
--- Layer 2: Memory subsystem proofs, memory access safety, and unprivileged monotonicity
+-- Layer 2: Memory subsystem, per-instruction lemmas, and full-ISA non-capability dispatch engine
 import CheriProofs.MemorySubsystem
 import CheriProofs.MemorySafety
 import CheriProofs.Monotonicity
+import CheriProofs.NonCapEffect
+import CheriProofs.NonCapAuto
+import CheriProofs.AllInstructions
 
--- Layer 3: Privileged CSRs, ASR enforcement, traps/xRET, and detailed ISA / VMEM / RVY specs
+-- Layer 3: Distinct security property proof files (one file per property family)
+import CheriProofs.NoMalformedTag
+import CheriProofs.CapMonotonicity
+import CheriProofs.SentryDiscipline
 import CheriProofs.CsrAndTraps
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
@@ -19,11 +25,3 @@ import CheriProofs.MemAndFetchSafety
 import CheriProofs.LoadStoreAndPte
 import CheriProofs.VmemAndPte
 import CheriProofs.RvyGatingAndExactSpecs
-
--- Layer 4: Headline security theorems, full-ISA proofs, closed-loop tag/RAM invariant, and regression witnesses
-import CheriProofs.MainTheorems
-import CheriProofs.NonCapEffect
-import CheriProofs.NonCapAuto
-import CheriProofs.AllInstructions
-import CheriProofs.NoMalformedTag
-import CheriProofs.RegressionTests

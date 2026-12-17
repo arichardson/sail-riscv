@@ -533,7 +533,7 @@ theorem WriteRAM_Meta_tag_false_preserves (P : State → Prop)
 
     Note: Sail's Lean backend leaves `SequentialState.tags : Unit` abstract and
     declares `read_tag_bool`/`write_tag_bool` as uninterpreted external functions
-    in `RiscvExtras.lean`. `RegressionTests.tagRamContract_consistent` proves these
+    in `RiscvExtras.lean`. `TestNoMalformedTag.tagRamContract_consistent` proves these
     5 laws are mutually consistent via a concrete functional tag-store witness. -/
 structure TagRamContract : Prop where
   read_stateEq : ∀ ta, StateEq (read_tag_bool ta)

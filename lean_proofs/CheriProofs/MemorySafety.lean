@@ -130,6 +130,18 @@ theorem cap_mem_standard_errors_spec (auth_val : Capability) (vaddr : virtaddr)
         is_aligned_vaddr vaddr Functions.cap_size.toNat = true) :=
   (pureSail_cap_mem_standard_errors auth_val vaddr acc_type).toPreservesRegs
 
+/-- **Memory Access Authorization**: Whenever `cap_mem_standard_errors` returns `none`,
+    the authorizing capability is tagged, non-malformed, unsealed, has the required R/W
+    permissions, covers `[vaddr, vaddr + cap_size)` in bounds, and `vaddr` is
+    capability-aligned. -/
+theorem cheri_mem_access_authorised (auth_val : Capability) (vaddr : virtaddr)
+    (acc_type : CapAccessType) :
+    PreservesRegs (cap_mem_standard_errors auth_val vaddr acc_type)
+      (fun res => res = none →
+        CapMemAuthorised auth_val (bits_of_virtaddr vaddr) acc_type ∧
+        is_aligned_vaddr vaddr Functions.cap_size.toNat = true) :=
+  cap_mem_standard_errors_spec auth_val vaddr acc_type
+
 /-! ### 2. Closed-Loop Store Lemmas & `UnprivMemInv` -/
 
 theorem stored_cap_well_formed (rs2_cap auth_val : Capability) (hwf : capWellFormed rs2_cap) :
