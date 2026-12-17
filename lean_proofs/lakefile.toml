@@ -23,5 +23,6 @@ roots = [
   "TestYbldSpec",
   "TestCompression",
   "TestStepAndDecode",
+  "TestLocalCapNonLeakage",
 ]
 
