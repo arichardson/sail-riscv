@@ -20,5 +20,6 @@ roots = [
   "TestMemAndFetchSafety",
   "TestAsrAndCsrIsolation",
   "TestLoadStoreAndPte",
+  "TestYbldSpec",
 ]
 
