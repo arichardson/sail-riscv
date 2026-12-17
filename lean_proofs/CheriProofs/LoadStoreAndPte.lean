@@ -686,7 +686,8 @@ theorem cap_load_should_trap_spec (ptw : ext_ptw) :
       ⟨(fun h => by first | rfl | cases h), (fun h => by first | rfl | cases h)⟩⟩
 
 theorem bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st (s : State) (ms : BitVec 64)
-    (hms : s.regs.get? Register.mstatus = some ms) (hyrge1 : _get_Mstatus_YRGE ms = 1#1) :
+    (hms : s.regs.get? Register.mstatus = some ms) (hyrge1 : _get_Mstatus_YRGE ms = 1#1)
+    (hdu : Functions.plat_enable_dirty_update = false) :
     ∃ (ptw' : ext_ptw),
       (pte_permission_ok (AccessType.Write ext_access_type.Tagged) Privilege.User false false
         0x57#8 (some 0x008#10) init_ext_ptw).run s = .ok (false, ptw') s ∧
@@ -694,10 +695,10 @@ theorem bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st (s : State) (m
       (translationException (AccessType.Write ext_access_type.Tagged) (.PTW_No_Permission ()) ptw').run s =
         .ok (.E_SAMO_Page_Fault ()) s := by
   refine ⟨init_ext_ptw, ?_, rfl, rfl⟩
-  unfold pte_permission_ok pte_rwxu_permission_ok Functions.plat_enable_dirty_update
+  unfold pte_permission_ok pte_rwxu_permission_ok
   simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
              readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get, EStateM.get,
-             hms, hyrge1, show (1#1 == 0#1) = false by decide, Bool.false_eq_true, ↓reduceIte,
+             hms, hyrge1, hdu, show (1#1 == 0#1) = false by decide, Bool.false_eq_true, ↓reduceIte,
              isWriteAc, isTaggedWrite, isTaggedRead]; rfl
 
 end CheriProofs

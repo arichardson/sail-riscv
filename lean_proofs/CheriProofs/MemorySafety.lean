@@ -206,7 +206,7 @@ def UnprivCapInv.fullWF (htag : TagRamContract) : UnprivCapInv where
     `TagRamContract` and `PlatformExterns` (all Sail memory functions are proved). -/
 theorem UnprivMemInv.fullWF (htag : TagRamContract) (hplat : PlatformExterns) :
     UnprivMemInv (UnprivCapInv.fullWF htag) where
-  translateAddr_inv vaddr typ := (stateEq_translateAddr vaddr typ).toPreservesInv
+  translateAddr_inv vaddr typ := translateAddr_preserves_fullWF htag hplat vaddr typ
   mem_write_cap_inv addr pbmt cap aq rl con hc :=
     mem_write_cap_fullWF htag hplat addr pbmt cap aq rl con hc
   mem_read_cap_inv := mem_read_cap_fullWF htag

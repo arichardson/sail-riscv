@@ -140,9 +140,19 @@ theorem StateEq.toNonCapRel {α : Type} {m : SailM α} (h : StateEq m) : NonCapR
 
 theorem PreservesCapState.toNonCapRel {α : Type} {m : SailM α} (h : PreservesCapState m) :
     NonCapRel m := fun s a s' hrun => by
-  obtain ⟨hcap, hmem, htags⟩ := h s a s' hrun
+  obtain ⟨hcap, _, _, hmem, htags⟩ := h s a s' hrun
   refine ⟨fun r hr => Or.inl (hcap r hr).symm, fun addr v o _ hrt hrb => ?_⟩
   exact ⟨htags _ true hrt, (readBytes_congr 16 addr.toNat s' s (fun i _ => by rw [hmem]) (v, o)).mp hrb⟩
+
+theorem PreservesCapRegsAndRam.toNonCapRel {α : Type} {m : SailM α} (h : PreservesCapRegsAndRam m) :
+    NonCapRel m := fun s a s' hrun => by
+  obtain ⟨hcap, _, _, hslots⟩ := h s a s' hrun
+  exact ⟨fun r hr => Or.inl (hcap r hr).symm, hslots⟩
+
+theorem nonCapRel_translateAddr (htag : TagRamContract) (hplat : PlatformExterns)
+    (vAddr : virtaddr) (ac : AccessType ext_access_type) :
+    NonCapRel (translateAddr vAddr ac) :=
+  (preservesCapRegsAndRam_translateAddr htag hplat vAddr ac).toNonCapRel
 
 theorem NonCapRel.pure {α : Type} (a : α) : NonCapRel (Pure.pure a : SailM α) :=
   (StateEq.pure a).toNonCapRel
@@ -702,8 +712,8 @@ private theorem split_misaligned_spec (vaddr : virtaddr) (width : Nat) :
           omega
         omega
 
-/-- `vmem_read` satisfies `NonCapRel` for ANY `width : Nat` (zero preconditions, zero loop assumptions!). -/
-theorem nonCapRel_vmem_read (hplat : PlatformExterns)
+/-- `vmem_read` satisfies `NonCapRel` for ANY `width : Nat` (zero preconditions, zero loop assumptions, both Svade & Svadu!). -/
+theorem nonCapRel_vmem_read (htag : TagRamContract) (hplat : PlatformExterns)
     (rs : regidx) (offset : BitVec 64) (width : Nat)
     (acc : AccessType ext_access_type) (aq rl res : Bool) :
     NonCapRel (vmem_read rs offset width acc aq rl res) := by
@@ -732,7 +742,7 @@ theorem nonCapRel_vmem_read (hplat : PlatformExterns)
       (fun _ => NonCapRelME.pure _)
     · intro ⟨data, finished, i⟩ _
       refine NonCapRelME.bind
-        (NonCapRelME.bind (NonCapRelME.lift (stateEq_translateAddr _ _).toNonCapRel) fun tr => by
+        (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
           cases tr with
           | Err _ => exact NonCapRelME.throw _
           | Ok p =>
@@ -775,7 +785,7 @@ theorem nonCapRel_vmem_read (hplat : PlatformExterns)
       (fun _ => NonCapRelME.pure _)
     · intro ⟨data, finished, i⟩ _
       refine NonCapRelME.bind
-        (NonCapRelME.bind (NonCapRelME.lift (stateEq_translateAddr _ _).toNonCapRel) fun tr => by
+        (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
           cases tr with
           | Err _ => exact NonCapRelME.throw _
           | Ok p =>
@@ -810,7 +820,7 @@ theorem nonCapRel_vmem_read (hplat : PlatformExterns)
           · simp only [↓reduceIte, EStateM.pure] at hstep
             cases hstep
 
-/-- `vmem_write_addr` satisfies `NonCapRel` for any `width ≤ 2^64 - 16` (zero loop assumptions!). -/
+/-- `vmem_write_addr` satisfies `NonCapRel` for any `width ≤ 2^64 - 16` (zero loop assumptions, both Svade & Svadu!). -/
 theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExterns)
     (vaddr : virtaddr) (width : Nat) (hw_bound : width ≤ 2 ^ 64 - 16)
     (data : BitVec (8 * width)) (acc : AccessType ext_access_type) (aq rl res : Bool) :
@@ -829,7 +839,7 @@ theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExter
       (fun _ => NonCapRelME.pure _)
     · intro ⟨finished, i, ws⟩ _
       refine NonCapRelME.bind
-        (NonCapRelME.bind (NonCapRelME.lift (stateEq_translateAddr _ _).toNonCapRel) fun tr => by
+        (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
           cases tr with
           | Err _ => exact NonCapRelME.throw _
           | Ok p =>
@@ -882,7 +892,7 @@ theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExter
       (fun _ => NonCapRelME.pure _)
     · intro ⟨finished, i, ws⟩ _
       refine NonCapRelME.bind
-        (NonCapRelME.bind (NonCapRelME.lift (stateEq_translateAddr _ _).toNonCapRel) fun tr => by
+        (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
           cases tr with
           | Err _ => exact NonCapRelME.throw _
           | Ok p =>

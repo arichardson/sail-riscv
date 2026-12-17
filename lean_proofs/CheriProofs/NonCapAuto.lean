@@ -176,7 +176,7 @@ def builtinRules : Std.HashMap Name Name :=
     (``LeanRV64D.Functions.within_mmio_readable, ``stateEq_within_mmio_readable),
     (``LeanRV64D.Functions.within_clint, ``stateEq_within_clint),
     (``LeanRV64D.Functions.write_kind_of_flags, ``stateEq_write_kind_of_flags),
-    (``LeanRV64D.Functions.translateAddr, ``stateEq_translateAddr),
+    (``LeanRV64D.Functions.translateAddr, ``nonCapRel_translateAddr),
     (``LeanRV64D.Functions.ext_data_get_addr, ``stateEq_ext_data_get_addr),
     (``LeanRV64D.Functions.xreg_write_callback, ``stateEq_xreg_write_callback),
     (``LeanRV64D.Functions.get_cheri_mode_cap_addr, ``stateEq_get_cheri_mode_cap_addr),
@@ -862,7 +862,7 @@ partial def proveNonCap (e : Expr) (isME : Bool) (ctx : Ctx) : MetaM Expr := do
     if c == ``_root_.get_16_random_bits then
       return ← mkAppM ``PreservesCapState.toNonCapRel #[← mkAppM ``PlatformExterns.get_16_random_bits_capState #[ctx.hplat]]
     if c == ``LeanRV64D.Functions.vmem_read then
-      return ← mkAppM ``nonCapRel_vmem_read #[ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!]
+      return ← mkAppM ``nonCapRel_vmem_read #[ctx.htag, ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!]
     if c == ``LeanRV64D.Functions.vmem_write then
       let w := args[2]!
       let hw ← proveWidthBound (← mkMaxWidthBound w)

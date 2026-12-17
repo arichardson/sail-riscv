@@ -411,20 +411,25 @@ private theorem stateEq_ext_fetch_mem_read (paddr : physaddr) (pbmt : PBMT) :
     StateEq.bind (stateEq_effectivePrivilege _ m p) fun ep =>
     stateEq_mem_read_priv _ ep pbmt paddr 2 false false false
 
-/-- **End-to-End `fetch` PCC Bounds for Compressed (`F_RVC`) and 32-Bit (`F_Base`) Instructions**:
+/-- **End-to-End `fetch` PCC Bounds for Compressed (`F_RVC`) and 32-Bit (`F_Base`) Instructions
+    (BOTH Svade AND Svadu)**:
     Outside debug mode, if `fetch ()` succeeds returning either `F_RVC ilo` or `F_Base inst`:
-    1. `fetch ()` leaves the entire machine state unchanged (`s' = s`).
+    1. `fetch ()` preserves all 43 capability registers, `PC`, and `debug_mode_active`
+       (under Svadu, `translateAddr` may update a PTE's `A` bit in RAM and update `Register.tlb`).
     2. At state `s`, `PCC` is tagged, not malformed, unsealed, executable (`canX PCC = true`),
        and the lower 16-bit parcel `[PC, PC + 2)` satisfies `inCapBounds PCC PC 2`.
     3. For a 32-bit instruction (`F_Base inst`), the upper 16-bit parcel `[PC + 2, PC + 4)`
-       ALSO satisfies `inCapBounds PCC (PC + 2) 2` against the SAME `PCC` in the SAME state `s`
+       ALSO satisfies `inCapBounds PCC (PC + 2) 2` against the SAME `PCC` and `PC` in state `s`
        (guaranteeing all 4 bytes of every fetched 32-bit instruction lie within `PCC`'s bounds). -/
-theorem fetch_rvc_or_base_requires_pcc_bounds (s s' : State) (res : FetchResult)
+theorem fetch_rvc_or_base_requires_pcc_bounds (htag : TagRamContract) (hplat : PlatformExterns)
+    (s s' : State) (res : FetchResult)
     (hdbg : s.regs.get? Register.debug_mode_active = some false)
     (hrun : (fetch ()).run s = .ok res s') :
     match res with
     | .F_RVC _ =>
-        s' = s ∧
+        CapRegsEq s s' ∧
+        s'.regs.get? Register.PC = s.regs.get? Register.PC ∧
+        s'.regs.get? Register.debug_mode_active = s.regs.get? Register.debug_mode_active ∧
         ∃ pc pcc,
           s.regs.get? Register.PC = some pc ∧
           s.regs.get? Register.PCC = some pcc ∧
@@ -432,7 +437,9 @@ theorem fetch_rvc_or_base_requires_pcc_bounds (s s' : State) (res : FetchResult)
           (canX pcc).run s = .ok true s ∧
           (inCapBounds pcc pc 2).run s = .ok true s
     | .F_Base _ =>
-        s' = s ∧
+        CapRegsEq s s' ∧
+        s'.regs.get? Register.PC = s.regs.get? Register.PC ∧
+        s'.regs.get? Register.debug_mode_active = s.regs.get? Register.debug_mode_active ∧
         ∃ pc pcc,
           s.regs.get? Register.PC = some pc ∧
           s.regs.get? Register.PCC = some pcc ∧
@@ -470,13 +477,14 @@ theorem fetch_rvc_or_base_requires_pcc_bounds (s s' : State) (res : FetchResult)
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hrun
       sail_step hrun => tr1, s5, htr1
-      rw [stateEq_translateAddr use_pc (InstructionFetch ()) s tr1 s5 htr1] at hrun
+      obtain ⟨hcap5, hpc5, hdbg5, _⟩ :=
+        preservesCapRegsAndRam_translateAddr htag hplat use_pc (InstructionFetch ()) s tr1 s5 htr1
       cases tr1 with
       | Err _ =>
         sail_step hrun => _, _, _; obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
       | Ok tr_ok =>
         sail_step hrun => rd1, s6, hrd1
-        rw [stateEq_ext_fetch_mem_read tr_ok.1 tr_ok.2.1 s rd1 s6 hrd1] at hrun
+        rw [stateEq_ext_fetch_mem_read tr_ok.1 tr_ok.2.1 s5 rd1 s6 hrd1] at hrun
         cases rd1 with
         | Err _ =>
           sail_step hrun => _, _, _; obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
@@ -484,17 +492,17 @@ theorem fetch_rvc_or_base_requires_pcc_bounds (s s' : State) (res : FetchResult)
           cases hrvc : isRVC ilo with
           | true =>
             simp only [hrvc, ↓reduceIte] at hrun
-            obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-            exact ⟨hs'.symm, pc1, pcc, hget_pc1, hget_pcc, htm, hns, hcanx, hinb⟩
+            obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres; subst hs'
+            exact ⟨hcap5, hpc5, hdbg5, pc1, pcc, hget_pc1, hget_pcc, htm, hns, hcanx, hinb⟩
           | false =>
             simp only [hrvc, Bool.false_eq_true, ↓reduceIte] at hrun
             sail_step hrun => pc_hi_base, s7, hpc7
             obtain ⟨hget_pc7, hs7⟩ := readReg_ok_elim hpc7; rw [hs7] at hrun
-            rw [hget_pc1] at hget_pc7; cases hget_pc7
+            rw [hpc5, hget_pc1] at hget_pc7; cases hget_pc7
             simp only [pure_bind] at hrun
             sail_step hrun => pc_hi_s, s8, hpc8
             obtain ⟨hget_pc8, hs8⟩ := readReg_ok_elim hpc8; rw [hs8] at hrun
-            rw [hget_pc1] at hget_pc8; cases hget_pc8
+            rw [hpc5, hget_pc1] at hget_pc8; cases hget_pc8
             sail_step hrun => chk2, s9, hchk2
             cases chk2 with
             | Ext_FetchAddr_Error _ =>
@@ -502,24 +510,30 @@ theorem fetch_rvc_or_base_requires_pcc_bounds (s s' : State) (res : FetchResult)
             | Ext_FetchAddr_Ext_Error _ =>
               obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
             | Ext_FetchAddr_OK use_pc_hi =>
-              obtain ⟨hs9, _, pcc2, hget_pcc2, hinb_hi, _, _⟩ :=
-                ext_fetch_check_pc_ok_spec pc1 (Sail.BitVec.addInt pc1 2) s use_pc_hi s9 hdbg hchk2
-              rw [hget_pcc] at hget_pcc2; cases hget_pcc2
+              have hdbg_s5 : s5.regs.get? Register.debug_mode_active = some false := by rw [hdbg5, hdbg]
+              obtain ⟨hs9, _, pcc2, hget_pcc2, hinb_hi5, _, _⟩ :=
+                ext_fetch_check_pc_ok_spec pc1 (Sail.BitVec.addInt pc1 2) s5 use_pc_hi s9 hdbg_s5 hchk2
+              have hpcc5 : s5.regs.get? Register.PCC = s.regs.get? Register.PCC := (hcap5 Register.PCC rfl).symm
+              rw [hpcc5, hget_pcc] at hget_pcc2; cases hget_pcc2
+              have hinb_hi : (inCapBounds pcc (Sail.BitVec.addInt pc1 2) 2).run s = .ok true s :=
+                (pureSail_inCapBounds pcc (Sail.BitVec.addInt pc1 2) 2).transfer hinb_hi5 s
               rw [hs9] at hrun
               sail_step hrun => tr2, s10, htr2
-              rw [stateEq_translateAddr use_pc_hi (InstructionFetch ()) s tr2 s10 htr2] at hrun
+              obtain ⟨hcap10, hpc10, hdbg10, _⟩ :=
+                preservesCapRegsAndRam_translateAddr htag hplat use_pc_hi (InstructionFetch ()) s5 tr2 s10 htr2
               cases tr2 with
               | Err _ =>
                 obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
               | Ok tr2_ok =>
                 sail_step hrun => rd2, s11, hrd2
-                rw [stateEq_ext_fetch_mem_read tr2_ok.1 tr2_ok.2.1 s rd2 s11 hrd2] at hrun
+                rw [stateEq_ext_fetch_mem_read tr2_ok.1 tr2_ok.2.1 s10 rd2 s11 hrd2] at hrun
                 cases rd2 with
                 | Err _ =>
                   obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
                 | Ok ihi =>
-                  obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-                  exact ⟨hs'.symm, pc1, pcc, hget_pc1, hget_pcc, htm, hns, hcanx, hinb, hinb_hi⟩
+                  obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres; subst hs'
+                  exact ⟨fun r hr => (hcap5 r hr).trans (hcap10 r hr), hpc10.trans hpc5, hdbg10.trans hdbg5,
+                         pc1, pcc, hget_pc1, hget_pcc, htm, hns, hcanx, hinb, hinb_hi⟩
 
 /-! ### 3. `SC.Y` (`execute_StoreCondCap`) Exact Semantics -/
 

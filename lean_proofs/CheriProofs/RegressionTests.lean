@@ -550,7 +550,8 @@ theorem buggy_pte_y0_no_cap_load_clear_caught :
     unfold pte_permission_ok_buggy_y0_no_clear pte_permission_ok pte_rwxu_permission_ok; sail_run_simp; simp only [hms]; rfl
   cases hspec .User false false 0xFF#8 0#10 init_ext_ptw s0 0#64 true _ s0 hms (by decide) (by decide) hrun
 
-theorem real_svade_yd0_d0_violates_svyrg_step10 :
+theorem real_svade_yd0_d0_violates_svyrg_step10
+    (hdu : Functions.plat_enable_dirty_update = false) :
     ¬ (∀ (pte_flags : BitVec 8) (pte_ext : BitVec 10) (s : State) (ms : BitVec 64)
           (ok : Bool) (ptw' : ext_ptw) (s' : State) (exc : ExceptionType) (s'' : State),
         s.regs.get? Register.mstatus = some ms → _get_Mstatus_YRGE ms = 1#1 →
@@ -566,7 +567,7 @@ theorem real_svade_yd0_d0_violates_svyrg_step10 :
   let ms : BitVec 64 := _update_Mstatus_YRGE 0#64 1#1
   let s0 := singleRegState Register.mstatus ms
   have hms := singleRegState_get Register.mstatus ms
-  obtain ⟨ptw', hperm, _, hexc⟩ := bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st s0 ms hms (by decide)
+  obtain ⟨ptw', hperm, _, hexc⟩ := bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st s0 ms hms (by decide) hdu
   -- `0x57#8` = PTE flags (V=1, R=1, W=1, U=1, A=1, D=0); `0x008#10` = Svyrg ext (YW=1, YD=0).
   cases hspec 0x57#8 0x008#10 s0 ms false ptw' s0 (.E_SAMO_Page_Fault ()) s0
     hms (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
@@ -639,7 +640,10 @@ def PlatformExternsLaws (rd : BitVec 64 → SailM Bool)
     (ptw : BitVec 8 → SailM Unit) (rng : Unit → SailM (BitVec 16)) : Prop :=
   let pres {α : Type} (m : SailM α) : Prop :=
     ∀ s a s', m.run s = .ok a s' →
-      CapRegsEq s s' ∧ s'.mem = s.mem ∧
+      CapRegsEq s s' ∧
+      s'.regs.get? Register.PC = s.regs.get? Register.PC ∧
+      s'.regs.get? Register.debug_mode_active = s.regs.get? Register.debug_mode_active ∧
+      s'.mem = s.mem ∧
       ∀ ta b, (rd ta).run s' = .ok b s' → (rd ta).run s = .ok b s
   (∀ addr, pres (lr addr)) ∧ pres (cr ()) ∧ (∀ byte, pres (ptw byte)) ∧ pres (rng ())
 
@@ -751,7 +755,7 @@ theorem tagRamContract_consistent :
     all_goals
       intro s a s' h
       obtain ⟨_, rfl⟩ := pure_ok_iff.mp h
-      exact ⟨fun _ _ => rfl, rfl, fun _ _ hb => hb⟩
+      exact ⟨fun _ _ => rfl, rfl, rfl, rfl, fun _ _ hb => hb⟩
 
 /-- Concrete 128-bit memory encoding of `root_cap`. -/
 private def rootCapBits : BitVec 128 :=

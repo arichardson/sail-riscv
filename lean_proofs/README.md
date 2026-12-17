@@ -188,16 +188,22 @@ parameters rather than hidden axioms in `CheriProofs/`:
      `plat_term_write` (at `BitVec 8`), and `get_16_random_bits` (Zkr `seed` CSR).
    - Every Sail-defined memory-subsystem function (`pmpCheck`, `pmaCheck`, `within_clint`,
      `mmio_read`, `mmio_write`, `read_ram`, `write_ram`, `mem_read_cap`, `mem_write_cap`,
-     `read_pte`, `pt_walk`, `update_pte`, `translateAddr`) is **proved directly**, not assumed.
+     `read_pte`, `write_pte`, `pt_walk`, `update_pte`, `write_TLB`, `add_to_TLB`, `translateAddr`)
+     is **proved directly**, not assumed.
    - `RegressionTests.tagRamContract_consistent` proves `TagRamContract` and `PlatformExterns` are
      jointly satisfiable by a concrete model on `State`, and `RegressionTests.headline_theorems_non_vacuous`
      / `full_isa_monotonicity_non_vacuous` exhibit concrete initial states and succeeding traces
      (including real RV64I `ADDI` and CHERI `YADDI` through `execute`) satisfying all headline preconditions.
 2. **Model configuration & scope notes**:
-   - **Svade mode (`plat_enable_dirty_update = false`)**: `stateEq_translateAddr` uses the
-     `LeanRV64D` platform constant `plat_enable_dirty_update = false`, under which `update_pte`
-     never writes PTEs back to RAM (if hardware A/D updates were enabled, PTE writes would go
-     through `write_ram ... false`, which still clears overlapping tags).
+   - **Both Svade (`dirty_update = false`) and Svadu (`dirty_update = true`)**: All security proofs
+     (`preservesCapRegsAndRam_translateAddr`, `NonCapEffect`, `AllInstructions`, `NoMalformedTag`,
+     `MemorySafety`, `MainTheorems`, `MemAndFetchSafety`) never unfold `plat_enable_dirty_update`,
+     proving BOTH the Svade (`PTW_PTE_Update`) and Svadu (`write_pte` → `write_ram ... false`
+     clearing overlapping tags + `write_TLB`/`add_to_TLB`) branches simultaneously. `VmemAndPte`
+     additionally proves exact PTE/`update_pte`/`translate_TLB_hit` specs for both Svade
+     (`update_pte_svade_spec`, `translate_TLB_hit_svade_*`) and Svadu (`update_pte_svadu_spec`,
+     `translate_TLB_hit_svadu_yd0_updates_pte_and_tlb`), and the full suite compiles cleanly against
+     both Svade and Svadu Sail-generated `Lean_RV64D` models.
    - **Sentry closure (`hsentry`)**: Trace monotonicity (`execute_all_trace_monotonicity`,
      `cheri_unpriv_trace_monotonicity`) takes `hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c)`
      because `JALR_capmode` is included; Theorem 5 (`cheri_jalr_sentry_discipline`) proves exact

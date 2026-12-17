@@ -240,7 +240,8 @@ def UnprivCapInv.fullUnpriv (Auth : AuthoritySet) (s0 : State) (htag : TagRamCon
 theorem UnprivMemInv.fullUnpriv (Auth : AuthoritySet) (s0 : State)
     (htag : TagRamContract) (hplat : PlatformExterns) :
     UnprivMemInv (UnprivCapInv.fullUnpriv Auth s0 htag) where
-  translateAddr_inv vaddr typ := (stateEq_translateAddr vaddr typ).toPreservesInv
+  translateAddr_inv vaddr typ :=
+    (preservesCapRegsAndRam_translateAddr htag hplat vaddr typ).toPreservesInv (capRegOnly_unprivInv Auth s0)
   mem_write_cap_inv addr pbmt cap aq rl con hc :=
     mem_write_cap_pred (capRegOnly_unprivInv Auth s0) htag hplat addr pbmt cap aq rl con hc.1
   mem_read_cap_inv typ addr pbmt aq rl res :=
