@@ -196,24 +196,83 @@ theorem execTrace_inv {I : State → Prop}
   | nil => exact PreservesInv.pure trivial
   | cons op rest ih => exact PreservesInv.bind (hstep op) fun _ _ => ih
 
-/-! ### 3. Headline Security Theorems -/
+/-! ### 3. Closed-Loop `FullUnprivInv` Instances & Headline Security Theorems -/
 
-/-- **Theorem 1a (Single-Step Well-Formedness)**: Every operation in `CheriUnprivOp`
-    preserves `StateWellFormed` (no tagged register can hold malformed or non-zero reserved bits),
-    assuming no memory-subsystem fault (`hmem`) and register-preserving platform externs (`hplat`). -/
-theorem cheri_unpriv_step_well_formed (hmem : MemorySubsystemNoFault)
-    (hplat : PlatformExternsPreserveRegs) (op : CheriUnprivOp) :
-    PreservesWF (execCheriUnprivOp op) (fun _ => True) :=
-  cheri_unpriv_step_inv .wf
-    ⟨UnprivMemInv.ofRegOnly regOnly_stateWellFormed hmem hplat hmem.mem_read_cap_wf,
-     boundsNarrowingClosed_wf, fun _ => capWellFormed_unsealCap⟩ op
+/-- Closed-loop `UnprivCapInv` instance for `FullUnprivInv Auth s0` (registers + RAM). -/
+def UnprivCapInv.fullUnpriv (Auth : AuthoritySet) (s0 : State) (htag : TagRamContract) : UnprivCapInv where
+  inv := FullUnprivInv Auth s0
+  cap c := Auth.holds c ∧ CapCanonical c
+  pcc_cap c := (Auth.holds c ∧ PccNotSealed c) ∧ CapCanonical c
+  pcc_to_cap h := ⟨h.1.1, h.2⟩
+  untagged c h hcan := ⟨Auth.untagged c h, hcan⟩
+  downwardOf c1 c2 hc2 hm :=
+    ⟨Auth.downward c1 c2 hc2.1 (hm.2.2 (Auth.wellFormed c2 hc2.1) (Auth.hasBounds c2 hc2.1)), hm.2.1 hc2.2⟩
+  downward_pair _ _ _ ha hc _ hcan hle := ⟨Auth.downward _ _ ha.1 hle, hcan hc.2⟩
+  downward_pcc c1 pcc hpcc _ hcan hle :=
+    ⟨Auth.downward c1 pcc hpcc.1.1 (hle (Auth.wellFormed pcc hpcc.1.1) (Auth.hasBounds pcc hpcc.1.1) hpcc.1.2),
+     hcan hpcc.2⟩
+  rX_full r := fun s c s' hfull hrun => by
+    have ⟨_, hc⟩ := (UnprivCapInv.unpriv Auth s0).rX_full r s c s' hfull.1 hrun
+    rw [stateEq_rX_full r s c s' hrun]
+    exact ⟨hfull, hc⟩
+  wX_full r {v} hv := by
+    cases r; unfold LeanRV64D.Functions.wX_full; dsimp only; split
+    · exact PreservesInv.pure trivial
+    all_goals exact (by apply fullUnprivInv_writeReg Auth s0 htag _ (by decide); exact hv.1; exact hv.2)
+  readPCC := fun s c s' hfull hrun => by
+    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+    exact ⟨hfull, ⟨hfull.1.1 Register.PCC c hget, hfull.1.2.1 Register.PCC c hget⟩⟩
+  readNextPCC := fun s c s' hfull hrun => by
+    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+    exact ⟨hfull, ⟨hfull.1.1 Register.nextPCC c hget, hfull.1.2.1 Register.nextPCC c hget⟩⟩
+  readDDC := fun s c s' hfull hrun => by
+    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+    exact ⟨hfull, ⟨hfull.1.1 Register.ddc c hget, hfull.1.2.1 Register.ddc c hget⟩⟩
+  writePC v := fullUnprivInv_writeReg Auth s0 htag Register.PC (by decide) v trivial trivial
+  writeNextPC v := fullUnprivInv_writeReg Auth s0 htag Register.nextPC (by decide) v trivial trivial
+  writePCC {_} hv hns := fullUnprivInv_writeReg Auth s0 htag Register.PCC (by decide) _ ⟨hv.1, hns⟩ hv.2
+  writeNextPCC {_} hv := fullUnprivInv_writeReg Auth s0 htag Register.nextPCC (by decide) _ hv.1 hv.2
 
-/-- **Theorem 1b (Trace Well-Formedness)**: Any finite trace of `CheriUnprivOp`s
-    preserves `StateWellFormed`. -/
-theorem cheri_trace_well_formed (hmem : MemorySubsystemNoFault)
-    (hplat : PlatformExternsPreserveRegs) (trace : List CheriUnprivOp) :
-    PreservesWF (execTrace trace) (fun _ => True) :=
-  execTrace_inv (cheri_unpriv_step_well_formed hmem hplat) trace
+/-- Closed-loop `UnprivMemInv` instance for `FullUnprivInv Auth s0`, assuming ONLY
+    `TagRamContract` and `PlatformExterns`. Every loaded capability is `bitsToCap t b`,
+    which is automatically `CapCanonical` by `capCanonical_bitsToCap`. -/
+theorem UnprivMemInv.fullUnpriv (Auth : AuthoritySet) (s0 : State)
+    (htag : TagRamContract) (hplat : PlatformExterns) :
+    UnprivMemInv (UnprivCapInv.fullUnpriv Auth s0 htag) where
+  translateAddr_inv vaddr typ := (stateEq_translateAddr vaddr typ).toPreservesInv
+  mem_write_cap_inv addr pbmt cap aq rl con hc :=
+    mem_write_cap_pred (capRegOnly_unprivInv Auth s0) htag hplat addr pbmt cap aq rl con hc.1
+  mem_read_cap_inv typ addr pbmt aq rl res :=
+    (mem_read_cap_pred (R := UnprivInv Auth s0) Auth.untagged htag typ addr pbmt aq rl res).weaken
+      fun r hr => by
+        cases r with
+        | Err _ => exact trivial
+        | Ok c =>
+          obtain ⟨hauth, t, b, rfl⟩ := hr
+          exact ⟨hauth, capCanonical_bitsToCap t b⟩
+  load_reservation_inv addr :=
+    (hplat.load_reservation_capState addr).toPreservesInv (capRegOnly_unprivInv Auth s0)
+  cancel_reservation_inv :=
+    hplat.cancel_reservation_capState.toPreservesInv (capRegOnly_unprivInv Auth s0)
+
+/-- **Theorem 1a (Single-Step Closed-Loop Well-Formedness)**: Every operation in
+    `CheriUnprivOp` preserves `FullWellFormed` (both all 43 capability registers
+    and all tagged 16-byte RAM slots), assuming only `TagRamContract` and
+    `PlatformExterns`. -/
+theorem cheri_unpriv_step_well_formed (htag : TagRamContract) (hplat : PlatformExterns)
+    (op : CheriUnprivOp) :
+    PreservesInv FullWellFormed (execCheriUnprivOp op) (fun _ => True) :=
+  cheri_unpriv_step_inv (UnprivCapInv.fullWF htag)
+    ⟨UnprivMemInv.fullWF htag hplat,
+     fun _ _ _ _ _ _ _ _ _ _ _ => capWellFormed_clearTagIf_malformed_mid _ _ _,
+     fun _ => capWellFormed_unsealCap⟩ op
+
+/-- **Theorem 1b (Trace Closed-Loop Well-Formedness)**: Any finite trace of
+    `CheriUnprivOp`s preserves `FullWellFormed`. -/
+theorem cheri_trace_well_formed (htag : TagRamContract) (hplat : PlatformExterns)
+    (trace : List CheriUnprivOp) :
+    PreservesInv FullWellFormed (execTrace trace) (fun _ => True) :=
+  execTrace_inv (cheri_unpriv_step_well_formed htag hplat) trace
 
 /-- **Theorem 2 (Memory Access Authorization)**: Whenever `cap_mem_standard_errors` returns `none`,
     the authorizing capability is tagged, non-malformed, unsealed, has the required R/W permissions,
@@ -226,30 +285,36 @@ theorem cheri_mem_access_authorised (auth_val : Capability) (vaddr : virtaddr)
         is_aligned_vaddr vaddr Functions.cap_size.toNat = true) :=
   cap_mem_standard_errors_spec auth_val vaddr acc_type
 
-/-- **Theorem 3a (Single-Step Authority Monotonicity & Privileged CSR Isolation)**:
-    Every operation in `CheriUnprivOp` preserves `UnprivInv Auth s0` (`StateBoundedBy Auth`,
-    `StateCanonical`, and all 8 M/S-mode privileged capability CSRs equal to `s0`), assuming
-    `Auth` is closed under sentry unsealing (`hsentry`, for `JALR_capmode`; see Theorem 4 for
-    exact single-step sentry discipline without `hsentry`). -/
+/-- **Theorem 3a (Single-Step Closed-Loop Authority Monotonicity & Privileged CSR Isolation)**:
+    Every operation in `CheriUnprivOp` preserves `FullUnprivInv Auth s0` (`StateBoundedBy Auth`,
+    `StateCanonical`, all 8 M/S-mode privileged capability CSRs equal to `s0`, AND
+    `RamCapsBounded Auth` across every tagged 16-byte RAM slot), assuming only `TagRamContract`,
+    `PlatformExterns`, and sentry unsealing closure (`hsentry`, for `JALR_capmode`; see Theorem 4
+    for exact single-step sentry discipline without `hsentry`). -/
 theorem cheri_unpriv_step_monotonicity (Auth : AuthoritySet) (s0 : State)
-    (hmem : MemoryAuthorityBounded Auth) (hplat : PlatformExternsPreserveRegs)
+    (htag : TagRamContract) (hplat : PlatformExterns)
     (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (op : CheriUnprivOp) : PreservesInv (UnprivInv Auth s0) (execCheriUnprivOp op) (fun _ => True) :=
-  cheri_unpriv_step_inv (.unpriv Auth s0)
-    ⟨UnprivMemInv.ofRegOnly (regOnly_unprivInv Auth s0) hmem.toMemorySubsystemNoFault hplat hmem.mem_read_cap_auth,
+    (op : CheriUnprivOp) :
+    PreservesInv (FullUnprivInv Auth s0) (execCheriUnprivOp op) (fun _ => True) :=
+  cheri_unpriv_step_inv (UnprivCapInv.fullUnpriv Auth s0 htag)
+    ⟨UnprivMemInv.fullUnpriv Auth s0 htag hplat,
      boundsNarrowingClosed_unpriv Auth s0, fun _ ⟨ha, hc⟩ => ⟨hsentry _ ha, hc⟩⟩ op
 
-/-- **Theorem 3b (Trace Authority Monotonicity & Privileged CSR Isolation)**:
-    Any finite trace of `CheriUnprivOp`s starting in a canonical state bounded by `Auth`
-    ends in a canonical state bounded by `Auth` with all 8 M/S-mode privileged CSRs unchanged. -/
+/-- **Theorem 3b (Trace Closed-Loop Authority Monotonicity & Privileged CSR Isolation)**:
+    Any finite trace of `CheriUnprivOp`s starting in a canonical state whose registers and
+    tagged RAM slots are bounded by `Auth` ends in a canonical state bounded by `Auth`
+    (both registers and RAM) with all 8 M/S-mode privileged CSRs unchanged. -/
 theorem cheri_unpriv_trace_monotonicity (Auth : AuthoritySet) (s0 : State)
-    (hmem : MemoryAuthorityBounded Auth) (hplat : PlatformExternsPreserveRegs)
+    (htag : TagRamContract) (hplat : PlatformExterns)
     (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (trace : List CheriUnprivOp) (hinit : StateBoundedBy Auth s0) (hcan0 : StateCanonical s0) (s' : State)
-    (hrun : (execTrace trace).run s0 = EStateM.Result.ok () s') :
-    StateBoundedBy Auth s' ∧ StateCanonical s' ∧ PrivCsrsEq s0 s' :=
-  (execTrace_inv (cheri_unpriv_step_monotonicity Auth s0 hmem hplat hsentry) trace
-    s0 () s' ⟨hinit, hcan0, fun _ _ => rfl⟩ hrun).1
+    (trace : List CheriUnprivOp)
+    (hinit : StateBoundedBy Auth s0) (hcan0 : StateCanonical s0) (hram0 : RamCapsBounded Auth s0)
+    (s' : State) (hrun : (execTrace trace).run s0 = EStateM.Result.ok () s') :
+    StateBoundedBy Auth s' ∧ StateCanonical s' ∧ PrivCsrsEq s0 s' ∧ RamCapsBounded Auth s' := by
+  have ⟨⟨hb, hc, hp⟩, hr⟩ :=
+    (execTrace_inv (cheri_unpriv_step_monotonicity Auth s0 htag hplat hsentry) trace
+      s0 () s' ⟨⟨hinit, hcan0, fun _ _ => rfl⟩, hram0⟩ hrun).1
+  exact ⟨hb, hc, hp, hr⟩
 
 /-- **Theorem 4 (JALR Sentry Invocation Discipline, no `hsentry` assumption)**:
     `JALR_capmode` never unseals a sentry into any GPR, and can only install an unsealed

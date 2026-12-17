@@ -9,8 +9,7 @@
       and compressed `C_LYSP`/`C_LY`/`C_SYSP`/`C_SY`).
 -/
 
-import CheriProofs.StateTransitions
-import LeanRV64D.RiscvInstsEnd
+import CheriProofs.MemorySubsystem
 
 namespace CheriProofs
 
@@ -131,19 +130,7 @@ theorem cap_mem_standard_errors_spec (auth_val : Capability) (vaddr : virtaddr)
         is_aligned_vaddr vaddr Functions.cap_size.toNat = true) :=
   (pureSail_cap_mem_standard_errors auth_val vaddr acc_type).toPreservesRegs
 
-/-! ### 2. Memory Subsystem Assumptions & Closed-Loop Store Lemmas -/
-
-structure MemorySubsystemNoFault : Prop where
-  translateAddr_regs : ∀ vaddr typ, PreservesRegs (translateAddr vaddr typ)
-  mem_write_cap_regs : ∀ addr pbmt cap aq rl con, PreservesRegs (mem_write_cap addr pbmt cap aq rl con)
-  mem_read_cap_wf : ∀ typ addr pbmt aq rl res,
-    PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-      (fun r => match r with | .Ok c => capWellFormed c | .Err _ => True)
-
-structure MemoryAuthorityBounded (Auth : AuthoritySet) : Prop extends MemorySubsystemNoFault where
-  mem_read_cap_auth : ∀ typ addr pbmt aq rl res,
-    PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-      (fun r => match r with | .Ok c => Auth.holds c ∧ CapCanonical c | .Err _ => True)
+/-! ### 2. Closed-Loop Store Lemmas & `UnprivMemInv` -/
 
 theorem stored_cap_well_formed (rs2_cap auth_val : Capability) (hwf : capWellFormed rs2_cap) :
     PreservesRegs
@@ -170,10 +157,9 @@ theorem stored_cap_bounded_by_auth (Auth : AuthoritySet) (rs2_cap auth_val : Cap
 
 /-! ### 3. Unified Capability Memory Instruction Proofs (`UnprivCapInv`) -/
 
-/-- Memory-subsystem preservation obligations for an arbitrary `UnprivCapInv`.
-    Instantiated either via `UnprivMemInv.ofRegOnly` (for register-only invariants
-    like `StateWellFormed` or `UnprivInv`) or directly from closed-loop RAM proofs
-    (for `FullWellFormed := StateWellFormed ∧ RamCapsWellFormed`). -/
+/-- Memory-subsystem preservation obligations for an arbitrary `UnprivCapInv`,
+    discharged directly from `MemorySubsystem.lean` for closed-loop register + RAM
+    invariants (`FullWellFormed` and `FullUnprivInv Auth s0`). -/
 structure UnprivMemInv (U : UnprivCapInv) : Prop where
   translateAddr_inv : ∀ vaddr typ, PreservesInv U.inv (translateAddr vaddr typ)
   mem_write_cap_inv : ∀ addr pbmt cap aq rl con, U.cap cap →
@@ -184,16 +170,48 @@ structure UnprivMemInv (U : UnprivCapInv) : Prop where
   load_reservation_inv : ∀ addr, PreservesInv U.inv (load_reservation addr)
   cancel_reservation_inv : PreservesInv U.inv (cancel_reservation ())
 
-theorem UnprivMemInv.ofRegOnly {U : UnprivCapInv} (hreg : RegOnlyInv U.inv)
-    (hmem : MemorySubsystemNoFault) (hplat : PlatformExternsPreserveRegs)
-    (hread : ∀ typ addr pbmt aq rl res,
-      PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-        (fun r => match r with | .Ok c => U.cap c | .Err _ => True)) : UnprivMemInv U where
-  translateAddr_inv vaddr typ := (hmem.translateAddr_regs vaddr typ).toPreservesInv hreg
-  mem_write_cap_inv addr pbmt cap aq rl con _ := (hmem.mem_write_cap_regs addr pbmt cap aq rl con).toPreservesInv hreg
-  mem_read_cap_inv typ addr pbmt aq rl res := (hread typ addr pbmt aq rl res).toPreservesInv hreg
-  load_reservation_inv addr := (hplat.load_reservation_regs addr).toPreservesInv hreg
-  cancel_reservation_inv := hplat.cancel_reservation_regs.toPreservesInv hreg
+/-- Closed-loop `UnprivCapInv` instance for `FullWellFormed` (registers + RAM). -/
+def UnprivCapInv.fullWF (htag : TagRamContract) : UnprivCapInv where
+  inv := FullWellFormed
+  cap := capWellFormed
+  pcc_cap := capWellFormed
+  pcc_to_cap h := h
+  untagged _ h _ := capWellFormed_of_tag_false h
+  downwardOf _ _ hc2 h := h.1 hc2
+  downward_pair _ _ _ _ _ hwf _ _ := hwf
+  downward_pcc _ _ hpcc hwf _ _ := hwf hpcc
+  rX_full r := fun s c s' hfull hrun => by
+    have ⟨_, hwf_c⟩ := UnprivCapInv.wf.rX_full r s c s' hfull.1 hrun
+    rw [stateEq_rX_full r s c s' hrun]
+    exact ⟨hfull, hwf_c⟩
+  wX_full r {v} hv := by
+    cases r; unfold LeanRV64D.Functions.wX_full; dsimp only; split
+    · exact PreservesInv.pure trivial
+    all_goals exact (by apply fullWellFormed_writeReg htag; exact hv)
+  readPCC := fun s c s' hfull hrun => by
+    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+    exact ⟨hfull, hfull.1 Register.PCC c hget⟩
+  readNextPCC := fun s c s' hfull hrun => by
+    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+    exact ⟨hfull, hfull.1 Register.nextPCC c hget⟩
+  readDDC := fun s c s' hfull hrun => by
+    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+    exact ⟨hfull, hfull.1 Register.ddc c hget⟩
+  writePC pc := fullWellFormed_writeReg htag Register.PC pc trivial
+  writeNextPC pc := fullWellFormed_writeReg htag Register.nextPC pc trivial
+  writePCC {c} hc _ := fullWellFormed_writeReg htag Register.PCC c hc
+  writeNextPCC {c} hc := fullWellFormed_writeReg htag Register.nextPCC c hc
+
+/-- Closed-loop `UnprivMemInv` instance for `FullWellFormed`, assuming ONLY
+    `TagRamContract` and `PlatformExterns` (all Sail memory functions are proved). -/
+theorem UnprivMemInv.fullWF (htag : TagRamContract) (hplat : PlatformExterns) :
+    UnprivMemInv (UnprivCapInv.fullWF htag) where
+  translateAddr_inv vaddr typ := (stateEq_translateAddr vaddr typ).toPreservesInv
+  mem_write_cap_inv addr pbmt cap aq rl con hc :=
+    mem_write_cap_fullWF htag hplat addr pbmt cap aq rl con hc
+  mem_read_cap_inv := mem_read_cap_fullWF htag
+  load_reservation_inv addr := (hplat.load_reservation_capState addr).toPreservesInv capRegOnly_stateWellFormed
+  cancel_reservation_inv := hplat.cancel_reservation_capState.toPreservesInv capRegOnly_stateWellFormed
 
 private theorem pureSail_canC_tagged (auth_val : Capability) :
     PureSail (do if (← canC auth_val) then pure ext_access_type.Tagged else pure ext_access_type.Data) :=

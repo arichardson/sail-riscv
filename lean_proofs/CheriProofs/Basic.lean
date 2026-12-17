@@ -561,15 +561,4 @@ theorem Hoare.bind {P : State → Prop} {α β : Type} {m : SailM α} {f : α �
 theorem Hoare.ofPreservesInv {P : State → Prop} {α : Type} {m : SailM α} {Q : α → Prop}
     (h : PreservesInv P m Q) : Hoare P m (fun a s' => P s' ∧ Q a) := h
 
-/-! ### 5. Explicit Platform Assumptions -/
-
-/-- Explicit assumption that platform externs (reservations, terminal I/O, RNG)
-    do not mutate CPU registers. -/
-structure PlatformExternsPreserveRegs : Prop where
-  load_reservation_regs : ∀ addr, PreservesRegs (load_reservation addr)
-  cancel_reservation_regs : PreservesRegs (cancel_reservation ())
-  plat_term_write_regs : ∀ {α : Type} (x : α), PreservesRegs (plat_term_write x)
-  plat_term_read_regs : PreservesRegs (plat_term_read ())
-  get_16_random_bits_regs : PreservesRegs (get_16_random_bits ())
-
 end CheriProofs
