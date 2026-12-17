@@ -15,14 +15,15 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
 
 ## Verified Security Properties
 
-| #   | Property                                | Published Reference                                    | Main Theorem(s)                                                                  |
-| --- | --------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| 1   | **Capability Well-Formedness**          | CHERI-MIPS / Morello invariant                         | `cheri_trace_well_formed` (`StateWellFormed`), `DestCapWF` (input-agnostic)      |
-| 2   | **Memory Access Authorization**         | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `ext_data_get_addr_cbo_inval_spec`, fetch/PTEs |
-| 3   | **Reachable Capability Monotonicity**   | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`), `AllCapsBoundedBy`    |
-| 4   | **System Register Isolation & ASR**     | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_*`           |
-| 5   | **Sentry Invocation Discipline**        | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)                             |
-| 6   | **CSR, `mtvec`/`stvec`, & Trap Safety** | CHERI-RISC-V privileged CSRs & traps                   | `write_ylen_csr_*`, `set_mtvec*`, `prepare_trap_vector_*`, `get_mepc_y_*`        |
+| #   | Property                                | Published Reference                                    | Main Theorem(s)                                                                   |
+| --- | --------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| 1   | **Capability Well-Formedness**          | CHERI-MIPS / Morello invariant                         | `cheri_trace_well_formed` (`StateWellFormed`), `DestCapWF` (input-agnostic)       |
+| 2   | **Memory Access Authorization**         | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `ext_data_get_addr_cbo_inval_spec`, fetch/PTEs  |
+| 3   | **Reachable Capability Monotonicity**   | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`), `AllCapsBoundedBy`     |
+| 4   | **System Register Isolation & ASR**     | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_*`            |
+| 5   | **Sentry Invocation Discipline**        | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)                              |
+| 6   | **CSR, `mtvec`/`stvec`, & Trap Safety** | CHERI-RISC-V privileged CSRs & traps                   | `write_ylen_csr_*`, `set_mtvec*`, `prepare_trap_vector_*`, `get_mepc_y_*`         |
+| 7   | **C/LG/LM/SL & CHERI PTE `Y` Bits**     | CHERI-RISC-V load/store permissions & `Svyrg` PTEs     | `execute_*_no_C_no_tag`, `execute_*_no_LG`, `execute_*_no_LM`, `pte_*_YRGE*_spec` |
 
 ### What Each Property Means in Plain English
 
@@ -82,6 +83,22 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models 
    explicitly surfacing the unsealed + representability precondition that
    `tvec_y_vector_range_check` must establish on `mtvec_y`/`stvec_y`).
 
+7. **Capability Load/Store Permission Enforcement (`C`, `LG`, `LM`, `SL`) & CHERI PTE `Y` Bits (`LoadStoreAndPte`)**:
+   End-to-end proofs for `LY`, `LR.Y`, `AMOSWAP.Y`, `SY`, `C.LY`, `C.LYSP`, `C.SY`, and
+   `C.SYSP`:
+
+   - `¬canC auth` forces `tag = false` on both loads and stores (and translates with
+     `Data` rather than `Tagged`),
+   - `¬canLG auth` clears `g = 0#1` on tagged loads and strips `LG` on unsealed loads,
+   - `¬canLM auth` strips `W`, `LM`, and `SL` on unsealed tagged loads,
+   - `¬canSL auth` clears the tag when storing a local (`g = 0#1`) capability, and
+   - Complete PTE `Y`/`YW`/`YR`/`YRG`/`YD` specifications (`ext_pte_is_invalid_spec`,
+     `pte_permission_ok_YRGE0_spec`, `pte_permission_ok_YRGE1_spec`,
+     `updated_cheri_pte_bits_spec`, `translationException_spec`, `cap_load_should_trap_spec`),
+     plus a formal witness (`bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st`)
+     of a genuine Svade `pte.YD = 0` + `pte.D = 0` fault-priority bug in
+     `model/cheri/cheri_vmem_pte_ext.sail`.
+
 ---
 
 ## Module Structure
@@ -122,12 +139,20 @@ The proofs are organized in clean, novice-friendly layers:
   restriction, zero-length CBO rejection, whole-line `cbo.inval` and fetch checks,
   `pte_permission_ok` (`AMOSwapCap` + U-bit fault priority), and `AMOSwapCap`
   trap-before-write ordering.
+- **`CheriProofs/LoadStoreAndPte.lean`**: Explicit `C`, `LG`, `LM`, and `SL`
+  permission enforcement on `LY`, `LR.Y`, `AMOSWAP.Y`, `SY`, and compressed variants
+  (`¬canC` → `tag = false`, `¬canLG` → `g = 0#1 ∧ ¬canLG`, `¬canLM` → `¬canW ∧ ¬canLM ∧ ¬canSL`,
+  `¬canSL` → `tag = false` on local stores), complete CHERI PTE `Y`/`YW`/`YR`/`YRG`/`YD`
+  specifications (`YRGE = 0` and `YRGE = 1`), `translationException` / `cap_load_should_trap`
+  specs, and the formal Svade `pte.YD = 0` + `pte.D = 0` bug witness.
 - **`CheriProofs/RegressionTests.lean`**: Bug-injection regression suite proving the
-  formal negation (`¬ ...`) of our security theorems on 12 realistic / historical buggy
+  formal negation (`¬ ...`) of our security theorems on 17 realistic / historical buggy
   variants (3 `JALR_capmode` tag escapes, `YADDRW` sealed mutation, `YHIW` forgery,
   PR #58 `YSEALE` malformed, `30c6654` `YMODEW` malformed, PR #51 zero-length CBO,
-  PR #44 `AMOSwapCap` PTE bypass, PR #34 malformed `G`/`SDP`, PR #43 `Zylg SL`, and
-  `mtvec` / real `prepare_trap_vector` unrepresentable bounds corruption).
+  PR #44 `AMOSwapCap` PTE bypass, PR #34 malformed `G`/`SDP`, PR #43 `Zylg SL`,
+  `mtvec` / real `prepare_trap_vector` unrepresentable bounds corruption, missing
+  `¬canC` / `¬canLG` / `¬canLM` / `pte.Y = 0` enforcement, and the real Svade
+  `pte.YD = 0` + `pte.D = 0` spec violation).
 
 ---
 

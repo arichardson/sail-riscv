@@ -12,7 +12,7 @@
   Because Lean proves `¬ (SecurityProperty buggy_inst)`, it is **mathematically impossible**
   for ANY proof script to verify the buggy instruction against our theorem statement.
 
-  The 12 injected / historical bug classes covered here:
+  The 17 injected / historical bug classes covered here:
   1. **JALR Tag Escape (missing `setCapAddrChecked`)**:
      Replacing `setCapAddrChecked newPCC newPC false` with `(← setCapAddr newPCC newPC).2`
      allows a tagged sealed capability to have its address mutated without clearing its tag.
@@ -58,11 +58,32 @@
       `{ tvec with address := addr }` without `setCapAddrChecked`) that omitting
       `tvec_y_vector_range_check` lets a vectored interrupt corrupt tagged `nextPCC`
       bounds from `[0, 0x100)` to `[0x4000, 0x4100)` — refuting `AllCapsBoundedBy Auth`!
+  13. **Missing `¬canC` Tag Clear on Capability Store**:
+      Dropping `clearTagIf c (not (canC auth))` lets a `R+W`-only (`¬canC`) capability
+      store a tagged capability (`tag = true`).
+      → Refutes `store_cap_prep_spec` (`¬canC → tag = false`).
+  14. **Missing `¬canLG` Enforcement on Capability Load**:
+      Dropping `restrictLoadedG` / `LG`-permission stripping lets a `¬canLG` capability
+      load a global (`g = 1#1`, `canLG = true`) capability.
+      → Refutes `legalizeLoadedPermissions_without_LG`.
+  15. **Missing `¬canLM` Enforcement on Capability Load**:
+      Dropping `W`/`LM` stripping when `¬canLM` lets a `¬canLM` capability load a writable
+      (`canW = true`, `canLM = true`, `canSL = true`) capability.
+      → Refutes `legalizeLoadedPermissions_without_LM`.
+  16. **Missing `CapLoadClear` on `pte.Y = 0` (`mstatus.YRGE = 0`)**:
+      Returning `CapLoadOk` instead of `CapLoadClear` on a tagged read of a `pte.Y = 0` page
+      lets tagged capabilities leak from a non-capability page.
+      → Refutes `pte_permission_ok_YRGE0_spec`.
+  17. **REAL Svade `pte.YD = 0` + `pte.D = 0` Spec Violation (`cheri_vmem_pte_ext.sail`)**:
+      Demonstrates directly on the **REAL** `pte_permission_ok` + `translationException`
+      that the current Sail model raises `E_SAMO_Page_Fault` instead of `CheriPage_St`
+      when `YRGE = 1, YW = 1, YD = 0, D = 0` under Svade (`plat_enable_dirty_update = false`)!
 -/
 
 import CheriProofs.MainTheorems
 import CheriProofs.CsrAndTraps
 import CheriProofs.IntegrityAndMemChecks
+import CheriProofs.LoadStoreAndPte
 
 open Sail
 open Sail.ConcurrencyInterfaceV1
@@ -892,5 +913,193 @@ theorem real_prepare_trap_vector_requires_mtvec_range_check :
     rw [hcb_c] at hb1; rw [hcb_m] at hb2
     cases hb1; cases hb2
     omega
+
+/-! ### 14. Bug 13 — Missing `¬canC` Tag Clear on Capability Store -/
+
+/-- Valid capability with `R=1, W=1, C=0, X=0, LM=0, SL=0, LG=0, ASR=0, CapPtrMode`
+    (`ap_p = 0b000001100 = 0x00C`). Has `R` and `W`, lacks `C`. -/
+private def capRWNoC : Capability :=
+  { root_cap with ap_p := 0x00C#9 }
+
+/-- Valid capability with `R=1, W=0, C=1, X=0, LM=0, SL=0, LG=0, ASR=0, CapPtrMode`
+    (`ap_p = 0b000001010 = 0x00A`). Has `R` and `C`, lacks `LG` and `LM`. -/
+private def capRCNoLGLM : Capability :=
+  { root_cap with ap_p := 0x00A#9 }
+
+/-- **BUGGY capability store preparation**: omits `clearTagIf c (not (canC auth_val))`
+    before calling `legalizeStoredPermissions`. -/
+def store_cap_prep_buggy_no_C_clear (rs2 : regidx) (auth_val : Capability) : SailM Capability := do
+  let c ← rY_bits rs2
+  legalizeStoredPermissions c auth_val
+
+/-- **Regression Test 13 (`¬canC` → no tag)**: `store_cap_prep_spec`'s `¬canC → rs2_cap.tag = false`
+    property is **FORMALLY FALSE** on `store_cap_prep_buggy_no_C_clear`! -/
+theorem buggy_store_cap_prep_no_C_clear_caught :
+    ¬ (∀ (rs2 : regidx) (auth_val rs2_cap : Capability) (s s' : State),
+        (canC auth_val).run s = EStateM.Result.ok false s →
+        (store_cap_prep_buggy_no_C_clear rs2 auth_val).run s = EStateM.Result.ok rs2_cap s' →
+        rs2_cap.tag = false) := by
+  intro hspec
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert Register.x1 root_cap }
+  have hnoC : (canC capRWNoC).run s0 = EStateM.Result.ok false s0 := rfl
+  have hrun : (store_cap_prep_buggy_no_C_clear (regidx.Regidx 1#5) capRWNoC).run s0 =
+      EStateM.Result.ok root_cap s0 := by
+    have hr1 : (rY_bits (regidx.Regidx 1#5)) s0 = EStateM.Result.ok root_cap s0 := by
+      unfold rY_bits rY rX_full
+      exact readReg_eval (by unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp)
+    change (EStateM.bind (rY_bits (regidx.Regidx 1#5)) (fun c => legalizeStoredPermissions c capRWNoC)) s0 = _
+    simp only [EStateM.bind]
+    rw [hr1]; rfl
+  have htag := hspec (regidx.Regidx 1#5) capRWNoC root_cap s0 s0 hnoC hrun
+  cases htag
+
+/-! ### 15. Bug 14 — Missing `¬canLG` Enforcement on Capability Load -/
+
+/-- **BUGGY `legalizeLoadedPermissions` (missing `LG` enforcement)**: strips `W`/`LM`
+    when `¬canLM auth`, but omits `restrictLoadedG` and omits clearing `LG` when `¬canLG auth`! -/
+def legalizeLoadedPermissions_buggy_no_LG (loaded auth : Capability) : SailM Capability := do
+  if loaded.tag && Functions.not (capIsSealed loaded) && Functions.not (← canLM auth) then
+    let p ← getArchPermsLegalized loaded
+    setArchPerms loaded { p with W := false, LM := false }
+  else
+    pure loaded
+
+/-- **Regression Test 14 (`¬canLG` → `g = 0#1 ∧ ¬canLG`)**:
+    `legalizeLoadedPermissions_without_LG` is **FORMALLY FALSE** on
+    `legalizeLoadedPermissions_buggy_no_LG`! -/
+theorem buggy_legalizeLoadedPermissions_no_LG_caught :
+    ¬ (∀ (loaded auth : Capability) (s : State) (res : Capability) (s' : State),
+        (canLG auth).run s = EStateM.Result.ok false s →
+        (legalizeLoadedPermissions_buggy_no_LG loaded auth).run s = EStateM.Result.ok res s' →
+        (loaded.tag = true → res.g = 0#1) ∧
+        (loaded.tag = true → capIsSealed loaded = false →
+          (canLG res).run s' = EStateM.Result.ok false s')) := by
+  intro hspec
+  let s0 : State := default
+  have hnoLG : (canLG capRCNoLGLM).run s0 = EStateM.Result.ok false s0 := rfl
+  let expected : Capability := { root_cap with ap_p := 0b010111011#9 }
+  have hrun : (legalizeLoadedPermissions_buggy_no_LG root_cap capRCNoLGLM).run s0 =
+      EStateM.Result.ok expected s0 := rfl
+  have hg0 := (hspec root_cap capRCNoLGLM s0 expected s0 hnoLG hrun).1 rfl
+  cases hg0
+
+/-! ### 16. Bug 15 — Missing `¬canLM` Enforcement on Capability Load -/
+
+/-- **BUGGY `legalizeLoadedPermissions` (missing `LM` enforcement)**: runs `restrictLoadedG`
+    and clears `LG` when `¬canLG auth`, but forgets to clear `W`/`LM` when `¬canLM auth`! -/
+def legalizeLoadedPermissions_buggy_no_LM (loaded auth : Capability) : SailM Capability := do
+  let loaded_cap ← restrictLoadedG loaded auth
+  if loaded_cap.tag && Functions.not (capIsSealed loaded_cap) && Functions.not (← canLG auth) then
+    let p ← getArchPermsLegalized loaded_cap
+    setArchPerms loaded_cap { p with LG := false }
+  else
+    pure loaded_cap
+
+/-- **Regression Test 15 (`¬canLM` → `¬canW ∧ ¬canLM ∧ ¬canSL`)**:
+    `legalizeLoadedPermissions_without_LM` is **FORMALLY FALSE** on
+    `legalizeLoadedPermissions_buggy_no_LM`! -/
+theorem buggy_legalizeLoadedPermissions_no_LM_caught :
+    ¬ (∀ (loaded auth : Capability) (s : State) (res : Capability) (s' : State),
+        (canLM auth).run s = EStateM.Result.ok false s →
+        (legalizeLoadedPermissions_buggy_no_LM loaded auth).run s = EStateM.Result.ok res s' →
+        loaded.tag = true → capIsSealed loaded = false →
+          (canW res).run s' = EStateM.Result.ok false s' ∧
+          (canLM res).run s' = EStateM.Result.ok false s' ∧
+          (canSL res).run s' = EStateM.Result.ok false s') := by
+  intro hspec
+  let s0 : State := default
+  have hnoLM : (canLM capRCNoLGLM).run s0 = EStateM.Result.ok false s0 := rfl
+  let expected : Capability := { root_cap with g := 0#1, ap_p := 0b101111111#9 }
+  have hrun : (legalizeLoadedPermissions_buggy_no_LM root_cap capRCNoLGLM).run s0 =
+      EStateM.Result.ok expected s0 := rfl
+  have ⟨hW, _, _⟩ := hspec root_cap capRCNoLGLM s0 expected s0 hnoLM hrun rfl rfl
+  have hWtrue : (match (canW expected).run s0 with | .ok b _ => b | .error _ _ => false) = true := by
+    decide
+  rw [hW] at hWtrue; cases hWtrue
+
+/-! ### 17. Bug 16 — Missing `CapLoadClear` on `pte.Y = 0` (`mstatus.YRGE = 0`) -/
+
+/-- **BUGGY `pte_permission_ok` (`Y = 0` fails to clear loaded tag)**: forces
+    `cap_load_behaviour := CapLoadOk` even when `pte.Y = 0` on a tagged read! -/
+def pte_permission_ok_buggy_y0_no_clear
+    (ac : AccessType ext_access_type) (priv : Privilege) (mxr do_sum : Bool)
+    (pte : BitVec 8) (pte_ext : Option (BitVec 10)) (ptw : ext_ptw) : SailM (Bool × ext_ptw) := do
+  let (ok, ptw') ← pte_permission_ok ac priv mxr do_sum pte pte_ext ptw
+  pure (ok, { ptw' with cap_load_behaviour := CapLoadBehaviour.CapLoadOk })
+
+/-- **Regression Test 16 (`pte.Y = 0` → `CapLoadClear`)**:
+    `pte_permission_ok_YRGE0_spec` is **FORMALLY FALSE** on
+    `pte_permission_ok_buggy_y0_no_clear`! -/
+theorem buggy_pte_y0_no_cap_load_clear_caught :
+    ¬ (∀ (priv : Privilege) (mxr do_sum : Bool) (pte : BitVec 8) (ext : BitVec 10)
+          (ptw : ext_ptw) (s : State) (ms : BitVec 64) (ok : Bool) (ptw' : ext_ptw) (s' : State),
+        s.regs.get? Register.mstatus = some ms →
+        _get_Mstatus_YRGE ms = 0#1 →
+        _get_PTE_RVY_Y (Mk_PTE_RVY (_get_PTE_Ext_rvy ext)) = 0#1 →
+        (pte_permission_ok_buggy_y0_no_clear
+          (AccessType.Read ext_access_type.Tagged) priv mxr do_sum pte (some ext) ptw).run s =
+          EStateM.Result.ok (ok, ptw') s' →
+        ptw'.cap_load_behaviour = CapLoadBehaviour.CapLoadClear) := by
+  intro hspec
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert Register.mstatus 0#64 }
+  have hms : s0.regs.get? Register.mstatus = some 0#64 := by
+    unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp
+  have hrun : (pte_permission_ok_buggy_y0_no_clear
+      (AccessType.Read ext_access_type.Tagged) Privilege.User false false 0xFF#8 (some 0#10) init_ext_ptw).run s0 =
+      EStateM.Result.ok (true, { cap_load_behaviour := CapLoadBehaviour.CapLoadOk, cheri_page_fault := none }) s0 := by
+    unfold pte_permission_ok_buggy_y0_no_clear pte_permission_ok pte_rwxu_permission_ok
+    simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
+               readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get,
+               EStateM.get, hms]
+    rfl
+  have hclr := hspec Privilege.User false false 0xFF#8 0#10 init_ext_ptw s0 0#64 true _ s0
+    hms (by decide) (by decide) hrun
+  cases hclr
+
+/-! ### 18. Bug 17 — REAL Svade `pte.YD = 0` + `pte.D = 0` Spec Violation -/
+
+/-- **Regression Test 17 (REAL Sail bug in `cheri_vmem_pte_ext.sail`)**:
+    Proves directly on the **REAL** `LeanRV64D.Functions.pte_permission_ok` and
+    `LeanRV64D.Functions.translationException` that the RISC-V CHERI `Svyrg` Step 10
+    requirement — under Svade (`plat_enable_dirty_update = false`), a tagged capability
+    store to a writable page with `YRGE = 1, YW = 1, YD = 0, D = 0` MUST raise
+    `CheriPage_St` (cause 36) rather than `E_SAMO_Page_Fault` (cause 15) — is
+    **FORMALLY FALSE** on the current Sail model! -/
+theorem real_svade_yd0_d0_violates_svyrg_step10 :
+    ¬ (∀ (pte_flags : BitVec 8) (pte_ext : BitVec 10) (s : State) (ms : BitVec 64)
+          (ok : Bool) (ptw' : ext_ptw) (s' : State) (exc : ExceptionType) (s'' : State),
+        s.regs.get? Register.mstatus = some ms →
+        _get_Mstatus_YRGE ms = 1#1 →
+        _get_PTE_Flags_V pte_flags = 1#1 →
+        _get_PTE_Flags_U pte_flags = 1#1 →
+        _get_PTE_Flags_R pte_flags = 1#1 →
+        _get_PTE_Flags_W pte_flags = 1#1 →
+        _get_PTE_Flags_A pte_flags = 1#1 →
+        _get_PTE_Flags_D pte_flags = 0#1 →
+        _get_PTE_RVY_SVYRG_YW (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy pte_ext)) = 1#1 →
+        _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy pte_ext)) = 0#1 →
+        (pte_permission_ok (AccessType.Write ext_access_type.Tagged) Privilege.User false false
+          pte_flags (some pte_ext) init_ext_ptw).run s = EStateM.Result.ok (ok, ptw') s' →
+        (translationException (AccessType.Write ext_access_type.Tagged)
+          (PTW_Error.PTW_No_Permission ()) ptw').run s' = EStateM.Result.ok exc s'' →
+        exc = ExceptionType.E_Extension
+          (ext_exc_type.EXC_CHERI (CapCheckType.CapCheckType_Pte CheriPageAccess.CheriPage_St))) := by
+  intro hspec
+  let ms : BitVec 64 := _update_Mstatus_YRGE 0#64 1#1
+  let s0 : State :=
+    { (default : State) with
+      regs := (∅ : Std.ExtDHashMap Register RegisterType).insert Register.mstatus ms }
+  have hms : s0.regs.get? Register.mstatus = some ms := by
+    unfold s0; rw [Std.ExtDHashMap.get?_insert]; simp
+  obtain ⟨ptw', hperm, _, hexc⟩ :=
+    bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st s0 ms hms (by decide)
+  have hbad := hspec 0x57#8 0x008#10 s0 ms false ptw' s0 (ExceptionType.E_SAMO_Page_Fault ()) s0
+    hms (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) hperm hexc
+  cases hbad
 
 end CheriProofs.RegressionTests
