@@ -17,10 +17,10 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models,
 
 | #   | Property                                           | Published Reference                                    | Main Theorem(s)                                                                                                  |
 | --- | -------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| 1   | **Closed-Loop No Tagged Malformed / Reserved Bits** | CHERI-MIPS / Morello invariant + RAM tag closure       | `cheri_no_tagged_malformed_or_reserved_without_mem_fault`, `cheri_malformed_or_reserved_tag_implies_mem_fault`   |
+| 1   | **Closed-Loop No Tagged Malformed / Reserved Bits** | CHERI-MIPS / Morello invariant + RAM tag closure       | `cheri_no_tagged_malformed_or_reserved_without_mem_fault`, `cheri_malformed_or_reserved_tag_implies_mem_fault`, `execute_all_well_formed` |
 | 2   | **Memory Access Authorization & Fetch / CBO**      | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cheri_mem_access_authorised`, `ext_data_get_addr_valid_spec`, `fetch_rvc_or_base_requires_pcc_bounds`           |
-| 3   | **Closed-Loop Reachable Capability Monotonicity**  | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_step_monotonicity`, `cheri_unpriv_trace_monotonicity` (`FullUnprivInv`, zero compression assumptions) |
-| 4   | **System Register Isolation & ASR Enforcement**    | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_iff`, `execute_CSRReg_without_asr_illegal`, `execute_MRET_without_asr_illegal`, `execute_SRET_without_asr_illegal`, `execute_CBO_INVAL_without_asr_illegal` |
+| 3   | **Full-ISA Closed-Loop Capability Monotonicity**   | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `execute_all_monotonicity`, `execute_all_user_step_monotonicity`, `execute_all_trace_monotonicity`, `cheri_unpriv_trace_monotonicity` (all 386 opcodes in `execute`, zero compression assumptions) |
+| 4   | **System Register Isolation & ASR Enforcement**    | CHERI-MIPS Property 3                                  | `execute_all_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_iff`, `execute_CSRReg_without_asr_illegal`, `execute_MRET_without_asr_illegal`, `execute_SRET_without_asr_illegal`, `execute_CBO_INVAL_without_asr_illegal` |
 | 5   | **Sentry Invocation Discipline**                   | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`, no `hsentry` assumption)                                    |
 | 6   | **CSR, `mtvec`/`stvec`, Trap, NMI, & xRET Safety** | CHERI-RISC-V privileged CSRs & traps                   | `write_ylen_csr_wf`/`_bounded`, `prepare_trap_vector_wf`/`_bounded`, `handle_trap_extension_*`, `handle_nmi_extension_*`, `prepare_xret_target_*` |
 | 7   | **C/LG/LM/SL, CHERI PTE `Y` Bits, & `Vmem`**       | CHERI-RISC-V load/store permissions & `Svyrg` PTEs     | `execute_LoadCapImm_no_C_no_tag`/`_no_LG`/`_no_LM`, `execute_StoreCapImm_no_C_no_tag`, `pte_permission_ok_YRGE0_spec`/`_YRGE1_spec`, `translate_TLB_hit_svade_*` |
@@ -28,13 +28,14 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models,
 
 ### What Each Property Means in Plain English
 
-1. **Closed-Loop Absence of Tagged Malformed or Reserved-Bit Capabilities (`NoMalformedTag`)**:
+1. **Closed-Loop Absence of Tagged Malformed or Reserved-Bit Capabilities (`NoMalformedTag`, `AllInstructions`)**:
    Starting from any well-formed state (`FullWellFormed := StateWellFormed ∧ RamCapsWellFormed`),
-   across any finite trace of `CheriSystemOp` — all 46 unprivileged CHERI operations (including
-   all 9 capability memory instructions, `AUIPC_capmode`, and `tick_pc`), arbitrary integer
-   writes (`wX_bits`), `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET transitions, arbitrary
-   non-capability RAM data writes (`write_ram ... false`, which clear every overlapping 16-byte
-   tag slot), and well-formed capability RAM writes (`write_ram ... true`):
+   across any finite trace of `CheriSystemOp` — **any** instruction `instr : LeanRV64D.instruction`
+   executed through Sail's top-level `execute` (all 386 RV64GCBVK + Zicond + Zicbo + Zicsr + Zfh + Zfa
+   + Zb* + CHERI opcodes, including `MRET`/`SRET`/`CSR*`), all 46 unprivileged CHERI operations,
+   arbitrary integer writes (`wX_bits`), `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET transitions,
+   arbitrary non-capability RAM data writes (`write_ram ... false`, which clear every overlapping
+   16-byte tag slot), and well-formed capability RAM writes (`write_ram ... true`):
    no tagged capability in **any** of the 43 architectural capability registers **or any** 16-byte
    aligned RAM slot can ever have non-zero `reserved_0`, non-zero `reserved_1`, malformed permissions,
    or malformed bounds — unless there was a fault in the memory/platform hardware
@@ -57,19 +58,30 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models,
      (in `MemorySubsystem.lean`) verify exact 16-byte alignment, taggability checks, and
      tag-clearing semantics.
 
-3. **Closed-Loop Reachable Capability Monotonicity (`Monotonicity`, `Compression`, `MemorySubsystem`, `MainTheorems`)**:
-   Given any initial downward-closed authority set `Auth`, starting from any canonical state whose
-   35 U-mode-readable capability registers (`x1`–`x31`, `PCC` unsealed, `nextPCC`, `ddc`, `utidc`)
-   and all tagged 16-byte RAM slots are bounded by `Auth`, no finite trace of `CheriUnprivOp`s
-   can forge a tag, widen `[base, top]` bounds, gain permissions, mutate a sealed capability's
-   address/permissions/bounds, or break `StateCanonical` — in registers OR in RAM.
-   CHERI Concentrate floating-point bounds compression monotonicity (`setCapBounds_monotonic_canonical`)
-   is **proved directly in Lean** (`CheriProofs/Compression.lean`) with zero compression assumptions.
+3. **Full-ISA Closed-Loop Reachable Capability Monotonicity (`AllInstructions`, `NonCapEffect`, `NonCapAuto`, `Monotonicity`, `Compression`, `MemorySubsystem`, `MainTheorems`)**:
+   Quantifying directly over Sail's top-level `execute (instr : instruction)` (covering **all 386
+   constructors** of `LeanRV64D.instruction` with zero hand-maintained opcode exclusion list):
+   given any initial downward-closed authority set `Auth` whose tagged capabilities do not grant
+   `ASR` (`AuthHasNoASR Auth`), starting from any canonical state whose 35 U-mode-readable
+   capability registers (`x1`–`x31`, `PCC` unsealed, `nextPCC`, `ddc`, `utidc`) and all tagged
+   16-byte RAM slots are bounded by `Auth`, no single step (`execute_all_monotonicity`,
+   `execute_all_user_step_monotonicity`) or finite fetch-guarded trace (`execute_all_trace_monotonicity`)
+   of **any** RV64GCBVK + CHERI instruction can forge a tag, widen `[base, top]` bounds, gain
+   permissions, mutate a sealed capability's address/permissions/bounds, or break `StateCanonical`
+   — in registers OR in RAM.
+   All 335 non-capability instructions (base RVI, M, A, F, D, C, B, V, K, Zicond, Zicbo, Zfh, Zfa,
+   and read-only CHERI queries) are proved automatically in ~12 seconds via a fast-path relational
+   effect predicate (`NonCapRel`) and a syntax-directed, zero-backtracking, memoized Lean 4
+   metaprogram (`NonCapAuto`), while CHERI Concentrate floating-point bounds compression monotonicity
+   (`setCapBounds_monotonic_canonical`) is **proved directly in Lean** (`CheriProofs/Compression.lean`)
+   with zero compression assumptions.
 
-4. **System Register Isolation & `ASR` Enforcement (`MainTheorems`, `AsrEnforcement`)**:
-   Every unprivileged CHERI instruction and trace leaves all 8 M/S-mode privileged capability
-   CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, `sepc_y`, `mscratch_y`, `sscratch_y`, `mtidc`, `stidc`)
-   strictly unchanged (`PrivCsrsEq s0`; `utidc` is U-mode readable and bounded by `Auth.holds`).
+4. **System Register Isolation & `ASR` Enforcement (`AllInstructions`, `MainTheorems`, `AsrEnforcement`)**:
+   Every instruction in `execute` (without `PCC.ASR`, and with tagged `PCC` as enforced by fetch)
+   leaves all 8 M/S-mode privileged capability CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, `sepc_y`,
+   `mscratch_y`, `sscratch_y`, `mtidc`, `stidc`) strictly unchanged (`PrivCsrsEq s0`; `utidc` is
+   U-mode readable and bounded by `Auth.holds`). In U-mode (`execute_all_user_step_monotonicity`),
+   `check_CSR_priv` blocks reads of `mtidc`/`stidc` with zero assumption on their contents.
    `AsrEnforcement` verifies `check_CSR_ASR_iff` across all 4 CSR classes, `execute_CSRReg_without_asr_illegal`,
    `execute_CSRImm_without_asr_illegal`, `execute_MRET_without_asr_illegal`, `execute_SRET_without_asr_illegal`,
    `execute_CBO_INVAL_without_asr_illegal`, and confirms per-spec ASR independence for `WFI` and
@@ -101,7 +113,7 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models,
 
 ---
 
-## Module Structure (19 Modules in 4 Layers)
+## Module Structure (22 Modules in 4 Layers)
 
 - **Layer 1 — Foundations & Pure Capability Algebra**:
   - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
@@ -143,14 +155,23 @@ generated from the CHERI-Alliance Sail sources with zero hand-translated models,
     VATP fault priorities, and `update_pte` bit-level specs).
   - `CheriProofs/RvyGatingAndExactSpecs.lean`: RVY extension gating, `misa`/`menvcfg`/`senvcfg`
     legalization, exact instruction semantics, and metadata encoding roundtrips.
-- **Layer 4 — Top-Level Theorems & Adversarial Witnesses**:
+- **Layer 4 — Top-Level Theorems, Full-ISA Automation, & Adversarial Witnesses**:
   - `CheriProofs/MainTheorems.lean`: Top-level single-step and trace theorems (`FullWellFormed`,
     `CapMemAuthorised`, `FullUnprivInv Auth s0`, `UnprivInvOrSentry`).
-  - `CheriProofs/NoMalformedTag.lean`: Full-system `CheriSystemOp` trace theorem
-    (`cheri_no_tagged_malformed_or_reserved_without_mem_fault`) and contrapositive.
+  - `CheriProofs/NonCapEffect.lean`: Fast-path relational effect predicate (`NonCapRel` / `NonCapRelME`)
+    with single-pass bridges to both `FullWellFormed` and `FullUnprivInv Auth s0`, O(1) monad/register/RAM/loop
+    combinators, and assumption-free `MonadTail` for Sail partial fixpoints.
+  - `CheriProofs/NonCapAuto.lean`: Syntax-directed, zero-backtracking, bottom-up memoized Lean 4
+    metaprogram (`noncap_auto`, `derive_noncap`, `derive_noncap_execute`) with a fail-closed capability
+    blacklist that automatically proves all 335 non-capability instructions in ~12 seconds.
+  - `CheriProofs/AllInstructions.lean`: Exhaustive 386-instruction closed-loop proofs directly over
+    Sail's `execute (instr : instruction)` (`execute_all_well_formed`, `execute_all_monotonicity`,
+    `execute_all_user_step_monotonicity`, `execute_all_trace_well_formed`, `execute_all_trace_monotonicity`).
+  - `CheriProofs/NoMalformedTag.lean`: Full-system `CheriSystemOp` trace theorem (including
+    `CheriSystemOp.exec_instr` for all 386 opcodes) and contrapositive.
   - `CheriProofs/RegressionTests.lean`: 17 formal bug-injection counterexample proofs (`¬ ...`),
     RAM corruption tightness witness, hardware-contract consistency witness (`tagRamContract_consistent`),
-    and non-vacuity witness (`headline_theorems_non_vacuous`).
+    and non-vacuity witnesses (`headline_theorems_non_vacuous`, `full_isa_monotonicity_non_vacuous`).
 
 ---
 
@@ -160,32 +181,36 @@ Following Morello (ESOP 2022), all hardware assumptions are stated explicitly as
 parameters rather than hidden axioms in `CheriProofs/`:
 
 1. **Exact external hardware boundary (`MemorySubsystem.lean`)**:
-   Sail's Lean backend leaves `SequentialState.tags : Unit` abstract and declares 5 uninterpreted
-   external functions in `LeanRV64D/RiscvExtras.lean` reachable during capability memory operations:
+   Sail's Lean backend leaves `SequentialState.tags : Unit` abstract and declares 6 uninterpreted
+   external functions in `LeanRV64D/RiscvExtras.lean` reachable during ISA execution:
    - **`TagRamContract`**: 5-law fault-free contract for `read_tag_bool` / `write_tag_bool`.
    - **`PlatformExterns`**: `PreservesCapState` contract for `load_reservation`, `cancel_reservation`,
-     and `plat_term_write` (at `BitVec 8`).
+     `plat_term_write` (at `BitVec 8`), and `get_16_random_bits` (Zkr `seed` CSR).
    - Every Sail-defined memory-subsystem function (`pmpCheck`, `pmaCheck`, `within_clint`,
      `mmio_read`, `mmio_write`, `read_ram`, `write_ram`, `mem_read_cap`, `mem_write_cap`,
      `read_pte`, `pt_walk`, `update_pte`, `translateAddr`) is **proved directly**, not assumed.
    - `RegressionTests.tagRamContract_consistent` proves `TagRamContract` and `PlatformExterns` are
      jointly satisfiable by a concrete model on `State`, and `RegressionTests.headline_theorems_non_vacuous`
-     exhibits a concrete initial state (with tagged `PCC`/`x1`/`x2` and populated 16-byte RAM at
-     `0x80000000`) and succeeding trace satisfying all headline preconditions.
+     / `full_isa_monotonicity_non_vacuous` exhibit concrete initial states and succeeding traces
+     (including real RV64I `ADDI` and CHERI `YADDI` through `execute`) satisfying all headline preconditions.
 2. **Model configuration & scope notes**:
    - **Svade mode (`plat_enable_dirty_update = false`)**: `stateEq_translateAddr` uses the
      `LeanRV64D` platform constant `plat_enable_dirty_update = false`, under which `update_pte`
      never writes PTEs back to RAM (if hardware A/D updates were enabled, PTE writes would go
      through `write_ram ... false`, which still clears overlapping tags).
-   - **Sentry closure (`hsentry`)**: Trace monotonicity (`cheri_unpriv_step_monotonicity` /
+   - **Sentry closure (`hsentry`)**: Trace monotonicity (`execute_all_trace_monotonicity`,
      `cheri_unpriv_trace_monotonicity`) takes `hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c)`
-     because `CheriUnprivOp` includes `JALR_capmode`; Theorem 4 (`cheri_jalr_sentry_discipline`)
-     proves exact single-step sentry discipline with **no** `hsentry` assumption.
-   - **Instruction coverage**: `CheriUnprivOp` enumerates all 46 unprivileged CHERI instructions
-     plus `tick_pc`, and `CheriSystemOp` additionally covers `wX_bits`, `force_pc`, all 10 YLEN CSR
-     writes, trap/NMI/xRET transitions, and arbitrary RAM writes. Non-CHERI RV64I/M/A/F/D ALU/FP
-     instructions are not individually enumerated inside `CheriUnprivOp` (their register-file effect
-     is captured by `wX_bits` and their data-memory access checks by `ext_data_get_addr_valid_spec`).
+     because `JALR_capmode` is included; Theorem 5 (`cheri_jalr_sentry_discipline`) proves exact
+     single-step sentry discipline with **no** `hsentry` assumption.
+   - **Full-ISA instruction coverage (386 / 386 opcodes)**: `AllInstructions.lean` quantifies directly
+     over `instr : LeanRV64D.instruction` via Sail's `execute` (335 non-capability RV64GCBVK + Zicond
+     + Zicbo + Zfh + Zfa + Zb* + read-only CHERI instructions proved automatically by `NonCapAuto`,
+     12 pure-return instructions, 34 capability-modifying unprivileged CHERI instructions, and 4
+     privileged instructions `MRET`/`SRET`/`CSRReg`/`CSRImm`, plus 16-bit/32-bit fetch checks).
+     Single-step `execute_all_monotonicity` takes `PccTagged s` (enforced by Sail's `ext_fetch_check_pc`
+     before `execute` runs), and `execInstrStep` mirrors this fetch guard on `PCC.tag` so multi-step
+     `execute_all_trace_monotonicity` closes with zero per-step assumptions. Adding any new
+     capability-modifying instruction to the Sail model will fail compilation until explicitly proved.
    - **Zero compression assumptions**: CHERI Concentrate bounds-narrowing monotonicity is proved
      directly in `CheriProofs/Compression.lean` under `StateCanonical` (tracked automatically in
      `UnprivInv` / `FullUnprivInv`).

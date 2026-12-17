@@ -632,15 +632,16 @@ def TagRamLaws (rd : BitVec 64 → SailM Bool) (wr : BitVec 64 → Bool → Sail
     (rd ta).run { s with regs := regs, mem := mem } = .ok b { s with regs := regs, mem := mem } →
     (rd ta).run s = .ok b s)
 
-/-- Parameterized version of `PlatformExterns` over arbitrary `(lr, cr, ptw)` hooks
+/-- Parameterized version of `PlatformExterns` over arbitrary `(lr, cr, ptw, rng)` hooks
     and a tag-RAM reader `rd`. -/
 def PlatformExternsLaws (rd : BitVec 64 → SailM Bool)
-    (lr : BitVec 64 → SailM Unit) (cr : Unit → SailM Unit) (ptw : BitVec 8 → SailM Unit) : Prop :=
+    (lr : BitVec 64 → SailM Unit) (cr : Unit → SailM Unit)
+    (ptw : BitVec 8 → SailM Unit) (rng : Unit → SailM (BitVec 16)) : Prop :=
   let pres {α : Type} (m : SailM α) : Prop :=
     ∀ s a s', m.run s = .ok a s' →
       CapRegsEq s s' ∧ s'.mem = s.mem ∧
       ∀ ta b, (rd ta).run s' = .ok b s' → (rd ta).run s = .ok b s
-  (∀ addr, pres (lr addr)) ∧ pres (cr ()) ∧ (∀ byte, pres (ptw byte))
+  (∀ addr, pres (lr addr)) ∧ pres (cr ()) ∧ (∀ byte, pres (ptw byte)) ∧ pres (rng ())
 
 private def natToBits : Nat → Nat → List Char
   | 0, _ => []
@@ -697,14 +698,15 @@ private def mockWriteTag (ta : BitVec 64) (t : Bool) : SailM Unit :=
   modify fun s => { s with sailOutput := s.sailOutput.push (encodeTagEntry ta t) }
 
 /-- **Hardware-Contract Consistency Witness**:
-    The 5 laws of `TagRamContract` and the 3 laws of `PlatformExterns` are jointly
+    The 5 laws of `TagRamContract` and the 4 laws of `PlatformExterns` are jointly
     satisfiable on `State` (witnessed by a concrete tag-log stored in `s.sailOutput`,
     independent of `s.regs` and `s.mem`, together with no-op platform hooks).
     Therefore our headline theorems cannot hold vacuously from contradictory contracts. -/
 theorem tagRamContract_consistent :
-    ∃ rd wr lr cr ptw,
-      TagRamLaws rd wr ∧ PlatformExternsLaws rd lr cr ptw := by
-  refine ⟨mockReadTag, mockWriteTag, fun _ => pure (), fun _ => pure (), fun _ => pure (), ?_, ?_⟩
+    ∃ rd wr lr cr ptw rng,
+      TagRamLaws rd wr ∧ PlatformExternsLaws rd lr cr ptw rng := by
+  refine ⟨mockReadTag, mockWriteTag, fun _ => pure (), fun _ => pure (),
+          fun _ => pure (), fun _ => pure 0#16, ?_, ?_⟩
   · refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro ta s b s' h
       simp only [mockReadTag, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
@@ -745,7 +747,7 @@ theorem tagRamContract_consistent :
       simp only [mockReadTag, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
         get, MonadState.get, getThe, MonadStateOf.get, EStateM.get] at h ⊢
       exact (EStateM.Result.ok.inj h).1 ▸ rfl
-  · refine ⟨fun _ => ?_, ?_, fun _ => ?_⟩
+  · refine ⟨fun _ => ?_, ?_, fun _ => ?_, ?_⟩
     all_goals
       intro s a s' h
       obtain ⟨_, rfl⟩ := pure_ok_iff.mp h
@@ -900,5 +902,169 @@ theorem headline_theorems_non_vacuous :
     (pureSail_incCapAddrChecked root_cap (sign_extend (m := 64) 16#12)).transfer (s := default) rfl s0
   rw [hinc]; dsimp only
   rfl
+
+/-- Concrete well-formed canonical capability with all permissions EXCEPT `ASR`
+    (bit 5 of `ap_p` cleared: `0b111011111#9`). -/
+private def nonAsrCap : Capability := { root_cap with ap_p := 0b111011111#9 }
+
+/-- Concrete U-mode initial state with tagged non-ASR `PCC`, `nextPCC`, and `x1`. -/
+private def fullIsaWitnessState : State :=
+  let regs : Std.ExtDHashMap Register RegisterType :=
+    (((((∅ : Std.ExtDHashMap Register RegisterType).insert Register.PCC nonAsrCap).insert
+      Register.nextPCC nonAsrCap).insert
+      Register.x1 nonAsrCap).insert
+      Register.debug_mode_active false).insert
+      Register.true_cur_privilege Privilege.User
+  { (default : State) with regs := regs, mem := ∅ }
+
+private theorem packPerms_bit16_eq_asr (p : ArchPerms) (g : BitVec 1) (sd : BitVec 4) :
+    (packPerms p g sd).getLsbD 16 = p.ASR := by
+  cases p with
+  | mk r w c x lm sl lg asr =>
+    cases asr <;> (
+      unfold packPerms
+      simp only [_update_BitPerms_G, _update_BitPerms_LG, _update_BitPerms_SL,
+        _update_BitPerms_LM, _update_BitPerms_C, _update_BitPerms_W, _update_BitPerms_R,
+        _update_BitPerms_X, _update_BitPerms_ASR, _update_BitPerms_SDP,
+        _update_BitPerms_reserved_1_0, _update_BitPerms_reserved_1_1, Mk_BitPerms,
+        Sail.BitVec.updateSubrange, Sail.BitVec.updateSubrange', bool_bits_forwards,
+        zeros, ones]
+      bv_decide)
+
+/-- **Non-Vacuity Witness for Full-ISA Monotonicity (`AllInstructions.lean`)**:
+    Exhibits a concrete non-ASR authority set `Auth = derivableFrom (· = nonAsrCap)`
+    and concrete U-mode initial state `s0 = fullIsaWitnessState` satisfying ALL
+    preconditions of `execute_all_monotonicity`, `execute_all_user_step_monotonicity`,
+    and `execute_all_trace_monotonicity` (`FullWellFormed`, `FullUnprivInv Auth s0`,
+    `AuthHasNoASR Auth`, `PccTagged s0`, `UserMode s0`, `TidcReadableBounded Auth s0`,
+    and `hsentry`), together with concrete succeeding executions through Sail's
+    top-level `execute` of BOTH a base RV64I instruction (`ADDI x4, x0, 42`) and a
+    CHERI instruction (`YADDI x3, x1, 16`). -/
+theorem full_isa_monotonicity_non_vacuous :
+    let Auth : AuthoritySet := derivableFrom (fun c => c = nonAsrCap)
+    let s0 : State := fullIsaWitnessState
+    let addiInstr : instruction := .Make_instruction_I (.ITYPE (42#12, zreg, regidx.Regidx 4#5, .ADDI))
+    let yaddiInstr : instruction := .Make_instruction_Y (.YADDI (regidx.Regidx 3#5, regidx.Regidx 1#5, 16#12))
+    FullWellFormed s0 ∧
+    FullUnprivInv Auth s0 s0 ∧
+    AuthHasNoASR Auth ∧
+    PccTagged s0 ∧
+    UserMode s0 ∧
+    TidcReadableBounded Auth s0 ∧
+    (∀ c, Auth.holds c → Auth.holds (unsealCap c)) ∧
+    (∃ s1, (execute addiInstr).run s0 = .ok RETIRE_SUCCESS s1 ∧
+      s1.regs.get? Register.x4 = some { null_cap with address := 42#64 }) ∧
+    (∃ s2, (execute yaddiInstr).run s0 = .ok RETIRE_SUCCESS s2 ∧
+      s2.regs.get? Register.x3 = some { nonAsrCap with address := 16#64 }) := by
+  intro Auth s0 addiInstr yaddiInstr
+  have hwf_na : capWellFormed nonAsrCap := fun _ => by decide
+  have hcan_na : CapCanonical nonAsrCap := capCanonical_root_cap
+  have hcb_na : capBounds nonAsrCap = some (0, 2 ^ 64) := rfl
+  have hna_in_auth : Auth.holds nonAsrCap :=
+    Or.inr ⟨nonAsrCap, rfl, capLeq_refl_of_bounds hwf_na (fun _ => ⟨0, 2 ^ 64, hcb_na⟩)⟩
+  have hram_empty : ∀ (P : Capability → Prop), RamCapsPred P s0 := by
+    intro P addr v o _ _ hrb
+    change (do
+      let b ← PreSail.readByte addr.toNat
+      let (bytes, bool) ← PreSail.readBytes 15 (addr.toNat + 1)
+      have h : 8 * 15 + 8 = 8 * 16 := by omega
+      pure (h ▸ bytes.append b, bool)).run s0 = _ at hrb
+    sail_step hrb => b, s1, hb
+    unfold PreSail.readByte at hb
+    have hget : (get : SailM State).run s0 = .ok s0 s0 := rfl
+    rw [esm_bind_ok hget, Std.ExtHashMap.get?_eq_getElem?] at hb
+    simp [s0, fullIsaWitnessState, throw, throwThe, MonadExceptOf.throw, EStateM.run] at hb
+    cases hb
+  have hbdd : StateBoundedBy Auth s0 := fun r v hget => by
+    unfold s0 fullIsaWitnessState at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i h; have hr : Register.true_cur_privilege = r := eq_of_beq h; subst hr; cases hget; trivial
+    · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+      · rename_i h; have hr : Register.debug_mode_active = r := eq_of_beq h; subst hr; cases hget; trivial
+      · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+        · rename_i h; have hr : Register.x1 = r := eq_of_beq h; subst hr; cases hget; exact hna_in_auth
+        · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+          · rename_i h; have hr : Register.nextPCC = r := eq_of_beq h; subst hr; cases hget; exact hna_in_auth
+          · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+            · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget
+              exact ⟨hna_in_auth, fun _ => rfl⟩
+            · simp at hget
+  have hcan : StateCanonical s0 := fun r v hget => by
+    unfold s0 fullIsaWitnessState at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i h; have hr : Register.true_cur_privilege = r := eq_of_beq h; subst hr; cases hget; trivial
+    · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+      · rename_i h; have hr : Register.debug_mode_active = r := eq_of_beq h; subst hr; cases hget; trivial
+      · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+        · rename_i h; have hr : Register.x1 = r := eq_of_beq h; subst hr; cases hget; exact hcan_na
+        · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+          · rename_i h; have hr : Register.nextPCC = r := eq_of_beq h; subst hr; cases hget; exact hcan_na
+          · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+            · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget; exact hcan_na
+            · simp at hget
+  have hno_asr : AuthHasNoASR Auth := by
+    intro c hc htag s b s' hrun
+    rcases hc with h0 | ⟨src, rfl, hle⟩
+    · rw [h0] at htag; cases htag
+    · obtain ⟨_, hwf_c, _, _, ⟨p1, p2, hp1, hp2, hple⟩, _, _⟩ := hle htag
+      obtain ⟨p, hpp, hget_p⟩ := capPackedPerms_some_of_wf hwf_c htag
+      rw [hpp] at hp1; cases hp1
+      have hleg_def : (getArchPermsLegalized c).run default = .ok p default := by
+        unfold getArchPermsLegalized
+        rw [esm_bind_ok hget_p]; rfl
+      have hcan_def : (canASR c).run default = .ok p.ASR default := by
+        unfold canASR
+        rw [esm_bind_ok hleg_def]; rfl
+      have htr := (pureSail_canASR c).transfer hcan_def s
+      rw [htr] at hrun; cases hrun
+      have hp2_val : p2 = match capPackedPerms nonAsrCap with | some x => x | none => 0#64 := by
+        rw [hp2]
+      have hbit2 : p2.getLsbD 16 = false := by rw [hp2_val]; decide
+      have hbit1 := congrArg (fun x => x.getLsbD 16) hple
+      simp only [BitVec.getLsbD_and, hbit2, Bool.and_false] at hbit1
+      rw [packPerms_bit16_eq_asr] at hbit1
+      exact hbit1.symm
+  have hpcc_tag : PccTagged s0 := by
+    intro c hc
+    have hget : s0.regs.get? Register.PCC = some nonAsrCap := by
+      unfold s0 fullIsaWitnessState; simp [Std.ExtDHashMap.get?_insert]
+    rw [hget] at hc; cases hc; rfl
+  have huser : UserMode s0 := by
+    refine ⟨?_, ?_⟩ <;> (unfold s0 fullIsaWitnessState; simp [Std.ExtDHashMap.get?_insert])
+  have htidc : TidcReadableBounded Auth s0 := by
+    refine ⟨fun c hc => ?_, fun c hc => ?_⟩ <;> (
+      unfold s0 fullIsaWitnessState at hc; simp [Std.ExtDHashMap.get?_insert] at hc)
+  have hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c) := by
+    intro c hc
+    rcases hc with h0 | ⟨src, rfl, hle⟩
+    · exact Or.inl h0
+    · by_cases ht : c.tag = true
+      · obtain ⟨_, hwf_c, _, hb, hp, hg, _⟩ := hle ht
+        refine Or.inr ⟨nonAsrCap, rfl, fun _ =>
+          ⟨rfl, capWellFormed_unsealCap hwf_c, hwf_na, hb, hp, hg, fun hs => by cases hs⟩⟩
+      · exact Or.inl (Bool.eq_false_iff.mpr ht)
+  refine ⟨⟨hbdd.toWellFormed, hram_empty capWellFormed⟩,
+          ⟨⟨hbdd, hcan, fun _ _ => rfl⟩, hram_empty Auth.holds⟩,
+          hno_asr, hpcc_tag, huser, htidc, hsentry, ?_, ?_⟩
+  · -- Concrete RV64I `ADDI x4, x0, 42` through `execute`
+    let s1 : State := { s0 with regs := s0.regs.insert Register.x4 { null_cap with address := 42#64 } }
+    refine ⟨s1, ?_, regs_get_insert_self _ _ _⟩
+    dsimp only [addiInstr, execute, execute_ITYPE, zreg, rX_bits, wX_bits, wX]
+    simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure]
+    rfl
+  · -- Concrete CHERI `YADDI x3, x1, 16` through `execute`
+    let s2 : State := { s0 with regs := s0.regs.insert Register.x3 { nonAsrCap with address := 16#64 } }
+    refine ⟨s2, ?_, regs_get_insert_self _ _ _⟩
+    have hx1 : s0.regs.get? Register.x1 = some nonAsrCap := by
+      unfold s0 fullIsaWitnessState; simp [Std.ExtDHashMap.get?_insert]
+    dsimp only [yaddiInstr, execute]
+    unfold execute_YADDI
+    simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure]
+    rw [rY_bits_x1_eval hx1]; dsimp only
+    have hinc : (incCapAddrChecked nonAsrCap (sign_extend (m := 64) 16#12)) s0 =
+        .ok { nonAsrCap with address := 16#64 } s0 :=
+      (pureSail_incCapAddrChecked nonAsrCap (sign_extend (m := 64) 16#12)).transfer (s := default) rfl s0
+    rw [hinc]; dsimp only
+    rfl
 
 end CheriProofs.RegressionTests
