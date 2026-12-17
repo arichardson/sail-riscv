@@ -18,8 +18,8 @@
        `ext_allow_disable_Y` is `false` leaves `misa` completely unchanged.
      - `legalize_menvcfg_Y_bit`, `legalize_senvcfg_Y_bit`: Exact `Y` bit legalization
        in `menvcfg` and `senvcfg` (confirming `senvcfg.Y` is independent of `menvcfg.Y`).
-     - `ext_legalize_mstatus_yrg_spec`, `ext_xstatus_yrg_roundtrip`: Exact `YRGE`,
-       `SYRG`, `UYRG` preservation and `mstatus`/`sstatus` lower/lift round-trip.
+     - `ext_xstatus_yrg_roundtrip`: Exact `YRGE`, `SYRG`, `UYRG` legalization and
+       `mstatus`/`sstatus` lower/lift round-trip.
   2. Permission legalization algebra (`legalizePermsAndMode_64`):
      - `legalizePermsAndMode_64_idempotent`: `legalize ∘ legalize = legalize`.
      - `legalizePermsAndMode_64_monotone`: Never sets any unset permission bit and

@@ -2,8 +2,9 @@
   CheriProofs/MemAndFetchSafety.lean
 
   Formal verification of RISC-V CHERI (RVY64D) non-capability data memory safety,
-  CBO bounds/fault semantics, instruction fetch CHERI bounds, `SC.Y` (`execute_StoreCondCap`),
-  PMA taggable write checks, and RAM tag-clearing / unforgeability:
+  CBO bounds/fault semantics, instruction fetch CHERI bounds, and `SC.Y`
+  (`execute_StoreCondCap`) — tag metadata proofs (`__ReadRAM_Meta` / `__WriteRAM_Meta`)
+  live in `CheriProofs.MemorySubsystem`:
 
   1. Non-capability data & CBO address checking (`ext_data_get_addr`, `ext_pma_check`):
      - `ext_data_get_addr_valid_spec`: Complete characterization across all 6 valid
@@ -21,8 +22,9 @@
      - `cheri_fetch_addr_check_upper_parcel_spec`: Exact upper-parcel (`start_addr ≠ addr`)
        bounds check (complementing `IntegrityAndMemChecks.cheri_fetch_addr_check_ok_spec`).
      - `ext_fetch_check_pc_ok_spec`: Exact `PCC` check for both lower and upper 16-bit parcels.
-     - `fetch_ext_error_short_circuits`, `fetch_rvc_requires_pcc_bounds`,
-       `fetch_base_requires_both_parcels_in_bounds`: End-to-end `fetch ()` bounds guarantees.
+     - `fetch_ext_error_short_circuits`, `fetch_rvc_or_base_requires_pcc_bounds`:
+       End-to-end `fetch ()` bounds guarantees (covering both `[pc, pc+2)` and `[pc+2, pc+4)`
+       against the same executing `PCC` and state `s` for 32-bit instructions).
   3. `SC.Y` (`execute_StoreCondCap`):
      - `execute_StoreCondCap_cap_error_traps`: Unauthorized/unaligned `SC.Y` traps before
        translation, reservation check, `rd` write, or RAM write.
@@ -31,17 +33,6 @@
      - `execute_StoreCondCap_no_C_uses_data_write`: Without `C` permission on the
        authorizing capability, `SC.Y` clears the tag before translation (`Write Data`,
        never `Write Tagged`).
-  4. RAM tag-clearing & unforgeability (`__ReadRAM_Meta`, `__WriteRAM_Meta`):
-     - `is_cap_sized_aligned_access_iff`: Exact 16-byte size & natural alignment predicate.
-     - `aligned_cap_tag_range_singleton`: A 16-byte aligned access spans exactly 1 tag slot.
-     - `ReadRAM_Meta_true_iff`, `ReadRAM_Meta_false_of_unaligned`: `__ReadRAM_Meta` returns
-       `true` ONLY for 16-byte naturally aligned taggable reads whose stored tag is `true`.
-     - `WriteRAM_Meta_tag_true_fails_unaligned`, `WriteRAM_Meta_tag_true_aligned_eval`:
-       Setting `tag = true` fails unless 16-byte aligned, and when aligned writes EXACTLY
-       one tag slot with value `is_taggable` (never setting a tag in non-taggable memory).
-     - `WriteRAM_Meta_tag_false_eval`, `WriteRAM_Meta_tag_false_preserves`:
-       Clearing `tag = false` succeeds for any access width, never calls `is_taggable`,
-       and writes ONLY `false` across every tag slot `[tag_range_first .. tag_range_last]`.
 -/
 
 import CheriProofs.MemorySafety

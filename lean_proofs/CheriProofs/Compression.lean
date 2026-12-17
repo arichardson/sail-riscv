@@ -8,7 +8,7 @@
      `E ∈ 0..52` (alignment, `base ≤ top`, exact length `(T - B) * 2^E`).
   3. Exact arithmetic specification of `setCapBounds` (floor/ceil rounding & `exact` iff)
      and a complete, assumption-free proof of `setCapBounds` bounds monotonicity on
-     canonical capabilities (discharging `CheriCompressionProps`).
+     129-bit `CapCanonical` capabilities.
   4. `YAMASK` (`getRepresentableAlignmentMask`) & `getRepresentableLength` exactness.
 -/
 
@@ -690,8 +690,8 @@ We prove that for every valid range `base.toNat ≤ top.toNat`:
    floor/ceiling rounding of `[base, top]` to the alignment granule `2^s`, and `exact = true`
    holds if and only if both endpoints are already `2^s`-aligned.
 3. Tightening any canonical, well-formed capability to an in-bounds sub-interval never widens
-   its decoded bounds (`setCapBounds_monotonic_canonical`), mathematically discharging
-   `CheriCompressionProps` on all reachable (canonical) capabilities. -/
+   its decoded bounds (`setCapBounds_monotonic_canonical`), eliminating any compression
+   assumption on reachable capabilities. -/
 
 private theorem countLeadingZeros_52_spec (x : BitVec 52) :
     BitVec.countLeadingZeros x ≤ 52 ∧
@@ -1505,9 +1505,7 @@ theorem capCanonical_setCapBounds (cap : Capability) (base : BitVec 64) (top : B
 /-- **CHERI Concentrate Bounds Monotonicity (Assumption-Free on Canonical Capabilities)**:
     For every canonical, well-formed, tagged capability `c`, tightening its bounds with
     `setCapBounds` to any in-bounds sub-interval `[newBase, newBase + len]` (verified via
-    `inCapBoundsNoWrap`) never widens the decoded bounds `[b2, t2]`.
-    This mathematically discharges `CheriCompressionProps.setCapBounds_monotonic` on all
-    reachable capabilities unconditionally. -/
+    `inCapBoundsNoWrap`) never widens the decoded bounds `[b2, t2]`. -/
 theorem setCapBounds_monotonic_canonical
     (c newCap : Capability) (newBase : BitVec 64) (len : CapLenBits)
     (exact : Bool) (s s' : State)

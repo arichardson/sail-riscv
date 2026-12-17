@@ -245,7 +245,14 @@ macro "sail_run_simp" : tactic =>
     modify, modifyGet, MonadState.modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet,
     LeanRV64D.sail_assert, PreSail.sail_assert, andM, orM, toBool])
 
-/-! ### 3. Hoare-Triple Judgments (`PreservesInv`, `PreservesRegs`, `StateEq`, `PureSail`, `Hoare`) -/
+/-! ### 3. Hoare-Triple Judgments (`PreservesInv`, `PreservesRegs`, `StateEq`, `PureSail`, `Hoare`)
+
+Judgment hierarchy (from strongest to most general):
+- `PureSail m Q`: leaves `State` untouched AND produces the exact same result from every state.
+- `StateEq m`: read-only (`s' = s`), may depend on the current state (e.g. `readReg`, `translateAddr`).
+- `PreservesRegs m Q`: leaves `s.regs` unchanged, may touch non-register fields (e.g. RAM/tags).
+- `PreservesInv I m Q`: preserves a state invariant `I` and establishes return predicate `Q`.
+- `Hoare P m R`: general `{ P } m { R }` when postcondition differs from `P` (e.g. `JALR_capmode`). -/
 
 /-- Generic invariant-preservation triple `{ I } m { I ∧ Q }`. -/
 def PreservesInv (I : State → Prop) {α : Type} (m : SailM α) (Q : α → Prop := fun _ => True) : Prop :=

@@ -14,11 +14,11 @@
      NMI preserves `StateWellFormed`, installs `{ root_cap with address := handler_pc }`
      into `nextPCC`, and saves legalized `PCC` at `pc` into `mepc_y`.
   3. `prepare_xret_target_wf`, `prepare_xret_target_unseals_epc`,
-     `prepare_trap_vector_preserves_sealed_flag`:
+     `prepare_trap_vector_does_not_unseal`:
      `MRET`/`SRET` (`prepare_xret_target`) preserves `StateWellFormed`, returns
-     `epc_y.address`, and ALWAYS unseals `nextPCC` (`nextPCC.sealed = false`);
-     by contrast, `prepare_trap_vector` does NOT unseal `mtvec_y`/`stvec_y`
-     (matching `riscv-priv-integration.adoc`).
+     aligned `epc_y.address` (bit 0 cleared via `align_pc`), and ALWAYS unseals
+     `nextPCC` (`nextPCC.sealed = false`); by contrast, `prepare_trap_vector`
+     does NOT unseal `mtvec_y`/`stvec_y` (matching `riscv-priv-integration.adoc`).
   4. `legalize_tvec_y_clears_sealed_tag`, `tvec_y_vector_range_check_direct_iff`,
      `tvec_y_vector_range_check_vectored_spec`,
      `tvec_y_vector_range_check_direct_preserves_bounds`:
@@ -30,8 +30,8 @@
      `execute_AUIPC_capmode_bounded`:
      `tick_pc` and `force_pc` preserve `StateWellFormed` and establish
      `PCC.address = PC`; `AUIPC_capmode` preserves `StateBoundedBy Auth`
-     whenever the executing `PCC` is unsealed (complementing
-     `Monotonicity.execute_AUIPC_capmode_wf`).
+     whenever the executing `PCC` is unsealed (also covered generically by
+     `Monotonicity.execute_AUIPC_capmode_inv`).
 -/
 
 import CheriProofs.StateTransitions

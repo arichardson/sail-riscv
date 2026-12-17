@@ -19,7 +19,7 @@ open Sail.ConcurrencyInterfaceV1
 open LeanRV64D
 open LeanRV64D.Functions
 
-/-! ### 1. Unified Unprivileged CHERI Operation Enumeration (45 operations) -/
+/-! ### 1. Unified Unprivileged CHERI Operation Enumeration (46 operations) -/
 
 inductive CheriUnprivOp where
   -- Capability memory instructions (9)

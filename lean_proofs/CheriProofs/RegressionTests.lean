@@ -1,9 +1,16 @@
 /-
   CheriProofs.RegressionTests
   ===========================
-  Formal mutation / bug-injection regression tests: for each of 17 realistic or
-  historical bugs, we prove the formal negation (`¬ ...`) of our security property
-  by executing the Sail monad on a concrete exploit state.
+  Formal mutation tests, tightness witnesses, contract consistency, and non-vacuity:
+  1. 17 formal counterexample proofs (`¬ ...`) showing realistic / historical bugs
+     violate our security properties on concrete exploit states.
+  2. Tightness witness (`corrupted_ram_slot_exposes_reserved_bits_tag`) showing a
+     corrupted RAM tag bit genuinely exposes reserved bits through `read_ram` → `bitsToCap`.
+  3. Hardware-contract consistency witness (`tagRamContract_consistent`) proving
+     `TagRamContract` + `PlatformExterns` are jointly satisfiable on `State`.
+  4. Non-vacuity witness (`headline_theorems_non_vacuous`) exhibiting a concrete
+     initial state with tagged registers, populated 16-byte RAM, `hsentry`, and a
+     succeeding trace.
 -/
 
 import CheriProofs.MainTheorems
@@ -474,6 +481,8 @@ theorem real_prepare_trap_vector_requires_mtvec_range_check :
 
 /-! ### 5. Bugs 13–17 — `¬canC`, `¬canLG`, `¬canLM`, `pte.Y=0`, and REAL Svade `pte.YD=0 + D=0` -/
 
+-- Encoded RV64 `ap_p` bitmasks:
+-- `0x00C#9` = data R + W, C = 0; `0x00A#9` = R + C, LG = 0, LM = 0.
 private def capRWNoC : Capability := { root_cap with ap_p := 0x00C#9 }
 private def capRCNoLGLM : Capability := { root_cap with ap_p := 0x00A#9 }
 
@@ -558,6 +567,7 @@ theorem real_svade_yd0_d0_violates_svyrg_step10 :
   let s0 := singleRegState Register.mstatus ms
   have hms := singleRegState_get Register.mstatus ms
   obtain ⟨ptw', hperm, _, hexc⟩ := bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st s0 ms hms (by decide)
+  -- `0x57#8` = PTE flags (V=1, R=1, W=1, U=1, A=1, D=0); `0x008#10` = Svyrg ext (YW=1, YD=0).
   cases hspec 0x57#8 0x008#10 s0 ms false ptw' s0 (.E_SAMO_Page_Fault ()) s0
     hms (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) hperm hexc

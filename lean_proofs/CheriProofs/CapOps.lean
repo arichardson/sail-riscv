@@ -4,8 +4,9 @@
   Pure capability operation proofs (`PureSail` = state-independent, register-preserving):
   1. **Well-formedness** (`capWellFormed`): every CHERI capability constructor and modifier
      preserves `capWellFormed`.
-  2. **Authority monotonicity** (`capLeq`): every CHERI capability modifier never escalates
-     authority (with a single pure CHERI Concentrate bounds-compression assumption).
+  2. **Authority monotonicity** (`capLeq`): every CHERI capability modifier preserves
+     `CapCanonical` and never escalates authority (bounds-narrowing compression
+     monotonicity is proved directly in `CheriProofs.Compression`).
 -/
 
 import CheriProofs.Authority

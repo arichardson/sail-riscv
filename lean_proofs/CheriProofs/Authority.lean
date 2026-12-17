@@ -16,7 +16,12 @@ open LeanRV64D.Functions
 
 namespace CheriProofs
 
-/-! ### 1. Pure Capability Bounds & Permissions Extractors -/
+/-! ### 1. Pure Capability Bounds & Permissions Extractors
+
+`getCapBounds` and `getArchPerms` are generated inside `SailM`, so we evaluate them
+on `default : State` to obtain pure functions. `CapOps.pureSail_getCapBounds` and
+`CapOps.pureSail_getArchPerms` prove both are `PureSail` (completely independent of
+machine state), so their `.run default` value equals their `.run s` value in every state `s`. -/
 
 def capBounds (c : Capability) : Option (Nat × Nat) :=
   match (getCapBounds c).run default with
