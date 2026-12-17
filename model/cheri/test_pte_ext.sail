@@ -64,6 +64,42 @@ function test_cheri_pte_checks_yrge() -> unit = {
     // outranking CheriPage_Ld.
     check_pte_access({revokingUserPTEs with pte = [maxPTE with W = 0b0]}, ReadWrite(Tagged, Tagged), false, ext_ptw_cap_trap, "W=0 outranks CheriPage_Ld on cap amo");
     check_pte_access({revokingUserPTEs with ext = Some(bothFaultExtPTE)}, ReadWrite(Tagged, Tagged), false, {ext_ptw_cap_trap with cheri_page_fault = Some(CheriPage_St)}, "CheriPage_St outranks CheriPage_Ld on cap amo");
+
+    // Step 10 (Svade): when YW=1 and YD=0, A=0 or D=0 must still reach update_pte
+    // and raise CheriPage_St (outranking standard A/D page faults), while W=0 (Step 9)
+    // still fails in pte_permission_ok with a standard page fault.
+    let noYDExtPTE = [maxExtPTE with rvy = [maxSYRG with YD=0b0].bits];
+    let dirty0PTE = [maxPTE with D = 0b0];
+    let acc0PTE = [maxPTE with A = 0b0];
+    check_pte_access_success({allAllowedUserPTEs with pte = dirty0PTE, ext = Some(noYDExtPTE)}, Write(Tagged), "D=0 YD=0 passes pte_permission_ok for update_pte");
+    check_pte_access_success({allAllowedUserPTEs with pte = acc0PTE, ext = Some(noYDExtPTE)}, Write(Tagged), "A=0 YD=0 passes pte_permission_ok for update_pte");
+    check_pte_access({allAllowedUserPTEs with pte = [maxPTE with W = 0b0], ext = Some(noYDExtPTE)}, Write(Tagged), false, init_ext_ptw, "W=0 outranks YD=0 on cap store");
+    if not(plat_enable_dirty_update) then {
+        let pte64_d0_yd0 : bits(64) = noYDExtPTE.bits @ zeros(46) @ dirty0PTE.bits;
+        match update_pte(8, Physaddr(zeros()), pte64_d0_yd0, Write(Tagged), init_ext_ptw) {
+            (Err(e), ptw) => {
+                assert(ptw == ext_ptw_cheri_st, "Svade D=0 YD=0 sets CheriPage_St");
+                assert(translationException(Write(Tagged), e, ptw) == E_Extension(EXC_CHERI(CapCheckType_Pte(CheriPage_St))), "Svade D=0 YD=0 raises CheriPage_St");
+            },
+            _ => assert(false, "Svade D=0 YD=0 must fail update_pte"),
+        };
+        let pte64_a0_yd0 : bits(64) = noYDExtPTE.bits @ zeros(46) @ acc0PTE.bits;
+        match update_pte(8, Physaddr(zeros()), pte64_a0_yd0, ReadWrite(Tagged, Tagged), init_ext_ptw) {
+            (Err(e), ptw) => {
+                assert(ptw == ext_ptw_cheri_st, "Svade A=0 YD=0 cap amo sets CheriPage_St");
+                assert(translationException(ReadWrite(Tagged, Tagged), e, ptw) == E_Extension(EXC_CHERI(CapCheckType_Pte(CheriPage_St))), "Svade A=0 YD=0 cap amo raises CheriPage_St");
+            },
+            _ => assert(false, "Svade A=0 YD=0 cap amo must fail update_pte"),
+        };
+        let pte64_d0_yd1 : bits(64) = maxExtPTE.bits @ zeros(46) @ dirty0PTE.bits;
+        match update_pte(8, Physaddr(zeros()), pte64_d0_yd1, Write(Tagged), init_ext_ptw) {
+            (Err(e), ptw) => {
+                assert(ptw == init_ext_ptw, "Svade D=0 YD=1 clears cheri_page_fault");
+                assert(translationException(Write(Tagged), e, ptw) == E_SAMO_Page_Fault(), "Svade D=0 YD=1 raises E_SAMO_Page_Fault");
+            },
+            _ => assert(false, "Svade D=0 YD=1 must fail update_pte"),
+        };
+    };
 }
 
 function test_pte_ext() -> unit = {

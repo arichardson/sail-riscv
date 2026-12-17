@@ -15,8 +15,7 @@ function pte_permission_ok(
   ext     : option(PTE_Ext), // None() for Sv32.
   ext_ptw : ext_ptw,
 ) -> (bool, ext_ptw) = {
-  let non_cheri_page_ok = pte_rwxu_permission_ok(ac, priv, mxr, do_sum, pte)
-                        & (plat_enable_dirty_update | ((pte[A] == 0b1) & (pte[D] == 0b1 | not(isWriteAc(ac))))) ;
+  let non_cheri_page_ok = pte_rwxu_permission_ok(ac, priv, mxr, do_sum, pte);
   // Step 6 of VATP checks pte.u before Step 7 checks pte.rvy for capability stores.
   // TODO: use priv_ok from check_PTE_permission() after merging upstream
   // (https://github.com/riscv/sail-riscv/pull/1224).
