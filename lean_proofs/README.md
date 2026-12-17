@@ -1,194 +1,171 @@
 # CHERI-Alliance Sail RISC-V Security Proofs (Lean 4)
 
 This standalone Lean 4 project formalizes the core architectural security properties
-of the **CHERI-Alliance Sail RISC-V (RV64D)** model (`Lean_RV64D`), reproducing the
-headline theorems from the landmark CHERI formal verification publications:
+of the **CHERI-Alliance Sail RISC-V (RV64D)** model (`Lean_RV64D`), reproducing and
+extending the headline theorems from the landmark CHERI formal verification publications:
 
 - **CHERI-MIPS (IEEE S&P 2020)** — Nienhuis et al., _"Rigorous Engineering for Hardware Security: Formal Modelling and Proof in the CHERI Design and Implementation Process"_
 - **Arm Morello (ESOP 2022)** — Bauereiss et al., _"Verified Security for the Morello Capability-Enhanced Prototype Arm Architecture"_ (`CTSRD-CHERI/sail-morello-proofs`)
 
 Every theorem is proved **directly against the Sail-generated Lean 4 model** (`Lean_RV64D`,
-generated from the CHERI-Alliance Sail sources with zero hand-translated models and zero
-`sorry`s).
+generated from the CHERI-Alliance Sail sources with zero hand-translated models, zero
+`sorry`s, and zero custom axioms).
 
 ---
 
 ## Verified Security Properties
 
-| #   | Property                                | Published Reference                                    | Main Theorem(s)                                                                   |
-| --- | --------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| 1   | **Capability Well-Formedness**          | CHERI-MIPS / Morello invariant                         | `cheri_trace_well_formed` (`StateWellFormed`), `DestCapWF` (input-agnostic)       |
-| 2   | **Memory Access Authorization**         | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `ext_data_get_addr_cbo_inval_spec`, fetch/PTEs  |
-| 3   | **Reachable Capability Monotonicity**   | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (`StateBoundedBy Auth`), `AllCapsBoundedBy`     |
-| 4   | **System Register Isolation & ASR**     | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_*`            |
-| 5   | **Sentry Invocation Discipline**        | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)                              |
-| 6   | **CSR, `mtvec`/`stvec`, & Trap Safety** | CHERI-RISC-V privileged CSRs & traps                   | `write_ylen_csr_*`, `set_mtvec*`, `prepare_trap_vector_*`, `get_mepc_y_*`         |
-| 7   | **C/LG/LM/SL & CHERI PTE `Y` Bits**     | CHERI-RISC-V load/store permissions & `Svyrg` PTEs     | `execute_*_no_C_no_tag`, `execute_*_no_LG`, `execute_*_no_LM`, `pte_*_YRGE*_spec` |
+| #   | Property                                           | Published Reference                                    | Main Theorem(s)                                                                                           |
+| --- | -------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| 1   | **Closed-Loop No Tagged Malformed / Reserved Bits** | CHERI-MIPS / Morello invariant + RAM tag closure       | `cheri_no_tagged_malformed_or_reserved_without_mem_fault`, `cheri_malformed_or_reserved_tag_implies_mem_fault` |
+| 2   | **Memory Access Authorization & Fetch / CBO**      | CHERI-MIPS Property 1 / Morello `CHERI_Mem_Properties` | `cap_mem_access_authorised_spec`, `ext_data_get_addr_valid_spec`, `fetch_base_requires_both_parcels_in_bounds` |
+| 3   | **Reachable Capability Monotonicity**              | CHERI-MIPS Property 2 / Morello `CHERI_Monotonicity`   | `cheri_unpriv_trace_monotonicity` (with `Compression.setCapBounds_monotonic_canonical` — zero compression assumptions!) |
+| 4   | **System Register Isolation & ASR Enforcement**    | CHERI-MIPS Property 3                                  | `cheri_unpriv_trace_monotonicity` (`PrivCsrsEq s0`), `check_CSR_ASR_*`, `csrrw_csr_requires_asr`          |
+| 5   | **Sentry Invocation Discipline**                   | CHERI-MIPS / Morello sentry transitions                | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`)                                                      |
+| 6   | **CSR, `mtvec`/`stvec`, Trap, NMI, & xRET Safety** | CHERI-RISC-V privileged CSRs & traps                   | `write_ylen_csr_*`, `prepare_trap_vector_*`, `handle_trap_extension_*`, `handle_nmi_extension_*`, `prepare_xret_target_*` |
+| 7   | **C/LG/LM/SL, CHERI PTE `Y` Bits, & `Vmem`**       | CHERI-RISC-V load/store permissions & `Svyrg` PTEs     | `execute_*_no_C_no_tag`, `execute_*_no_LG`, `execute_*_no_LM`, `pte_*_YRGE*_spec`, `translate_TLB_hit_*`  |
+| 8   | **RVY Gating, Exact Specs, & Encoding Roundtrips** | RVY64D ISA specification                               | `y_extension_disabled_gating`, `legalize_menvcfg_Y_bit_*`, `extract_meta_roundtrip`, `bitsToCap_roundtrip` |
 
 ### What Each Property Means in Plain English
 
-1. **Capability Well-Formedness (`StateWellFormed` & input-agnostic `DestCapWF`)**:
-   No tagged capability in any general-purpose register (`x1`–`x31`), `PCC`, `nextPCC`,
-   `ddc`, or capability CSR can ever have malformed bounds, malformed permission bits,
-   or non-zero reserved bits — unless there was a fault in the memory subsystem.
-   Furthermore, `DestCapWF` proves that instructions like `YSEALE`, `YMODEW`, `YPERMC`,
-   `YADDRW`, and `YHIW` write well-formed results **without** assuming well-formed inputs
-   (catching missing `capIsMalformed` checks on malformed tagged sources).
+1. **Closed-Loop Absence of Tagged Malformed or Reserved-Bit Capabilities (`NoMalformedTag`)**:
+   Starting from any well-formed state (`FullWellFormed := StateWellFormed ∧ RamCapsWellFormed`),
+   across any finite trace of all 45 unprivileged CHERI instructions (including all 9 capability
+   memory instructions), `AUIPC_capmode`, `wX_bits`, `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET
+   transitions, arbitrary non-capability RAM data writes (`write_ram ... false`, which clear every
+   overlapping 16-byte tag slot), and well-formed capability RAM writes (`write_ram ... true`):
+   no tagged capability in **any** of the 43 architectural capability registers **or any** 16-byte
+   aligned RAM slot can ever have non-zero `reserved_0`, non-zero `reserved_1`, malformed permissions,
+   or malformed bounds — unless there was a fault in the memory subsystem
+   (`¬ (TagRamContract ∧ MemSubsysFullWF)`). The regression suite includes a tightness witness
+   (`corrupted_ram_slot_exposes_reserved_bits_tag`) confirming that a corrupted tag bit on non-zero
+   `reserved_0` bytes in RAM does indeed surface through `read_ram` → `bitsToCap`.
 
-2. **Memory Access Authorization (`CapMemAuthorised`, CBO/Fetch, and PTEs)**:
-   Before any capability memory instruction (`LoadCapImm`, `LoadResCap`, `StoreCapImm`,
-   `StoreCondCap`, `AMOSwapCap`, `C_LYSP`, `C_LY`, `C_SYSP`, `C_SY`) translates an
-   address or touches memory, `cap_mem_access_authorised` guarantees that the
-   authorizing capability is:
+2. **Memory Access Authorization, CBO, Fetch, & RAM Tag Clearing (`MemorySafety`, `IntegrityAndMemChecks`, `MemAndFetchSafety`)**:
+   - Before any capability load, store, or AMO translates an address or touches memory,
+     `cap_mem_access_authorised` guarantees the authorizing capability is tagged, non-malformed,
+     unsealed, permitted (`R`, `W`, or both), and in-bounds over `[vaddr, vaddr + cap_size)`.
+   - `ext_data_get_addr_valid_spec` gives a complete specification across all 6 valid data/cache
+     `AccessType`s (including zero-length CBO rejection, `anyByteInCapBounds` for `CBO.CLEAN`/`FLUSH`,
+     and full `inCapBounds` for `CBO.INVAL`/`ZERO`).
+   - `fetch_rvc_requires_pcc_bounds` and `fetch_base_requires_both_parcels_in_bounds` verify
+     instruction fetch bounds on both 16-bit parcels against `PCC`.
+   - `ReadRAM_Meta_true_iff`, `WriteRAM_Meta_tag_true_aligned_eval`, and `WriteRAM_Meta_tag_false_eval`
+     verify exact 16-byte alignment, taggability checks, and tag-clearing semantics.
 
-   - tagged (`tag = true`),
-   - well-formed (`capIsMalformed = false`),
-   - unsealed (`capIsSealed = false`),
-   - permitted for the access (`R` for loads, `W` for stores, both for atomics), and
-   - in-bounds (`base ≤ vaddr` and `vaddr + cap_size ≤ top`).
+3. **Reachable Capability Monotonicity (`Monotonicity`, `Compression`, `MainTheorems`)**:
+   Given any initial downward-closed authority set `Auth` whose tagged capabilities are
+   129-bit hardware-representable (`CapCanonical`), no sequence of unprivileged CHERI instructions
+   can forge a tag, widen `[base, top]` bounds, gain permissions, or mutate a sealed capability.
+   CHERI Concentrate floating-point bounds compression monotonicity (`setCapBounds_monotonic_canonical`)
+   is **proved directly in Lean** (`CheriProofs/Compression.lean`) with zero compression assumptions.
 
-   In addition, `IntegrityAndMemChecks` verifies zero-length CBO rejection
-   (`anyByteInCapBounds_zero_len_false`), whole-line `cbo.inval` bounds
-   (`ext_data_get_addr_cbo_inval_spec`), instruction fetch integrity
-   (`cheri_fetch_addr_check_ok_spec`), PTE `AMOSwapCap` read+write checks and fault
-   priority (`pte_permission_ok_*`), and `AMOSwapCap` trap-before-write ordering.
+4. **System Register Isolation & `ASR` Enforcement (`MainTheorems`, `AsrEnforcement`)**:
+   Every unprivileged CHERI instruction and trace leaves all 9 privileged capability CSRs
+   strictly unchanged (`PrivCsrsEq s0`). `AsrEnforcement` verifies `check_CSR_ASR`,
+   privileged/debug CSR gating, `MRET`/`SRET`/`WFI`/`SFENCE.VMA`/`HFENCE`/`SINVAL` ASR checks,
+   and `xtidc` read/write ASR rules.
 
-3. **Reachable Capability Monotonicity (`StateBoundedBy Auth` & `AllCapsBoundedBy Auth`)**:
-   Given any initial downward-closed authority set `Auth` (for example, `derivableFrom S`
-   for the capabilities initially reachable to an unprivileged compartment), no sequence
-   of unprivileged CHERI instructions can ever:
+5. **Sentry Invocation Discipline (`Monotonicity`, `MainTheorems`)**:
+   With no `hsentry` assumption on `Auth`, `JALR_capmode` keeps every GPR and `ddc` inside `Auth`
+   and can only install an unsealed sentry into `nextPCC` when `imm = 0`, `address[0] = 0`, and
+   `nextPCC.address` equals the sentry's exact unchanged address.
 
-   - forge a capability tag,
-   - widen `[base, top]` bounds,
-   - gain architectural, global (`G`), or software-defined permissions, or
-   - mutate a sealed capability's address or sealing status.
+6. **CSR, `mtvec`/`stvec`, Trap, NMI, & xRET Safety (`CsrAndTraps`, `TrapAndXret`)**:
+   All 10 YLEN CSR writes (`write_ylen_csr`, `write_ylen_csr_with_xlen`), `set_mtvec*`/`set_stvec*`,
+   `prepare_trap_vector`, `handle_trap_extension`, `handle_nmi_extension`, `prepare_xret_target`
+   (which unseals `mepc_y`/`sepc_y` into `nextPCC`), and `tick_pc`/`force_pc` (`PCC.address = PC`
+   coupling) preserve well-formedness and authority bounds.
 
-4. **System Register Isolation & `ASR` Enforcement (`PrivCsrsEq s0` & `check_CSR_ASR`)**:
-   Every unprivileged CHERI instruction and finite trace leaves all 9 privileged
-   capability CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, `sepc_y`, `mscratch_y`,
-   `sscratch_y`, `mtidc`, `stidc`, `utidc`) strictly unchanged, and `check_CSR_ASR`
-   requires `canASR PCC = true` for privileged CSRs (`mtvec`, `stvec`, `mepc`, `sepc`,
-   `mscratch`, `sscratch`).
+7. **Capability Load/Store Permissions (`C`, `LG`, `LM`, `SL`), CHERI PTEs, & `Vmem` (`LoadStoreAndPte`, `VmemAndPte`)**:
+   End-to-end proofs for `LY`, `LR.Y`, `AMOSWAP.Y`, `SY`, `SC.Y`, and compressed variants, plus
+   complete `YRGE = 0` / `YRGE = 1` PTE permission/update/exception specs, `translate_TLB_hit`
+   64-bit translation proofs, and a formal witness (`bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st`)
+   of a genuine Svade `pte.YD = 0` + `pte.D = 0` fault-priority bug in `model/cheri/cheri_vmem_pte_ext.sail`.
 
-5. **Sentry Invocation Discipline (`UnprivInvOrSentry`)**:
-   With **no** `hsentry` assumption on `Auth`, `JALR_capmode` keeps every GPR and `ddc`
-   inside `Auth` and can only install an unsealed sentry into `nextPCC` when `imm = 0`,
-   the sentry's address is even (`address[0] = 0`), and `nextPCC.address` equals the
-   sentry's exact unchanged address.
-
-6. **CSR, `mtvec`/`stvec`, & Trap-Vector Safety (`CsrAndTraps`)**:
-   All 10 YLEN CSR writes (`write_ylen_csr` and `write_ylen_csr_with_xlen`), `set_mtvec*`,
-   `set_stvec*`, `set_mepc_y`/`get_mepc_y`, and `prepare_trap_vector` preserve
-   `StateWellFormed` and `AllCapsBoundedBy Auth` (with `prepare_trap_vector_bounded`
-   explicitly surfacing the unsealed + representability precondition that
-   `tvec_y_vector_range_check` must establish on `mtvec_y`/`stvec_y`).
-
-7. **Capability Load/Store Permission Enforcement (`C`, `LG`, `LM`, `SL`) & CHERI PTE `Y` Bits (`LoadStoreAndPte`)**:
-   End-to-end proofs for `LY`, `LR.Y`, `AMOSWAP.Y`, `SY`, `C.LY`, `C.LYSP`, `C.SY`, and
-   `C.SYSP`:
-
-   - `¬canC auth` forces `tag = false` on both loads and stores (and translates with
-     `Data` rather than `Tagged`),
-   - `¬canLG auth` clears `g = 0#1` on tagged loads and strips `LG` on unsealed loads,
-   - `¬canLM auth` strips `W`, `LM`, and `SL` on unsealed tagged loads,
-   - `¬canSL auth` clears the tag when storing a local (`g = 0#1`) capability, and
-   - Complete PTE `Y`/`YW`/`YR`/`YRG`/`YD` specifications (`ext_pte_is_invalid_spec`,
-     `pte_permission_ok_YRGE0_spec`, `pte_permission_ok_YRGE1_spec`,
-     `updated_cheri_pte_bits_spec`, `translationException_spec`, `cap_load_should_trap_spec`),
-     plus a formal witness (`bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st`)
-     of a genuine Svade `pte.YD = 0` + `pte.D = 0` fault-priority bug in
-     `model/cheri/cheri_vmem_pte_ext.sail`.
+8. **RVY Extension Gating & Exact Instruction/Metadata Specs (`RvyGatingAndExactSpecs`)**:
+   Verifies `misa.Y` / `menvcfg.Y` / `senvcfg.Y` legalization and gating, exact semantics of
+   capability inspection/manipulation instructions (`YTYPER`, `YTOPR`, `YTAGR`, `YSS`, `YPERMR`,
+   `YMODER`, `YLENR`, `YHIR`, `YEQ`, `YBASER`, `YAMASK`, `YHIW`, `YBLD`, `YUNSEALS`), and
+   `capToMetadataBits` / `bitsToCap` roundtrips.
 
 ---
 
 ## Module Structure
 
-The proofs are organized in clean, novice-friendly layers:
+The proofs are organized in layered, self-contained modules:
 
-- **`CheriProofs/Basic.lean`**: Core definitions (`capWellFormed`, `StateWellFormed`),
-  generic Hoare-style invariant preservation (`PreservesInv`, `PreservesWF`, `PreservesRegs`),
-  and monad combinators for `SailM`.
-- **`CheriProofs/Authority.lean`**: The capability authority partial preorder (`capLeq`),
-  downward-closed `AuthoritySet` / `derivableFrom`, `StateBoundedBy`, `PrivCsrsEq`, and
-  the combined unprivileged invariant `UnprivInv Auth s0`.
-- **`CheriProofs/CapOps.lean`**: Pure capability operation lemmas — exhaustive finite
-  verification of RV64 permission legalization and encoding (`decide` / `bv_decide`),
-  state-independence of bounds/permission queries, and well-formedness + monotonicity
-  of every capability modifier (`setCapPermsAndMode`, `setArchPerms`, `setCapMode`,
-  `setCapAddrChecked`, `incCapAddrChecked`, `capIsSubset`, load/store legalization,
-  `convertInvalidAddrCap`, `setCapCSRAddr`).
-- **`CheriProofs/StateTransitions.lean`**: Preservation of both `StateWellFormed` and
-  `UnprivInv Auth s0` for GPR accessors (`rY`/`wY`/`rX`/`wX`), PC/PCC transitions
-  (`set_next_pc`, `set_next_pcc`, `tick_pc`, `force_pc`), and `get_cheri_mode_cap_addr`.
-- **`CheriProofs/MemorySafety.lean`**: Property 1 (`cap_mem_access_authorised_spec`),
-  closed-loop store theorems (`stored_cap_well_formed`, `stored_cap_bounded_by_auth`),
-  and proofs for all 9 capability memory instructions.
-- **`CheriProofs/Monotonicity.lean`**: Per-instruction well-formedness, monotonicity,
-  sentry invocation discipline (`UnprivInvOrSentry`), and CSR isolation proofs for all
-  unprivileged CHERI instructions imported directly from `LeanRV64D.RiscvInstsEnd`.
-- **`CheriProofs/MainTheorems.lean`**: Top-level single-step and multi-step trace
-  theorems combining all properties.
-- **`CheriProofs/CsrAndTraps.lean`**: Full-state (`AllCapsBoundedBy`) well-formedness
-  and monotonicity for `mtvec`/`stvec` (`tvec_y_vector_range_check`, `legalize_tvec_y`,
-  `set_mtvec*`, `set_stvec*`), `prepare_trap_vector`, `mepc`/`sepc` read/write alignment,
-  all 10 YLEN CSRs (`write_ylen_csr`, `write_ylen_csr_with_xlen`), `check_CSR_ASR`, and
-  `is_CSR_defined` gating for `ddc`/`*tidc`.
-- **`CheriProofs/IntegrityAndMemChecks.lean`**: Input-agnostic destination
-  well-formedness (`DestCapWF` for `YSEALE`, `YMODEW`, `YPERMC`, `YADDRW`, `YHIW`),
-  RV64 permission legalization (`SL → C ∧ W`), malformed `G`/`SDP` zeroing, `LG` load
-  restriction, zero-length CBO rejection, whole-line `cbo.inval` and fetch checks,
-  `pte_permission_ok` (`AMOSwapCap` + U-bit fault priority), and `AMOSwapCap`
-  trap-before-write ordering.
-- **`CheriProofs/LoadStoreAndPte.lean`**: Explicit `C`, `LG`, `LM`, and `SL`
-  permission enforcement on `LY`, `LR.Y`, `AMOSWAP.Y`, `SY`, and compressed variants
-  (`¬canC` → `tag = false`, `¬canLG` → `g = 0#1 ∧ ¬canLG`, `¬canLM` → `¬canW ∧ ¬canLM ∧ ¬canSL`,
-  `¬canSL` → `tag = false` on local stores), complete CHERI PTE `Y`/`YW`/`YR`/`YRG`/`YD`
-  specifications (`YRGE = 0` and `YRGE = 1`), `translationException` / `cap_load_should_trap`
-  specs, and the formal Svade `pte.YD = 0` + `pte.D = 0` bug witness.
-- **`CheriProofs/RegressionTests.lean`**: Bug-injection regression suite proving the
-  formal negation (`¬ ...`) of our security theorems on 17 realistic / historical buggy
-  variants (3 `JALR_capmode` tag escapes, `YADDRW` sealed mutation, `YHIW` forgery,
-  PR #58 `YSEALE` malformed, `30c6654` `YMODEW` malformed, PR #51 zero-length CBO,
-  PR #44 `AMOSwapCap` PTE bypass, PR #34 malformed `G`/`SDP`, PR #43 `Zylg SL`,
-  `mtvec` / real `prepare_trap_vector` unrepresentable bounds corruption, missing
-  `¬canC` / `¬canLG` / `¬canLM` / `pte.Y = 0` enforcement, and the real Svade
-  `pte.YD = 0` + `pte.D = 0` spec violation).
+- **`CheriProofs/Basic.lean`**: Core definitions (`capWellFormed`, `capWellFormed_iff`,
+  `StateWellFormed`), Hoare-triple combinators (`PreservesInv`, `PreservesWF`, `PreservesRegs`,
+  `StateEq`, `PureSail`, `Hoare`), and monadic stepping tactics (`sail_step`).
+- **`CheriProofs/Authority.lean`**: Capability authority preorder (`capLeq`), downward-closed
+  `AuthoritySet` / `derivableFrom`, `StateBoundedBy`, `PrivCsrsEq`, and `UnprivInv Auth s0`.
+- **`CheriProofs/CapOps.lean`**: Pure capability operation lemmas — exhaustive RV64 permission
+  legalization/encoding, bounds/permission query state-independence, and well-formedness +
+  monotonicity of all capability modifiers.
+- **`CheriProofs/Compression.lean`**: Direct Lean proof of CHERI Concentrate floating-point
+  bounds compression monotonicity (`setCapBounds_monotonic_canonical` for all 129-bit
+  hardware-representable `CapCanonical` capabilities).
+- **`CheriProofs/StateTransitions.lean`**: Universal `stateEq_currentlyEnabled` across all
+  extensions, `UnprivCapInv` abstraction, GPR/PC/PCC transitions, and `get_cheri_mode_cap_addr`.
+- **`CheriProofs/MemorySafety.lean`**: `CapMemAuthorised`, `UnprivMemInv`, closed-loop store
+  lemmas, and unified `UnprivCapInv` proofs for all 9 capability memory instructions.
+- **`CheriProofs/Monotonicity.lean`**: Per-instruction well-formedness, monotonicity (discharging
+  bounds narrowing via `Compression`), sentry invocation discipline (`UnprivInvOrSentry`), and
+  CSR isolation across all unprivileged CHERI instructions.
+- **`CheriProofs/MainTheorems.lean`**: Top-level single-step and trace theorems combining
+  well-formedness, memory access authorization, authority monotonicity, CSR isolation, and
+  sentry discipline.
+- **`CheriProofs/CsrAndTraps.lean`**: `AllCapInv` proofs for all 10 YLEN CSRs, `mtvec`/`stvec`,
+  `prepare_trap_vector`, `mepc`/`sepc`, `check_CSR_ASR`, and `is_CSR_defined`.
+- **`CheriProofs/TrapAndXret.lean`**: `handle_trap_extension`, `handle_nmi_extension`,
+  `prepare_xret_target`, `legalize_tvec_y` sealed-tag clearing, `PcPccCoupled`, and
+  `execute_AUIPC_capmode_bounded`.
+- **`CheriProofs/AsrEnforcement.lean`**: Comprehensive `ASR` enforcement proofs across CSR
+  accesses and privileged system instructions.
+- **`CheriProofs/IntegrityAndMemChecks.lean`**: Input-agnostic `DestCapWF`, RV64 permission
+  legalization (`SL → C ∧ W`), zero-length CBO rejection, `cbo.inval`/fetch checks, and
+  `AMOSwapCap` trap-before-write ordering.
+- **`CheriProofs/MemAndFetchSafety.lean`**: Complete 6-arm `ext_data_get_addr` spec, instruction
+  fetch bounds, `SC.Y` (`execute_StoreCondCap`) specs, and `__ReadRAM_Meta`/`__WriteRAM_Meta`
+  alignment and tag-clearing proofs.
+- **`CheriProofs/LoadStoreAndPte.lean`**: `C`/`LG`/`LM`/`SL` load/store enforcement, CHERI PTE
+  `YRGE = 0`/`1` specs, and the formal Svade `pte.YD = 0` + `pte.D = 0` bug witness.
+- **`CheriProofs/VmemAndPte.lean`**: Virtual-memory translation (`translate_TLB_hit`,
+  `translateAddr` error paths) and PTE bit-level specifications.
+- **`CheriProofs/RvyGatingAndExactSpecs.lean`**: RVY extension gating, `menvcfg`/`senvcfg`
+  legalization, exact instruction semantics, and metadata encoding roundtrips.
+- **`CheriProofs/NoMalformedTag.lean`**: Closed-loop concrete byte-RAM (`readBytes`/`writeBytes`)
+  + fault-free tag-RAM (`TagRamContract`) proof of `FullWellFormed := StateWellFormed ∧ RamCapsWellFormed`
+  across all registers, RAM slots, unprivileged/memory/CSR/trap ops, and arbitrary RAM writes,
+  proving `cheri_no_tagged_malformed_or_reserved_without_mem_fault` and its contrapositive
+  `cheri_malformed_or_reserved_tag_implies_mem_fault`.
+- **`CheriProofs/RegressionTests.lean`**: Bug-injection and tightness regression suite proving the
+  formal negation (`¬ ...`) of our security theorems on 17 realistic / historical buggy variants
+  plus the RAM corruption tightness witness (`corrupted_ram_slot_exposes_reserved_bits_tag`).
 
 ---
 
-## Explicit Assumptions & Scope vs. CHERI-MIPS / Morello
+## Explicit Assumptions & Scope
 
 Following Morello (ESOP 2022), all assumptions are stated explicitly as Lean `structure`
 parameters rather than hidden `axiom`s:
 
-1. **`PlatformExternsPreserveRegs`**: External platform hooks (`load_reservation`,
-   `cancel_reservation`, `plat_term_write`, `plat_term_read`, `get_16_random_bits`) do
-   not mutate CPU registers.
-2. **`MemorySubsystemNoFault`** / **`MemoryAuthorityBounded Auth`**: Page-table walks
-   and memory accesses do not mutate CPU registers, and memory does not spontaneously
-   corrupt capability tags/metadata (inductively justified by `stored_cap_well_formed`
-   and `stored_cap_bounded_by_auth`).
-3. **`CheriCompressionProps`**: Pure 64-bit CHERI Concentrate floating-point bounds
-   compression monotonicity (`setCapBounds` on a sub-interval `[newBase, newBase + len]`
-   never widens decoded `[base, top]`). Everything else — tags, reserved bits, RV64
-   permission encoding/legalization, `packPerms`/`unpackPerms`, `capIsSubset`, sealing,
-   address representability, and register/CSR/memory rules — is proved directly in Lean.
-
-### Remaining Scope Differences vs. Full CHERI-MIPS / Arm Morello Proofs
-
-- **Full-ISA step coverage**: CHERI-MIPS (S&P 2020) and Arm Morello (ESOP 2022) cover
-  the entire top-level `step` function (instruction fetch, decode, all base integer/FP/CSR/
-  system instructions, and exception entry/return). This suite covers all 45 unprivileged
-  CHERI instructions (`CheriUnprivOp`), all 10 YLEN CSR handlers, `mtvec`/`stvec` and
-  `prepare_trap_vector`, `cbo.inval`/fetch checks, and CHERI PTE checks, but not yet
-  base non-CHERI RV64D integer/FP instructions or full `step` decode wiring.
-- **Explicit byte+tag memory model**: CHERI-MIPS and Morello thread an explicit
-  byte+tag memory state and inspect emitted `Read_mem`/`Write_mem` traces; here memory
-  reads are axiomatized via `MemoryAuthorityBounded Auth` and writes are checked via
-  `cap_mem_access_authorised_spec` + `stored_cap_well_formed` / `stored_cap_bounded_by_auth`.
-- **Discharging `CheriCompressionProps`**: Morello verified bounds compression
-  monotonicity via Sail's SMT backend; discharging `CheriCompressionProps` via SMT or
-  `bv_decide` remains future work.
+1. **Closed-loop well-formedness (`NoMalformedTag.lean`)**:
+   - **`TagRamContract`**: Minimal 5-property fault-free contract for the abstract tag-RAM
+     primitives (`read_tag_bool` / `write_tag_bool` in `RiscvExtras.lean`), paired with
+     **concrete** byte RAM (`PreSail.readBytes` / `PreSail.writeBytes`).
+   - **`MemSubsysFullWF`**: Non-RAM external/platform hooks (`translateAddr`, `mmio_read`,
+     `mmio_write`, `pmpCheck`, `within_clint`, `load_reservation`, `cancel_reservation`)
+     preserve `FullWellFormed`. Both `read_ram`/`mem_read_cap` and `write_ram`/`mem_write_cap`
+     are **proved** (not assumed).
+2. **Authority monotonicity (`MainTheorems.lean`)**:
+   - **`PlatformExternsPreserveRegs`**: External platform hooks do not mutate CPU registers.
+   - **`MemoryAuthorityBounded Auth`**: Memory reads return capabilities within `Auth`
+     (inductively justified by `stored_cap_bounded_by_auth`).
+   - **Zero compression assumptions**: `CheriCompressionProps` has been completely discharged
+     via `CheriProofs.Compression.setCapBounds_monotonic_canonical` (requiring only that
+     tagged capabilities in `Auth` are 129-bit `CapCanonical`).
 
 ---
 
