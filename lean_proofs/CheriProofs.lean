@@ -8,4 +8,5 @@ import CheriProofs.MainTheorems
 import CheriProofs.CsrAndTraps
 import CheriProofs.IntegrityAndMemChecks
 import CheriProofs.LoadStoreAndPte
+import CheriProofs.Compression
 import CheriProofs.RegressionTests
