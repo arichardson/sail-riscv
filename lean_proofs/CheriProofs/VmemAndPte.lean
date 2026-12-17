@@ -464,8 +464,7 @@ private theorem pte_permission_ok_YRGE1_YW1_eval
         .ok (non_cheri, { ptw with cap_load_behaviour := clb, cheri_page_fault := none }) s := by
   have h10 : (1#1 == 0#1) = false := by decide
   have hnone_beq : ((none : Option CheriPageAccess) == none) = true := rfl
-  have hmreg : (readReg Register.mstatus).run s = .ok ms s := by
-    sail_run_simp; simp only [hms]; rfl
+  have hmreg := readReg_eval hms
   unfold pte_permission_ok
   rw [esm_bind_ok hrwxu]
   simp only [pure_bind, Functions.plat_enable_dirty_update, Bool.false_or, Functions.not]
@@ -489,6 +488,36 @@ private theorem pte_permission_ok_YRGE1_YW1_eval
             (simp only [Bool.false_eq_true, ↓reduceIte, bind_assoc];
              rw [esm_bind_ok hmreg];
              split <;> (simp only [pure_bind, hnone_beq, Bool.and_true]; exact ⟨_, rfl⟩)))
+
+private theorem translate_TLB_hit_64_err
+    (sv_width : Nat) (hsv : sv_width ≠ 32)
+    (asid : BitVec 16) (vpn : BitVec (sv_width - 12))
+    (ac : AccessType ext_access_type) (priv : Privilege) (mxr do_sum : Bool)
+    (ptw ptw1 : ext_ptw) (idx : Nat) (ent : TLB_Entry) (s : State) (pbmt : PBMT) (ok : Bool)
+    (hpbmt : (get_pte_pbmt (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54))).run s = .ok pbmt s)
+    (hperm : (pte_permission_ok ac priv mxr do_sum
+      (Mk_PTE_Flags (Sail.BitVec.extractLsb ent.pte 7 0))
+      (some (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54))) ptw).run s = .ok (ok, ptw1) s) :
+    (ok = false →
+      (translate_TLB_hit sv_width asid vpn ac priv mxr do_sum ptw idx ent).run s =
+        .ok (.Err (.PTW_No_Permission (), ptw1)) s) ∧
+    (ok = true → ∀ e ptw2,
+      (update_pte 8 ent.pteAddr ent.pte ac ptw1).run s = .ok (.Err e, ptw2) s →
+      (translate_TLB_hit sv_width asid vpn ac priv mxr do_sum ptw idx ent).run s =
+        .ok (.Err (e, ptw2)) s) := by
+  unfold translate_TLB_hit
+  have hsv_beq : (sv_width == 32) = false := beq_false_of_ne hsv
+  generalize hw : (if (sv_width == 32) = true then 4 else 8) = w
+  have hw8 : w = 8 := by rw [← hw, hsv_beq]; rfl
+  subst hw8
+  have hpte_eq : tlb_get_pte 8 ent = ent.pte := by
+    unfold tlb_get_pte Sail.BitVec.extractLsb; change BitVec.extractLsb 63 0 ent.pte = ent.pte; bv_decide
+  have hext : ext_bits_of_PTE ent.pte = some (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)) := rfl
+  simp only [hpte_eq, hext]
+  rw [esm_bind_ok hpbmt, esm_bind_ok hperm]
+  constructor
+  · intro hok; simp only [hok, Bool.false_eq_true, ↓reduceIte]; rfl
+  · intro hok e ptw2 hup; simp only [hok, ↓reduceIte]; rw [esm_bind_ok hup]; rfl
 
 /-- **End-to-End `translate_TLB_hit` Positive Svade Theorem (Sv39 / Sv48 / Sv57)**:
     When `pte.A = 1 ∧ pte.D = 1`, `mstatus.YRGE = 1`, `pte.YW = 1`, `pte.YD = 0`,
@@ -517,8 +546,8 @@ theorem translate_TLB_hit_svade_yd0_ad1_raises_cheri_st
       ptw'.cheri_page_fault = some .CheriPage_St ∧
       (translationException ac (.PTW_PTE_Update ()) ptw').run s =
         .ok (.E_Extension (.EXC_CHERI (.CapCheckType_Pte .CheriPage_St))) s := by
-  have hvalid_ac : ac ≠ .Cache .CleanFlush ∧ ac ≠ .Cache .Inval := by
-    constructor <;> (intro h; subst h; simp [isTaggedWrite] at htw)
+  have hvalid_ac : ac ≠ .Cache .CleanFlush ∧ ac ≠ .Cache .Inval :=
+    ⟨fun h => by subst h; simp [isTaggedWrite] at htw, fun h => by subst h; simp [isTaggedWrite] at htw⟩
   have hpriv_ne : priv ≠ Privilege.Machine := by
     intro hm; subst hm; unfold pte_rwxu_permission_ok at hrwxu
     cases ac with | Cache _ => simp [isTaggedWrite] at htw | _ => exact internal_error_not_ok hrwxu
@@ -530,25 +559,8 @@ theorem translate_TLB_hit_svade_yd0_ad1_raises_cheri_st
   let ptw1 : ext_ptw := { ptw with cap_load_behaviour := clb, cheri_page_fault := none }
   have hup := (update_pte_svade_spec ent.pteAddr ent.pte ac ptw1 s ms hms hvalid_ac).1 htw hyrge1 hYD0
   refine ⟨{ ptw1 with cheri_page_fault := some .CheriPage_St }, ?_, rfl, ?_⟩
-  · unfold translate_TLB_hit
-    have hsv_beq : (sv_width == 32) = false := beq_false_of_ne hsv
-    generalize hw : (if (sv_width == 32) = true then 4 else 8) = w
-    have hw8 : w = 8 := by rw [← hw, hsv_beq]; rfl
-    subst hw8
-    have hpte_eq : tlb_get_pte 8 ent = ent.pte := by
-      unfold tlb_get_pte Sail.BitVec.extractLsb; change BitVec.extractLsb 63 0 ent.pte = ent.pte; bv_decide
-    have hext : ext_bits_of_PTE ent.pte = some (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)) := by
-      unfold ext_bits_of_PTE Sail.BitVec.length; rfl
-    simp only [hpte_eq, hext]
-    rw [esm_bind_ok hpbmt_run, esm_bind_ok hperm]
-    simp only [↓reduceIte]
-    rw [esm_bind_ok hup]; rfl
-  · cases ac with
-    | Write _ => rfl
-    | ReadWrite _ => rfl
-    | Read _ => simp [isTaggedWrite] at htw
-    | InstructionFetch _ => simp [isTaggedWrite] at htw
-    | Cache _ => simp [isTaggedWrite] at htw
+  · exact (translate_TLB_hit_64_err sv_width hsv asid vpn ac priv mxr do_sum ptw ptw1 idx ent s pbmt true hpbmt_run hperm).2 rfl _ _ hup
+  · cases ac with | Write _ | ReadWrite _ => rfl | _ => simp [isTaggedWrite] at htw
 
 /-- **End-to-End `translate_TLB_hit` Svade `YD` vs `A/D` Discrepancy Witness (Sv39 / Sv48 / Sv57)**:
     For ANY `sv_width ≠ 32` (Sv39/Sv48/Sv57), ANY TLB entry whose 64-bit PTE has
@@ -570,7 +582,7 @@ theorem translate_TLB_hit_svade_yd0_a0_or_d0_discrepancy
     (hpriv : priv ≠ Privilege.Machine)
     (hpbmt : _get_PTE_Ext_PBMT (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)) ≠ 0b11#2)
     (hYW1 : _get_PTE_RVY_SVYRG_YW (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)))) = 1#1)
-    (hYD0 : _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)))) = 0#1)
+    (_hYD0 : _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)))) = 0#1)
     (hAD0 : _get_PTE_Flags_A (Mk_PTE_Flags (Sail.BitVec.extractLsb ent.pte 7 0)) = 0#1 ∨
             _get_PTE_Flags_D (Mk_PTE_Flags (Sail.BitVec.extractLsb ent.pte 7 0)) = 0#1) :
     ∃ ptw',
@@ -579,22 +591,14 @@ theorem translate_TLB_hit_svade_yd0_a0_or_d0_discrepancy
       ptw'.cheri_page_fault = none ∧
       (translationException ac (.PTW_No_Permission ()) ptw').run s =
         .ok (.E_SAMO_Page_Fault ()) s := by
-  have _ := hYD0
   have hwa : isWriteAc ac = true := by
-    cases ac with
-    | Write _ => rfl
-    | ReadWrite _ => rfl
-    | Read _ => simp [isTaggedWrite] at htw
-    | InstructionFetch _ => simp [isTaggedWrite] at htw
-    | Cache _ => simp [isTaggedWrite] at htw
+    cases ac with | Write _ | ReadWrite _ => rfl | _ => simp [isTaggedWrite] at htw
   obtain ⟨pbmt, hpbmt_run⟩ := get_pte_pbmt_ok_of_valid (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)) s hpbmt
-  have hrwxu_total : ∃ b, (pte_rwxu_permission_ok ac priv mxr do_sum (Mk_PTE_Flags (Sail.BitVec.extractLsb ent.pte 7 0))).run s = .ok b s := by
+  have ⟨rwxu, hrwxu⟩ : ∃ b, (pte_rwxu_permission_ok ac priv mxr do_sum (Mk_PTE_Flags (Sail.BitVec.extractLsb ent.pte 7 0))).run s = .ok b s := by
     unfold pte_rwxu_permission_ok
     cases priv with
     | Machine => exact absurd rfl hpriv
-    | User => cases ac with | Cache _ => simp [isTaggedWrite] at htw | _ => exact ⟨_, rfl⟩
-    | Supervisor => cases ac with | Cache _ => simp [isTaggedWrite] at htw | _ => exact ⟨_, rfl⟩
-  obtain ⟨rwxu, hrwxu⟩ := hrwxu_total
+    | User | Supervisor => cases ac with | Cache _ => simp [isTaggedWrite] at htw | _ => exact ⟨_, rfl⟩
   obtain ⟨clb, hperm⟩ := pte_permission_ok_YRGE1_YW1_eval ac priv mxr do_sum
     (Mk_PTE_Flags (Sail.BitVec.extractLsb ent.pte 7 0))
     (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)) ptw s ms rwxu hms hyrge1 hpriv hrwxu hYW1
@@ -606,24 +610,8 @@ theorem translate_TLB_hit_svade_yd0_a0_or_d0_discrepancy
   simp only [hfalse] at hperm
   let ptw1 : ext_ptw := { ptw with cap_load_behaviour := clb, cheri_page_fault := none }
   refine ⟨ptw1, ?_, rfl, ?_⟩
-  · unfold translate_TLB_hit
-    have hsv_beq : (sv_width == 32) = false := beq_false_of_ne hsv
-    generalize hw : (if (sv_width == 32) = true then 4 else 8) = w
-    have hw8 : w = 8 := by rw [← hw, hsv_beq]; rfl
-    subst hw8
-    have hpte_eq : tlb_get_pte 8 ent = ent.pte := by
-      unfold tlb_get_pte Sail.BitVec.extractLsb; change BitVec.extractLsb 63 0 ent.pte = ent.pte; bv_decide
-    have hext : ext_bits_of_PTE ent.pte = some (Mk_PTE_Ext (Sail.BitVec.extractLsb ent.pte 63 54)) := by
-      unfold ext_bits_of_PTE Sail.BitVec.length; rfl
-    simp only [hpte_eq, hext]
-    rw [esm_bind_ok hpbmt_run, esm_bind_ok hperm]
-    simp only [Bool.false_eq_true, ↓reduceIte]; rfl
-  · cases ac with
-    | Write _ => rfl
-    | ReadWrite _ => rfl
-    | Read _ => simp [isTaggedWrite] at htw
-    | InstructionFetch _ => simp [isTaggedWrite] at htw
-    | Cache _ => simp [isTaggedWrite] at htw
+  · exact (translate_TLB_hit_64_err sv_width hsv asid vpn ac priv mxr do_sum ptw ptw1 idx ent s pbmt false hpbmt_run hperm).1 rfl
+  · cases ac with | Write _ | ReadWrite _ => rfl | _ => simp [isTaggedWrite] at htw
 
 /-! ### 5. Exhaustive `translationException` Coverage (`InstructionFetch`, `Cache .Zero`, Invalid/Misaligned) -/
 

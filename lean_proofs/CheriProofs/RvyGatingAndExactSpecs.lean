@@ -349,36 +349,20 @@ private theorem enc_dec_EncMetadata (m : BitVec 64) :
   simp only [Nat.reduceSub, Nat.reduceAdd]
   bv_decide
 
-private theorem bool_bits_fwd_bwd : ∀ b : BitVec 1, bool_bits_forwards (bool_bits_backwards b) = b := by
-  decide
-
-private theorem internal_exp_fwd_bwd :
-    ∀ b : BitVec 1, internal_exponent_encdec_forwards (internal_exponent_encdec_backwards b) = b := by
-  decide
-
-private theorem extract_tm_roundtrip (top2 : BitVec 2) (tm : BitVec 9) (tl : BitVec 3) :
-    Sail.BitVec.extractLsb (top2 +++ (tm +++ tl)) (Functions.cap_mantissa_width -i 3) Functions.cap_xe_width = tm := by
-  change BitVec.extractLsb' 3 9 (BitVec.append top2 (BitVec.append tm tl)) = tm; bv_decide
-
-private theorem extract_bm_roundtrip (bm : BitVec 11) (bl : BitVec 3) :
-    Sail.BitVec.extractLsb (bm +++ bl) (Functions.cap_mantissa_width -i 1) Functions.cap_xe_width = bm := by
-  change BitVec.extractLsb' 3 11 (BitVec.append bm bl) = bm; bv_decide
-
-private theorem extract_tl_roundtrip (top2 : BitVec 2) (tm : BitVec 9) (tl : BitVec 3) :
-    Sail.BitVec.extractLsb (top2 +++ (tm +++ tl)) (Functions.cap_xe_width -i 1) 0 = tl := by
-  change BitVec.extractLsb' 0 3 (BitVec.append top2 (BitVec.append tm tl)) = tl; bv_decide
-
-private theorem extract_bl_roundtrip (bm : BitVec 11) (bl : BitVec 3) :
-    Sail.BitVec.extractLsb (bm +++ bl) (Functions.cap_xe_width -i 1) 0 = bl := by
-  change BitVec.extractLsb' 0 3 (BitVec.append bm bl) = bl; bv_decide
-
-private theorem extract_te_roundtrip (te be : BitVec 3) :
-    Sail.BitVec.extractLsb (te +++ be) ((Functions.cap_xe_width *i 2) -i 1) Functions.cap_xe_width = te := by
-  change BitVec.extractLsb' 3 3 (BitVec.append te be) = te; bv_decide
-
-private theorem extract_be_roundtrip (te be : BitVec 3) :
+private theorem extract_meta_roundtrip (tm : BitVec 9) (bm : BitVec 11) (tl bl te be : BitVec 3) :
+    (∀ top2 : BitVec 2, Sail.BitVec.extractLsb (top2 +++ (tm +++ tl)) (Functions.cap_mantissa_width -i 3) Functions.cap_xe_width = tm) ∧
+    Sail.BitVec.extractLsb (bm +++ bl) (Functions.cap_mantissa_width -i 1) Functions.cap_xe_width = bm ∧
+    (∀ top2 : BitVec 2, Sail.BitVec.extractLsb (top2 +++ (tm +++ tl)) (Functions.cap_xe_width -i 1) 0 = tl) ∧
+    Sail.BitVec.extractLsb (bm +++ bl) (Functions.cap_xe_width -i 1) 0 = bl ∧
+    Sail.BitVec.extractLsb (te +++ be) ((Functions.cap_xe_width *i 2) -i 1) Functions.cap_xe_width = te ∧
     Sail.BitVec.extractLsb (te +++ be) (Functions.cap_xe_width -i 1) 0 = be := by
-  change BitVec.extractLsb' 0 3 (BitVec.append te be) = be; bv_decide
+  refine ⟨fun top2 => ?_, ?_, fun top2 => ?_, ?_, ?_, ?_⟩
+  · change BitVec.extractLsb' 3 9 (BitVec.append top2 (BitVec.append tm tl)) = tm; bv_decide
+  · change BitVec.extractLsb' 3 11 (BitVec.append bm bl) = bm; bv_decide
+  · change BitVec.extractLsb' 0 3 (BitVec.append top2 (BitVec.append tm tl)) = tl; bv_decide
+  · change BitVec.extractLsb' 0 3 (BitVec.append bm bl) = bl; bv_decide
+  · change BitVec.extractLsb' 3 3 (BitVec.append te be) = te; bv_decide
+  · change BitVec.extractLsb' 0 3 (BitVec.append te be) = be; bv_decide
 
 private theorem capToMetadataBits_of_decoded (tag : Bool) (meta' : EncMetadata) (addr : BitVec 64)
     (hle : meta'.LE = Functions.zeros (n := 0)) :
@@ -395,38 +379,40 @@ private theorem capToMetadataBits_of_decoded (tag : Bool) (meta' : EncMetadata) 
     capToMetadataBits (Capability.mk tag meta'.SDP meta'.AP_P meta'.G
       (bool_bits_backwards meta'.CT) internal_exponent E B T meta'.reserved_0 meta'.reserved_1 addr) =
     enc_EncMetadata meta' := by
-  unfold capToMetadataBits
-  dsimp only [setMetadataLE]
+  have hbf : ∀ b : BitVec 1, bool_bits_forwards (bool_bits_backwards b) = b := by decide
+  have hief : ∀ b : BitVec 1, internal_exponent_encdec_forwards (internal_exponent_encdec_backwards b) = b := by decide
+  unfold capToMetadataBits; dsimp only [setMetadataLE]
   cases h_ie : internal_exponent_encdec_backwards meta'.EF with
   | true =>
     simp only [↓reduceIte, Functions.not, Bool.not_true, Bool.false_eq_true]
     have he_eq : to_bits (l := Functions.cap_E_width)
         (Functions.cap_max_E -i (Functions.cap_max_E -i Sail.BitVec.toNatInt (getMetadataInternalExponent meta'))) =
-        meta'.TE +++ meta'.BE :=
-      to_bits_6_sub_toNatInt (meta'.TE +++ meta'.BE)
+        meta'.TE +++ meta'.BE := to_bits_6_sub_toNatInt (meta'.TE +++ meta'.BE)
     refine congrArg enc_EncMetadata ?_
     cases meta' with | mk sdp ap_p g ct ef tm bm te be r1 r0 le =>
     dsimp only at h_ie hle he_eq ⊢
+    have hrt := extract_meta_roundtrip tm bm (Functions.zeros (n := 3)) (Functions.zeros (n := 3)) te be
     congr 1
-    · exact bool_bits_fwd_bwd ct
-    · rw [← h_ie]; exact internal_exp_fwd_bwd ef
-    · exact extract_tm_roundtrip _ tm _
-    · exact extract_bm_roundtrip bm _
-    · rw [he_eq]; exact extract_te_roundtrip te be
-    · rw [he_eq]; exact extract_be_roundtrip te be
+    · exact hbf ct
+    · rw [← h_ie]; exact hief ef
+    · exact hrt.1 _
+    · exact hrt.2.1
+    · rw [he_eq]; exact hrt.2.2.2.2.1
+    · rw [he_eq]; exact hrt.2.2.2.2.2
     · exact hle.symm
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, Functions.not, Bool.not_false]
     refine congrArg enc_EncMetadata ?_
     cases meta' with | mk sdp ap_p g ct ef tm bm te be r1 r0 le =>
     dsimp only at h_ie hle ⊢
+    have hrt := extract_meta_roundtrip tm bm te be te be
     congr 1
-    · exact bool_bits_fwd_bwd ct
-    · rw [← h_ie]; exact internal_exp_fwd_bwd ef
-    · exact extract_tm_roundtrip _ tm te
-    · exact extract_bm_roundtrip bm be
-    · exact extract_tl_roundtrip _ tm te
-    · exact extract_bl_roundtrip bm be
+    · exact hbf ct
+    · rw [← h_ie]; exact hief ef
+    · exact hrt.1 _
+    · exact hrt.2.1
+    · exact hrt.2.2.1 _
+    · exact hrt.2.2.2.1
     · exact hle.symm
 
 /-- **Lossless Metadata Round-Trip Between `bitsToCap` and `capToMetadataBits`**:

@@ -183,120 +183,104 @@ theorem ext_data_get_addr_valid_spec (base_reg : regidx) (offset : BitVec 64)
     rw [hany, orM_pure_false] at h6
     have hs_c' := (pureSail_inCapBounds auth_val newAddr width).stateEq h6
     rw [hs_c'] at h6; exact h6
+  have hfinish : ∀ (hr hw anyb : Bool) (cause : CapCheckType) (faddr : virtaddr),
+      ((do
+        if (← ((pure (capTaggedAndNotMalformed auth_val) : SailM Bool) <&&>
+            ((pure (Functions.not (capIsSealed auth_val)) : SailM Bool) <&&>
+              ((pure hr : SailM Bool) <&&>
+                ((pure hw : SailM Bool) <&&>
+                  (((pure (validAddrRange newAddr width) : SailM Bool) <||> capBoundsInfinite auth_val) <&&>
+                    (anyByteInCapBounds auth_val newAddr width <&&>
+                      ((pure anyb : SailM Bool) <||> inCapBounds auth_val newAddr width)))))))) = true
+        then pure (Ext_DataAddr_Check.Ext_DataAddr_OK (Virtaddr newAddr))
+        else pure (Ext_DataAddr_Check.Ext_DataAddr_Error { cause := cause, addr := faddr })) :
+          SailM (Ext_DataAddr_Check ExtDataErr)).run s = .ok res s' →
+      s' = s ∧
+      match res with
+      | .Ext_DataAddr_OK (Virtaddr a) =>
+          a = newAddr ∧ capTaggedAndNotMalformed auth_val = true ∧ capIsSealed auth_val = false ∧
+          hr = true ∧ hw = true ∧
+          (anyByteInCapBounds auth_val newAddr width).run s = .ok true s ∧
+          (anyb = false → (inCapBounds auth_val newAddr width).run s = .ok true s)
+      | .Ext_DataAddr_Error err => err.cause = cause ∧ err.addr = faddr := by
+    intro hr hw anyb cause faddr hf
+    sail_step hf => okCond, sc, hcond
+    rw [hcond_se hr hw anyb s okCond sc hcond] at hf
+    cases okCond with
+    | false =>
+      obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hf; subst hres
+      exact ⟨hs'.symm, rfl, rfl⟩
+    | true =>
+      obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hf; subst hres
+      obtain ⟨htm, hns, hhr, hhw, hany, hinb⟩ := hcond_ok hr hw anyb s sc hcond
+      exact ⟨hs'.symm, rfl, htm, hns, hhr, hhw, hany, hinb⟩
   -- Dispatch the 6 valid AccessTypes
   cases acc with
   | InstructionFetch _ => cases hvalid
   | Read rt =>
-    cases rt with
-    | Tagged => cases hvalid
-    | Data =>
-      simp only [bind_assoc] at hrun
-      sail_step hrun => hasR, s2, hr
-      have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
-      simp only [pure_bind, bits_of_virtaddr] at hrun
-      sail_step hrun => okCond, s3, hcond
-      have hs3 := hcond_se hasR true false s okCond s3 hcond; rw [hs3] at hrun
-      cases okCond with
-      | false =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, rfl⟩
-      | true =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        obtain ⟨htm, hns, rfl, _, _, hinb⟩ := hcond_ok hasR true false s s3 hcond
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, htm, hns, hr, hinb rfl⟩
+    cases rt with | Tagged => cases hvalid | Data =>
+    simp only [bind_assoc] at hrun
+    sail_step hrun => hasR, s2, hr; have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
+    simp only [pure_bind, bits_of_virtaddr] at hrun
+    obtain ⟨hs', hres⟩ := hfinish hasR true false _ _ hrun
+    refine ⟨hs', auth_val, newAddr, hga, ?_⟩
+    cases res with
+    | Ext_DataAddr_Error _ => exact hres
+    | Ext_DataAddr_OK v => cases v; obtain ⟨rfl, htm, hns, rfl, _, _, hinb⟩ := hres; exact ⟨rfl, htm, hns, hr, hinb rfl⟩
   | Write wt =>
-    cases wt with
-    | Tagged => cases hvalid
-    | Data =>
-      simp only [bind_assoc] at hrun
-      sail_step hrun => hasW, s2, hw
-      have hs2 := (pureSail_canW auth_val).stateEq hw; rw [hs2] at hw hrun
-      simp only [pure_bind, bits_of_virtaddr] at hrun
-      sail_step hrun => okCond, s3, hcond
-      have hs3 := hcond_se true hasW false s okCond s3 hcond; rw [hs3] at hrun
-      cases okCond with
-      | false =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, rfl⟩
-      | true =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        obtain ⟨htm, hns, _, rfl, _, hinb⟩ := hcond_ok true hasW false s s3 hcond
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, htm, hns, hw, hinb rfl⟩
+    cases wt with | Tagged => cases hvalid | Data =>
+    simp only [bind_assoc] at hrun
+    sail_step hrun => hasW, s2, hw; have hs2 := (pureSail_canW auth_val).stateEq hw; rw [hs2] at hw hrun
+    simp only [pure_bind, bits_of_virtaddr] at hrun
+    obtain ⟨hs', hres⟩ := hfinish true hasW false _ _ hrun
+    refine ⟨hs', auth_val, newAddr, hga, ?_⟩
+    cases res with
+    | Ext_DataAddr_Error _ => exact hres
+    | Ext_DataAddr_OK v => cases v; obtain ⟨rfl, htm, hns, _, rfl, _, hinb⟩ := hres; exact ⟨rfl, htm, hns, hw, hinb rfl⟩
   | ReadWrite rw_t =>
     cases rw_t with | mk rt wt =>
-    cases rt with
-    | Tagged => cases hvalid
-    | Data =>
-      cases wt with
-      | Tagged => cases hvalid
-      | Data =>
-        simp only [bind_assoc] at hrun
-        sail_step hrun => hasR, s2, hr
-        have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
-        sail_step hrun => hasW, s3, hw
-        have hs3 := (pureSail_canW auth_val).stateEq hw; rw [hs3] at hw hrun
-        simp only [pure_bind, bits_of_virtaddr] at hrun
-        sail_step hrun => okCond, s4, hcond
-        have hs4 := hcond_se hasR hasW false s okCond s4 hcond; rw [hs4] at hrun
-        cases okCond with
-        | false =>
-          obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-          exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, rfl⟩
-        | true =>
-          obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-          obtain ⟨htm, hns, rfl, rfl, _, hinb⟩ := hcond_ok hasR hasW false s s4 hcond
-          exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, htm, hns, ⟨hr, hw⟩, hinb rfl⟩
+    cases rt with | Tagged => cases hvalid | Data =>
+    cases wt with | Tagged => cases hvalid | Data =>
+    simp only [bind_assoc] at hrun
+    sail_step hrun => hasR, s2, hr; have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
+    sail_step hrun => hasW, s3, hw; have hs3 := (pureSail_canW auth_val).stateEq hw; rw [hs3] at hw hrun
+    simp only [pure_bind, bits_of_virtaddr] at hrun
+    obtain ⟨hs', hres⟩ := hfinish hasR hasW false _ _ hrun
+    refine ⟨hs', auth_val, newAddr, hga, ?_⟩
+    cases res with
+    | Ext_DataAddr_Error _ => exact hres
+    | Ext_DataAddr_OK v => cases v; obtain ⟨rfl, htm, hns, rfl, rfl, _, hinb⟩ := hres; exact ⟨rfl, htm, hns, ⟨hr, hw⟩, hinb rfl⟩
   | Cache ct =>
     cases ct with
     | CleanFlush =>
       simp only [bind_assoc] at hrun
-      sail_step hrun => hasR, s2, hr
-      have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
-      sail_step hrun => hasW, s3, hw
-      have hs3 := (pureSail_canW auth_val).stateEq hw; rw [hs3] at hw hrun
+      sail_step hrun => hasR, s2, hr; have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
+      sail_step hrun => hasW, s3, hw; have hs3 := (pureSail_canW auth_val).stateEq hw; rw [hs3] at hw hrun
       simp only [pure_bind, bits_of_virtaddr] at hrun
-      sail_step hrun => okCond, s4, hcond
-      have hs4 := hcond_se hasR hasW true s okCond s4 hcond; rw [hs4] at hrun
-      cases okCond with
-      | false =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, rfl⟩
-      | true =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        obtain ⟨htm, hns, rfl, rfl, hany, _⟩ := hcond_ok hasR hasW true s s4 hcond
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, htm, hns, ⟨hr, hw⟩, hany⟩
+      obtain ⟨hs', hres⟩ := hfinish hasR hasW true _ _ hrun
+      refine ⟨hs', auth_val, newAddr, hga, ?_⟩
+      cases res with
+      | Ext_DataAddr_Error _ => exact hres
+      | Ext_DataAddr_OK v => cases v; obtain ⟨rfl, htm, hns, rfl, rfl, hany, _⟩ := hres; exact ⟨rfl, htm, hns, ⟨hr, hw⟩, hany⟩
     | Inval =>
       simp only [bind_assoc] at hrun
-      sail_step hrun => hasR, s2, hr
-      have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
-      sail_step hrun => hasW, s3, hw
-      have hs3 := (pureSail_canW auth_val).stateEq hw; rw [hs3] at hw hrun
+      sail_step hrun => hasR, s2, hr; have hs2 := (pureSail_canR auth_val).stateEq hr; rw [hs2] at hr hrun
+      sail_step hrun => hasW, s3, hw; have hs3 := (pureSail_canW auth_val).stateEq hw; rw [hs3] at hw hrun
       simp only [pure_bind, bits_of_virtaddr] at hrun
-      sail_step hrun => okCond, s4, hcond
-      have hs4 := hcond_se hasR hasW false s okCond s4 hcond; rw [hs4] at hrun
-      cases okCond with
-      | false =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, rfl⟩
-      | true =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        obtain ⟨htm, hns, rfl, rfl, _, hinb⟩ := hcond_ok hasR hasW false s s4 hcond
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, htm, hns, ⟨hr, hw⟩, hinb rfl⟩
+      obtain ⟨hs', hres⟩ := hfinish hasR hasW false _ _ hrun
+      refine ⟨hs', auth_val, newAddr, hga, ?_⟩
+      cases res with
+      | Ext_DataAddr_Error _ => exact hres
+      | Ext_DataAddr_OK v => cases v; obtain ⟨rfl, htm, hns, rfl, rfl, _, hinb⟩ := hres; exact ⟨rfl, htm, hns, ⟨hr, hw⟩, hinb rfl⟩
     | Zero =>
       simp only [bind_assoc] at hrun
-      sail_step hrun => hasW, s2, hw
-      have hs2 := (pureSail_canW auth_val).stateEq hw; rw [hs2] at hw hrun
+      sail_step hrun => hasW, s2, hw; have hs2 := (pureSail_canW auth_val).stateEq hw; rw [hs2] at hw hrun
       simp only [pure_bind, bits_of_virtaddr] at hrun
-      sail_step hrun => okCond, s3, hcond
-      have hs3 := hcond_se true hasW false s okCond s3 hcond; rw [hs3] at hrun
-      cases okCond with
-      | false =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, rfl⟩
-      | true =>
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hres
-        obtain ⟨htm, hns, _, rfl, _, hinb⟩ := hcond_ok true hasW false s s3 hcond
-        exact ⟨hs'.symm, auth_val, newAddr, hga, rfl, htm, hns, hw, hinb rfl⟩
+      obtain ⟨hs', hres⟩ := hfinish true hasW false _ _ hrun
+      refine ⟨hs', auth_val, newAddr, hga, ?_⟩
+      cases res with
+      | Ext_DataAddr_Error _ => exact hres
+      | Ext_DataAddr_OK v => cases v; obtain ⟨rfl, htm, hns, _, rfl, _, hinb⟩ := hres; exact ⟨rfl, htm, hns, hw, hinb rfl⟩
 
 /-- **Invalid `AccessType`s Always Error in `ext_data_get_addr`**:
     `InstructionFetch`, `Read Tagged`, `Write Tagged`, and any `ReadWrite` with `Tagged`

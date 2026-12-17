@@ -287,64 +287,17 @@ theorem prepare_xret_target_unseals_epc (p : Privilege) (s s' : State) (ret_addr
   sail_step hrun => epc_y, s1, hepc
   have hpriv : p ≠ Privilege.User := by
     intro hu; subst hu; exact internal_error_not_ok hepc
+  have hse_epc : ∀ r : YlenReg,
+      StateEq (do let c1 ← r.read; let c2 ← r.read; setCapAddrChecked c1 (← align_pc c2.address) true) :=
+    fun r => StateEq.bind (by cases r <;> exact StateEq.readReg _) fun c1 =>
+      StateEq.bind (by cases r <;> exact StateEq.readReg _) fun c2 =>
+        StateEq.bind (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun b => by cases b <;> exact StateEq.pure _) fun al =>
+          (pureSail_setCapAddrChecked_full c1 al true).toStateEq
   have hs1 : s1 = s := by
     cases p with
     | User => exact absurd rfl hpriv
-    | Machine =>
-      unfold get_mepc_y at hepc
-      sail_step hepc => c1, s_a, h1; obtain ⟨_, ha⟩ := readReg_ok_elim h1; rw [ha] at hepc
-      sail_step hepc => c2, s_b, h2; obtain ⟨_, hb⟩ := readReg_ok_elim h2; rw [hb] at hepc
-      sail_step hepc => al, s_c, h3
-      have hc : s_c = s := by
-        unfold align_pc at h3
-        sail_step h3 => zca, s_z, hz
-        have hsz : s_z = s := by
-          unfold currentlyEnabled at hz
-          unfold _root_.andM at hz
-          sail_step hz => b1, s_z1, h1'
-          obtain ⟨_, h1s⟩ := pure_ok_iff.mp h1'; rw [← h1s] at hz
-          cases b1
-          · exact (pure_ok_iff.mp hz).2.symm
-          · sail_step hz => b2, s_z2, h2'
-            have hs2 : s_z2 = s := by
-              unfold currentlyEnabled _root_.andM at h2'
-              sail_step h2' => c1', s_c1, hc1'
-              obtain ⟨_, hc1s⟩ := pure_ok_iff.mp hc1'; rw [← hc1s] at h2'
-              cases c1'
-              · exact (pure_ok_iff.mp h2').2.symm
-              · sail_step h2' => m, s_m, hm; obtain ⟨_, hms⟩ := readReg_ok_elim hm; rw [hms] at h2'
-                exact (pure_ok_iff.mp h2').2.symm
-            rw [hs2] at hz; exact (pure_ok_iff.mp hz).2.symm
-        rw [hsz] at h3; cases zca <;> exact (pure_ok_iff.mp h3).2.symm
-      rw [hc] at hepc
-      exact (pureSail_setCapAddrChecked_full c1 al true).stateEq hepc
-    | Supervisor =>
-      unfold get_sepc_y at hepc
-      sail_step hepc => c1, s_a, h1; obtain ⟨_, ha⟩ := readReg_ok_elim h1; rw [ha] at hepc
-      sail_step hepc => c2, s_b, h2; obtain ⟨_, hb⟩ := readReg_ok_elim h2; rw [hb] at hepc
-      sail_step hepc => al, s_c, h3
-      have hc : s_c = s := by
-        unfold align_pc at h3
-        sail_step h3 => zca, s_z, hz
-        have hsz : s_z = s := by
-          unfold currentlyEnabled _root_.andM at hz
-          sail_step hz => b1, s_z1, h1'
-          obtain ⟨_, h1s⟩ := pure_ok_iff.mp h1'; rw [← h1s] at hz
-          cases b1
-          · exact (pure_ok_iff.mp hz).2.symm
-          · sail_step hz => b2, s_z2, h2'
-            have hs2 : s_z2 = s := by
-              unfold currentlyEnabled _root_.andM at h2'
-              sail_step h2' => c1', s_c1, hc1'
-              obtain ⟨_, hc1s⟩ := pure_ok_iff.mp hc1'; rw [← hc1s] at h2'
-              cases c1'
-              · exact (pure_ok_iff.mp h2').2.symm
-              · sail_step h2' => m, s_m, hm; obtain ⟨_, hms⟩ := readReg_ok_elim hm; rw [hms] at h2'
-                exact (pure_ok_iff.mp h2').2.symm
-            rw [hs2] at hz; exact (pure_ok_iff.mp hz).2.symm
-        rw [hsz] at h3; cases zca <;> exact (pure_ok_iff.mp h3).2.symm
-      rw [hc] at hepc
-      exact (pureSail_setCapAddrChecked_full c1 al true).stateEq hepc
+    | Machine => exact hse_epc .mepc_y s epc_y s1 hepc
+    | Supervisor => exact hse_epc .sepc_y s epc_y s1 hepc
   rw [hs1] at hepc hrun
   sail_step hrun => _, s2, hset
   have hs2 := set_next_pcc_ok_elim (unsealCap epc_y) s s2 hset
@@ -352,8 +305,7 @@ theorem prepare_xret_target_unseals_epc (p : Privilege) (s s' : State) (ret_addr
   obtain ⟨haddr, hs'⟩ := pure_ok_iff.mp hrun
   refine ⟨hpriv, epc_y, ?_, haddr.symm, hs'.symm, rfl⟩
   cases p with
-  | Machine => exact hepc
-  | Supervisor => exact hepc
+  | Machine | Supervisor => exact hepc
   | User => exact absurd rfl hpriv
 
 /-- **Contrast with `prepare_xret_target`**: `prepare_trap_vector` installs
