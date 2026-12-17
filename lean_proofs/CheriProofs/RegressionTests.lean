@@ -10,6 +10,7 @@ import CheriProofs.MainTheorems
 import CheriProofs.CsrAndTraps
 import CheriProofs.IntegrityAndMemChecks
 import CheriProofs.LoadStoreAndPte
+import CheriProofs.NoMalformedTag
 
 open Sail
 open Sail.ConcurrencyInterfaceV1
@@ -548,5 +549,50 @@ theorem real_svade_yd0_d0_violates_svyrg_step10 :
   cases hspec 0x57#8 0x008#10 s0 ms false ptw' s0 (.E_SAMO_Page_Fault ()) s0
     hms (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) hperm hexc
+
+/-! ### 6. Tightness Witness — Memory-Subsystem Corruption Exposes Reserved Bits -/
+
+/-- **Tightness of the Memory-Subsystem Fault Hypothesis** (`NoMalformedTag.lean`):
+    If a memory-subsystem fault sets the tag bit to `true` on an aligned 16-byte RAM
+    slot whose bytes encode non-zero `reserved_0` bits (`reserved_0 = 1#15`), then
+    reading that slot through Sail's actual `read_ram` + `bitsToCap` pipeline DOES
+    return a tagged capability with `reserved_0 = 1#15 ≠ 0#15` (`isTaggedMalformedOrReserved`),
+    and the state violates `RamCapsWellFormed` / `FullWellFormed`. -/
+theorem corrupted_ram_slot_exposes_reserved_bits_tag :
+    let v_bad : BitVec 128 := capToMetadataBits { root_cap with reserved_0 := 1#15 } +++ 0#64
+    ∀ (s : State) (addr : BitVec 64),
+      Sail.BitVec.extractLsb addr 3 0 = 0#4 →
+      (∀ i : Fin 16, s.mem[addr.toNat + i.val]? = some (v_bad.extractLsb' (8 * i.val) 8)) →
+      (read_tag_bool (zero_extend (m := 64) (addr_to_tag_addr addr))).run s = .ok true s →
+      (is_taggable (physaddr.Physaddr addr) 16).run s = .ok true s →
+      (read_ram read_kind.Read_plain (physaddr.Physaddr addr) 16 true).run s = .ok (v_bad, true) s ∧
+      isTaggedMalformedOrReserved (bitsToCap true v_bad) ∧
+      ¬ FullWellFormed s := by
+  intro v_bad s addr halign hbytes htag_corrupt htaggable
+  have hrb : (PreSail.readBytes 16 addr.toNat : SailM (BitVec 128 × Option Bool)).run s =
+      .ok (v_bad, none) s :=
+    readBytes_of_mem_bytes (by omega) addr.toNat v_bad s hbytes
+  have hmeta : (__ReadRAM_Meta addr 16).run s = .ok true s := by
+    unfold __ReadRAM_Meta
+    rw [esm_bind_ok htag_corrupt]
+    rw [andM_pure_true, esm_bind_ok htaggable]
+    have hca : is_cap_sized_aligned_access addr 16 = true :=
+      (is_cap_sized_aligned_access_iff addr 16).mpr ⟨rfl, halign⟩
+    simp [hca, EStateM.run_pure]
+  have hread : (read_ram read_kind.Read_plain (physaddr.Physaddr addr) 16 true).run s =
+      .ok (v_bad, true) s := by
+    unfold read_ram
+    simp only [↓reduceIte]
+    rw [esm_bind_ok hmeta]
+    unfold LeanRV64D.ConcurrencyInterfaceV1.sail_mem_read PreSail.sail_mem_read
+    simp only [bind_assoc]
+    rw [esm_bind_ok hrb]
+    rfl
+  have hbad : isTaggedMalformedOrReserved (bitsToCap true v_bad) :=
+    ⟨rfl, Or.inl (by decide)⟩
+  refine ⟨hread, hbad, fun hfull => ?_⟩
+  have hwf := hfull.2 addr v_bad none halign htag_corrupt hrb
+  have hzero := ((capWellFormed_iff (bitsToCap true v_bad)).mp hwf rfl).1
+  exact (by decide : (bitsToCap true v_bad).reserved_0 ≠ 0#15) hzero
 
 end CheriProofs.RegressionTests
