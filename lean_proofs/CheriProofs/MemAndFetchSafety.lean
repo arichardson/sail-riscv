@@ -55,119 +55,6 @@ open LeanRV64D.Functions
 open Sail
 open CapCheckType virtaddr physaddr Ext_FetchAddr_Check FetchResult CapAccessType AccessType ExecutionResult ext_access_type
 
-/-! ### Internal State-Invariance & Monadic Helpers -/
-
-private theorem stateEq_pure {α : Type} (x : α) :
-    ∀ s a s', (Pure.pure x : SailM α).run s = .ok a s' → s' = s :=
-  fun _ _ _ h => (pure_ok_iff.mp h).2.symm
-
-private theorem stateEq_andM {m1 m2 : SailM Bool}
-    (h1 : ∀ s b s', m1.run s = .ok b s' → s' = s)
-    (h2 : ∀ s b s', m2.run s = .ok b s' → s' = s) :
-    ∀ s b s', (m1 <&&> m2).run s = .ok b s' → s' = s := by
-  intro s b s' h
-  unfold _root_.andM at h
-  sail_step h => b1, s1, hm1
-  rw [h1 s b1 s1 hm1] at h
-  cases b1
-  · exact (pure_ok_iff.mp h).2.symm
-  · exact h2 s b s' h
-
-private theorem stateEq_orM {m1 m2 : SailM Bool}
-    (h1 : ∀ s b s', m1.run s = .ok b s' → s' = s)
-    (h2 : ∀ s b s', m2.run s = .ok b s' → s' = s) :
-    ∀ s b s', (m1 <||> m2).run s = .ok b s' → s' = s := by
-  intro s b s' h
-  unfold _root_.orM at h
-  sail_step h => b1, s1, hm1
-  rw [h1 s b1 s1 hm1] at h
-  cases b1
-  · exact h2 s b s' h
-  · exact (pure_ok_iff.mp h).2.symm
-
-private theorem stateEq_currentlyEnabled_Y :
-    ∀ s b s', (currentlyEnabled .Ext_Y).run s = .ok b s' → s' = s := by
-  unfold currentlyEnabled
-  refine stateEq_andM (stateEq_pure _) (fun s b s' h => ?_)
-  sail_step h => m, s1, hm; obtain ⟨_, hs1⟩ := readReg_ok_elim hm; rw [hs1] at h
-  exact (pure_ok_iff.mp h).2.symm
-
-private theorem stateEq_currentlyEnabled_S :
-    ∀ s b s', (currentlyEnabled .Ext_S).run s = .ok b s' → s' = s := by
-  unfold currentlyEnabled
-  refine stateEq_andM (stateEq_pure _) (fun s b s' h => ?_)
-  sail_step h => m, s1, hm; obtain ⟨_, hs1⟩ := readReg_ok_elim hm; rw [hs1] at h
-  exact stateEq_andM (stateEq_pure _) (fun _ _ _ hz => by
-    unfold currentlyEnabled at hz; exact (pure_ok_iff.mp hz).2.symm) s b s' h
-
-private theorem stateEq_rY_bits (r : regidx) :
-    ∀ s c s', (rY_bits r).run s = .ok c s' → s' = s := by
-  intro s c s' h
-  unfold rY_bits rY rX_full at h
-  cases r with | Regidx i =>
-  dsimp only at h
-  split at h <;> first | exact (pure_ok_iff.mp h).2.symm | exact (readReg_ok_elim h).2
-
-private theorem stateEq_get_cheri_mode_cap_addr (base_reg : regidx) (offset : BitVec 64) :
-    ∀ s res s', (get_cheri_mode_cap_addr base_reg offset).run s = .ok res s' → s' = s := by
-  intro s res s' hrun
-  have heff : ∀ s0 m s1, (effective_cheri_mode ()).run s0 = .ok m s1 → s1 = s0 := by
-    intro s0 m s1 h
-    unfold effective_cheri_mode at h
-    sail_step h => en, sa, hea
-    have hsa : sa = s0 := by
-      unfold cheri_registers_enabled at hea
-      sail_step hea => dbg, sb, hdb; obtain ⟨_, hsb⟩ := readReg_ok_elim hdb; rw [hsb] at hea
-      cases dbg
-      · simp only [Bool.false_eq_true, ↓reduceIte] at hea
-        refine stateEq_andM stateEq_currentlyEnabled_Y (fun s_a b_a s_b ha => ?_) s0 en sa hea
-        sail_step ha => priv, sp, hpr
-        have hsp : sp = s_a := by
-          unfold cur_privilege at hpr
-          sail_step hpr => d, sd, hd; rw [(readReg_ok_elim hd).2] at hpr
-          cases d
-          · exact (readReg_ok_elim hpr).2
-          · exact (pure_ok_iff.mp hpr).2.symm
-        rw [hsp] at ha
-        sail_step ha => menv, sm, hme; obtain ⟨_, hsm⟩ := readReg_ok_elim hme; rw [hsm] at ha
-        sail_step ha => senv, ss, hse; obtain ⟨_, hss⟩ := readReg_ok_elim hse; rw [hss] at ha
-        unfold feature_enabled_for_priv at ha
-        cases priv with
-        | Machine => exact (pure_ok_iff.mp ha).2.symm
-        | Supervisor => exact (pure_ok_iff.mp ha).2.symm
-        | User =>
-          refine stateEq_andM (stateEq_pure _) (fun s_u b_u s_u' hu => ?_) s_a b_a s_b ha
-          sail_step hu => es, s_es, hes
-          rw [stateEq_currentlyEnabled_S s_u es s_es hes] at hu
-          exact (pure_ok_iff.mp hu).2.symm
-      · exact (pure_ok_iff.mp hea).2.symm
-    rw [hsa] at h
-    cases en
-    · exact (pure_ok_iff.mp h).2.symm
-    · simp only [↓reduceIte] at h
-      sail_step h => pcc, sb, hpcc; obtain ⟨_, hsb⟩ := readReg_ok_elim hpcc; rw [hsb] at h
-      exact (pureSail_getCapMode pcc).stateEq h
-  unfold get_cheri_mode_cap_addr at hrun
-  sail_step hrun => mode, s1, hmode
-  rw [heff s mode s1 hmode] at hrun
-  cases mode with
-  | CapPtrMode =>
-    sail_step hrun => c1, s2, h1
-    rw [stateEq_rY_bits base_reg s c1 s2 h1] at hrun
-    sail_step hrun => c2, s3, h2
-    rw [stateEq_rY_bits base_reg s c2 s3 h2] at hrun
-    exact (pure_ok_iff.mp hrun).2.symm
-  | IntPtrMode =>
-    sail_step hrun => ddc_v, s2, h1; obtain ⟨_, hs2⟩ := readReg_ok_elim h1; rw [hs2] at hrun
-    sail_step hrun => x_v, s3, h2
-    have hs3 : s3 = s := by
-      unfold rX_bits at h2
-      sail_step h2 => c, s2', h2'
-      rw [stateEq_rY_bits base_reg s c s2' h2'] at h2
-      exact (pure_ok_iff.mp h2).2.symm
-    rw [hs3] at hrun
-    exact (pure_ok_iff.mp hrun).2.symm
-
 /-! ### 1. Complete `ext_data_get_addr` Characterization & `ext_pma_check` -/
 
 /-- The 6 architecturally valid data/cache `AccessType`s accepted by `ext_data_get_addr`. -/
@@ -263,11 +150,11 @@ theorem ext_data_get_addr_valid_spec (base_reg : regidx) (offset : BitVec 64)
                   ((pure anyb : SailM Bool) <||> inCapBounds auth_val newAddr width)))))))).run s_c = .ok b s_c' →
       s_c' = s_c := by
     intro hr hw anyb
-    refine stateEq_andM (stateEq_pure _) (stateEq_andM (stateEq_pure _)
-      (stateEq_andM (stateEq_pure _) (stateEq_andM (stateEq_pure _)
-        (stateEq_andM (stateEq_orM (stateEq_pure _) (fun _ _ _ h => (pureSail_capBoundsInfinite auth_val).stateEq h))
-          (stateEq_andM (fun _ _ _ h => (pureSail_anyByteInCapBounds auth_val newAddr width).stateEq h)
-            (stateEq_orM (stateEq_pure _) (fun _ _ _ h => (pureSail_inCapBounds auth_val newAddr width).stateEq h)))))))
+    refine StateEq.andM (StateEq.pure _) (StateEq.andM (StateEq.pure _)
+      (StateEq.andM (StateEq.pure _) (StateEq.andM (StateEq.pure _)
+        (StateEq.andM (StateEq.orM (StateEq.pure _) (pureSail_capBoundsInfinite auth_val).toStateEq)
+          (StateEq.andM (pureSail_anyByteInCapBounds auth_val newAddr width).toStateEq
+            (StateEq.orM (StateEq.pure _) (pureSail_inCapBounds auth_val newAddr width).toStateEq))))))
   have hcond_ok : ∀ (hr hw anyb : Bool) s_c s_c',
       (((pure (capTaggedAndNotMalformed auth_val) : SailM Bool) <&&>
         ((pure (Functions.not (capIsSealed auth_val)) : SailM Bool) <&&>
@@ -287,7 +174,7 @@ theorem ext_data_get_addr_valid_spec (base_reg : regidx) (offset : BitVec 64)
     obtain ⟨hhr, h3⟩ := andM_pure_ok_true h2
     obtain ⟨hhw, h4⟩ := andM_pure_ok_true h3
     obtain ⟨se, he1, h5⟩ := andM_ok_true h4
-    have hse : se = s_c := stateEq_orM (stateEq_pure _) (fun _ _ _ hx => (pureSail_capBoundsInfinite auth_val).stateEq hx) s_c true se he1
+    have hse : se = s_c := (StateEq.orM (StateEq.pure _) (pureSail_capBoundsInfinite auth_val).toStateEq) s_c true se he1
     rw [hse] at h5
     obtain ⟨sf, hf1, h6⟩ := andM_ok_true h5
     have hsf := (pureSail_anyByteInCapBounds auth_val newAddr width).stateEq hf1
@@ -494,7 +381,7 @@ theorem cheri_fetch_addr_check_upper_parcel_spec (start_addr addr : BitVec 64)
     obtain ⟨hv, hs1'⟩ := pure_ok_iff.mp hrun
     obtain ⟨sd, hd1, hinb⟩ := andM_ok_true hcond
     have hsd : sd = s :=
-      stateEq_orM (stateEq_pure _) (fun _ _ _ hx => (pureSail_capBoundsInfinite auth_cap).stateEq hx) s true sd hd1
+      (StateEq.orM (StateEq.pure _) (pureSail_capBoundsInfinite auth_cap).toStateEq) s true sd hd1
     rw [hsd] at hinb
     have hs1 := (pureSail_inCapBounds auth_cap addr len).stateEq hinb
     rw [hs1] at hinb hs1'
@@ -536,10 +423,10 @@ theorem ext_fetch_check_pc_ok_spec (start_pc pc : BitVec 64) (s : State) (vaddr 
       | false => cases (pure_ok_iff.mp hrun).1
       | true =>
         have hsb : sb = s :=
-          stateEq_andM (stateEq_pure _) (stateEq_andM (stateEq_pure _)
-            (stateEq_andM (fun _ _ _ h => (pureSail_canX pcc).stateEq h)
-              (stateEq_andM (stateEq_orM (stateEq_pure _) (fun _ _ _ h => (pureSail_capBoundsInfinite pcc).stateEq h))
-                (fun _ _ _ h => (pureSail_inCapBounds pcc start_pc 2).stateEq h)))) s true sb hcond
+          (StateEq.andM (StateEq.pure _) (StateEq.andM (StateEq.pure _)
+            (StateEq.andM (pureSail_canX pcc).toStateEq
+              (StateEq.andM (StateEq.orM (StateEq.pure _) (pureSail_capBoundsInfinite pcc).toStateEq)
+                (pureSail_inCapBounds pcc start_pc 2).toStateEq)))) s true sb hcond
         rw [hsb] at hrun
         obtain ⟨hv, hs'⟩ := pure_ok_iff.mp hrun
         exact ⟨hs'.symm, by cases hv; rfl⟩
@@ -819,23 +706,6 @@ theorem WriteRAM_Meta_tag_true_fails_unaligned (addr : BitVec 64) (width : Nat) 
   · exact h hw
   · exact h ha
 
-private theorem andM_pure_true_eq (m : SailM Bool) :
-    ((Pure.pure true : SailM Bool) <&&> m) = m := by
-  funext s
-  change (EStateM.bind (EStateM.pure true) (fun b => if b then m else EStateM.pure false)) s = m s
-  rfl
-
-private theorem andM_pure_false_eq (m : SailM Bool) :
-    ((Pure.pure false : SailM Bool) <&&> m) = Pure.pure false := by
-  funext s
-  change (EStateM.bind (EStateM.pure false) (fun b => if b then m else EStateM.pure false)) s = EStateM.pure false s
-  rfl
-
-private theorem sail_assert_true_ok (b : Bool) (msg : String) (s : State) (hb : b = true) :
-    (LeanRV64D.sail_assert b msg).run s = .ok () s := by
-  subst hb
-  simp only [LeanRV64D.sail_assert, Sail.ConcurrencyInterfaceV1.PreSail.sail_assert, ↓reduceIte]; rfl
-
 /-- Explicit recursive specification of writing `tag` to every tag slot `base + i`
     for `i ∈ [start .. stop]` inclusive. -/
 noncomputable def writeTagRange (base : BitVec 60) (tag : Bool) (start stop : Int) : SailM Unit :=
@@ -896,8 +766,9 @@ theorem WriteRAM_Meta_tag_true_aligned_eval (addr : BitVec 64) (s : State)
   have hsub : Sail.BitVec.toNatInt (addr_to_tag_addr (Sail.BitVec.subInt (Sail.BitVec.addInt addr 16) 1) - addr_to_tag_addr addr) = 0 := by
     rw [hsing, BitVec.sub_self]; rfl
   unfold __WriteRAM_Meta
-  rw [esm_bind_ok (sail_assert_true_ok _ _ s (by simp [hca]))]
-  rw [andM_pure_true_eq]
+  rw [show (Functions.not true || is_cap_sized_aligned_access addr 16) = true by simp [hca]]
+  rw [esm_bind_ok (sail_assert_true_ok _ s)]
+  rw [show ((Pure.pure true : SailM Bool) <&&> is_taggable (Physaddr addr) 16) = is_taggable (Physaddr addr) 16 from funext fun _ => andM_pure_true]
   cases htgb : (is_taggable (Physaddr addr) 16).run s with
   | error e s1 =>
     simp only [EStateM.run_bind, htgb]
@@ -954,8 +825,9 @@ theorem WriteRAM_Meta_tag_false_eval (addr : BitVec 64) (width : Nat) (s : State
         (Sail.BitVec.toNatInt (addr_to_tag_addr (Sail.BitVec.subInt (Sail.BitVec.addInt addr width) 1) -
                           addr_to_tag_addr addr))).run s := by
   unfold __WriteRAM_Meta
-  rw [esm_bind_ok (sail_assert_true_ok _ _ s (by simp [Functions.not]))]
-  rw [andM_pure_false_eq]
+  rw [show (Functions.not false || is_cap_sized_aligned_access addr width) = true by simp [Functions.not]]
+  rw [esm_bind_ok (sail_assert_true_ok _ s)]
+  rw [show ((Pure.pure false : SailM Bool) <&&> is_taggable (Physaddr addr) width) = Pure.pure false from funext fun _ => andM_pure_false]
   simp only [pure_bind]
   have hloop := forIn'_loop_writeTagRange (addr_to_tag_addr addr) false
     (Sail.BitVec.toNatInt (addr_to_tag_addr (Sail.BitVec.subInt (Sail.BitVec.addInt addr width) 1) - addr_to_tag_addr addr))

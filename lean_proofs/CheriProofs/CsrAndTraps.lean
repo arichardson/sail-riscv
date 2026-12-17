@@ -100,7 +100,7 @@ private theorem capLeq_clearTagIf_trans {c v : Capability} (hle : capLeq c v) (c
 
 theorem preservesRegs_align_pc (addr : BitVec 64) :
     PreservesRegs (align_pc addr) (fun a => BitVec.access a 0 = 0#1) :=
-  PreservesRegs.bind preservesRegs_currentlyEnabled_Zca fun b _ => by
+  PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun b _ => by
     cases b with
     | true =>
       exact PreservesRegs.pure (by
@@ -140,7 +140,7 @@ theorem preservesRegs_tvec_y_vector_range_check (tvec : Capability) :
     PreservesRegs.bind (preservesRegs_setCapAddr tvec baseAddr) fun ⟨rep1, _⟩ _ => ?_
   dsimp only; split
   · exact PreservesRegs.pure ⟨Functions.not rep1, rfl⟩
-  · refine PreservesRegs.bind preservesRegs_currentlyEnabled_Sscofpmf fun b _ => ?_
+  · refine PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Sscofpmf) fun b _ => ?_
     cases b <;> (
       simp only [Bool.false_eq_true, ↓reduceIte, pure_bind]
       refine PreservesRegs.bind (P := fun _ => True) ?_ fun maxAddr _ =>

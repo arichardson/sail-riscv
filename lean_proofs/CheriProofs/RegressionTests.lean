@@ -74,19 +74,17 @@ private theorem testAuth_global_must_keep_sentry {addr : BitVec 64} {v : Capabil
     · have := (hle ht).2.2.2.2.2.1; simp [pccCap, hg] at this
     · exact (hle ht).2.2.2.2.2.2 rfl
 
-private theorem readReg_eval {r : Register} {s : State} {v : RegisterType r}
-    (h : s.regs.get? r = some v) : (readReg r) s = .ok v s := by
-  simp only [readReg, PreSail.readReg, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure,
-             get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, h]
+private theorem readReg_app {r : Register} {s : State} {v : RegisterType r}
+    (h : s.regs.get? r = some v) : (readReg r) s = .ok v s := readReg_eval h
 
 private theorem rY_bits_x1_eval {s : State} {c : Capability} (h : s.regs.get? Register.x1 = some c) :
-    (rY_bits (regidx.Regidx 1#5)) s = .ok c s := readReg_eval h
+    (rY_bits (regidx.Regidx 1#5)) s = .ok c s := readReg_app h
 private theorem rY_bits_x2_eval {s : State} {c : Capability} (h : s.regs.get? Register.x2 = some c) :
-    (rY_bits (regidx.Regidx 2#5)) s = .ok c s := readReg_eval h
+    (rY_bits (regidx.Regidx 2#5)) s = .ok c s := readReg_app h
 private theorem rX_bits_x2_eval {s : State} {c : Capability} (h : s.regs.get? Register.x2 = some c) :
     (rX_bits (regidx.Regidx 2#5)) s = .ok c.address s := by
   change (EStateM.bind (readReg Register.x2) (fun a => EStateM.pure (regval_from_reg a))) s = _
-  simp only [EStateM.bind, EStateM.pure]; rw [readReg_eval h]; rfl
+  simp only [EStateM.bind, EStateM.pure]; rw [readReg_app h]; rfl
 
 private theorem set_next_pcc_eval {c : Capability} {b t : Nat} (s : State) (hb : capBounds c = some (b, t)) :
     (set_next_pcc c) s = .ok () { s with regs := s.regs.insert Register.nextPCC c } := by
@@ -143,8 +141,8 @@ private theorem jalr_prefix_eval {addr newPC : BitVec 64} {imm : BitVec 12}
   unfold jalrWithTail; simp only [Bind.bind, EStateM.run, EStateM.bind]
   rw [rY_bits_x1_eval (testState_get_x1 addr)]; dsimp only; rw [hpc]
   simp only [hbit1, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, Bool.false_eq_true, ↓reduceIte]
-  rw [readReg_eval (testState_get_PCC addr)]; dsimp only
-  rw [readReg_eval (testState_get_nextPC addr)]; dsimp only
+  rw [readReg_app (testState_get_PCC addr)]; dsimp only
+  rw [readReg_app (testState_get_nextPC addr)]; dsimp only
   have hset1 : (setCapAddr pccCap 4#64) (testState addr) = .ok (true, { pccCap with address := 4#64 }) (testState addr) := rfl
   rw [hset1]; dsimp only
   simp only [sail_assert, PreSail.sail_assert, capIsSealed, Functions.not, pccCap, root_cap, null_cap,
@@ -450,9 +448,9 @@ theorem real_prepare_trap_vector_requires_mtvec_range_check :
     unfold s0 singleRegState; simp [Std.ExtDHashMap.get?_insert]
   have hrun : (prepare_trap_vector .Machine mcause1).run s0 = .ok 0x3000#64 s1 := by
     unfold prepare_trap_vector; simp only [Bind.bind, EStateM.run, EStateM.bind]
-    rw [readReg_eval hmtvec]; dsimp only
+    rw [readReg_app hmtvec]; dsimp only
     rw [show tvec_addr (Mk_Mtvec smallEdgeMtvec.address) mcause1 = some 0x3000#64 by decide]; dsimp only
-    simp only [EStateM.bind]; rw [readReg_eval (regs_get_insert_self _ _ _)]; dsimp only
+    simp only [EStateM.bind]; rw [readReg_app (regs_get_insert_self _ _ _)]; dsimp only
     simp only [Functions.not, Bool.not_false, ↓reduceIte]
     rw [set_next_pcc_eval s0 hcb_c]; rfl
   rcases (hspec Auth .Machine mcause1 s0 0x3000#64 s1 hall0 hrun).1 Register.nextPCC corrupted (regs_get_insert_self _ _ _) with

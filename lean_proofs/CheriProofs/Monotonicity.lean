@@ -381,7 +381,7 @@ theorem execute_JAL_capmode_inv (U : UnprivCapInv) (imm : BitVec 21) (rd : regid
   refine PreservesInv.bind (U.lift (PreservesRegs.readReg Register.PC)) fun _ _ => ?_
   simp only [pure_bind]
   refine PreservesInv.bind (U.lift (PreservesRegs.andM (PreservesRegs.pure trivial)
-    (PreservesRegs.bind preservesRegs_currentlyEnabled_Zca fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
+    (PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
   cases misalign
   · exact PreservesInv.bind U.readPCC fun pcc hpcc =>
       PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
@@ -397,7 +397,7 @@ theorem execute_JALR_capmode_inv (U : UnprivCapInv) (hunseal : ∀ c, U.cap c �
   unfold execute_JALR_capmode
   refine PreservesInv.bind (U.rY_bits rs1) fun c1 hc1 =>
     PreservesInv.bind (U.lift (PreservesRegs.andM (PreservesRegs.pure trivial)
-      (PreservesRegs.bind preservesRegs_currentlyEnabled_Zca fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
+      (PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
   cases misalign
   · refine PreservesInv.bind U.readPCC fun pcc hpcc =>
       PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
@@ -481,7 +481,7 @@ theorem execute_JALR_capmode_sentry_discipline (Auth : AuthoritySet) (s0 : State
   unfold execute_JALR_capmode
   refine hoare_bind_inv (U.rY_bits rs1) fun c1 hc1 =>
     hoare_bind_inv (U.lift (PreservesRegs.andM (PreservesRegs.pure trivial)
-      (PreservesRegs.bind preservesRegs_currentlyEnabled_Zca fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
+      (PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
   cases misalign
   · refine hoare_bind_inv U.readPCC fun pcc hpcc =>
       hoare_bind_inv (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>

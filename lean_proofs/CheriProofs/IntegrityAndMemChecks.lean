@@ -42,9 +42,6 @@ theorem wY_bits_destCapWF (rd : regidx) {c : Capability} (hwf : capWellFormed c)
   · exact capWellFormed_null_cap
   · exact hwf
 
-private theorem preservesRegs_rY_bits (r : regidx) : PreservesRegs (rY_bits r) := by
-  cases r; exact preservesRegs_rX_full _
-
 theorem execute_YSEALE_dest_wf (rd rs2 : regidx) : DestCapWF rd (execute_YSEALE rd rs2) :=
   destCapWF_bind_preserves (preservesRegs_rY_bits rs2) fun c2 _ =>
     destCapWF_bind_pure (wY_bits_destCapWF rd (capWellFormed_sealCap (capWellFormed_clearTagIf_malformed c2 (capIsSealed c2))))

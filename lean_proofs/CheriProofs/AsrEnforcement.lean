@@ -44,156 +44,19 @@ namespace CheriProofs
 
 /-! ### 0. Local Read-Only Stepping Helpers -/
 
-private def AsrStateEq {α : Type} (m : SailM α) : Prop :=
-  ∀ s a s', m.run s = .ok a s' → s' = s
-
-private theorem AsrStateEq.pure {α : Type} (a : α) : AsrStateEq (Pure.pure a : SailM α) :=
-  fun _ _ _ h => (pure_ok_iff.mp h).2.symm
-
-private theorem AsrStateEq.bind {α β : Type} {m : SailM α} {f : α → SailM β}
-    (hm : AsrStateEq m) (hf : ∀ a, AsrStateEq (f a)) : AsrStateEq (m >>= f) := fun s b s' h => by
-  obtain ⟨a, s1, h1, h2⟩ := bind_ok_elim h
-  rw [hm s a s1 h1] at h2; exact hf a s b s' h2
-
-private theorem AsrStateEq.readReg (r : Register) : AsrStateEq (readReg r) :=
-  fun _ _ _ h => (readReg_ok_elim h).2
-
-private theorem AsrStateEq.internal_error {α : Type} (f : String) (l : Int) (m : String) :
-    AsrStateEq (internal_error f l m : SailM α) :=
-  fun _ _ _ h => absurd h internal_error_not_ok
-
-private theorem AsrStateEq.andM {m1 m2 : SailM Bool}
-    (h1 : AsrStateEq m1) (h2 : AsrStateEq m2) : AsrStateEq (m1 <&&> m2) :=
-  AsrStateEq.bind h1 fun b => by cases b; exact AsrStateEq.pure false; exact h2
-
-private theorem AsrStateEq.orM {m1 m2 : SailM Bool}
-    (h1 : AsrStateEq m1) (h2 : AsrStateEq m2) : AsrStateEq (m1 <||> m2) :=
-  AsrStateEq.bind h1 fun b => by cases b; exact h2; exact AsrStateEq.pure true
-
-private theorem AsrStateEq.ite {α : Type} {c : Bool} {t e : SailM α}
-    (ht : AsrStateEq t) (he : AsrStateEq e) : AsrStateEq (if c = true then t else e) := by
-  cases c; exact he; exact ht
-
-private theorem stateEq_cur_privilege : AsrStateEq (cur_privilege ()) := by
-  unfold cur_privilege
-  exact AsrStateEq.bind (AsrStateEq.readReg Register.debug_mode_active) fun b => by
-    cases b
-    · exact AsrStateEq.readReg Register.true_cur_privilege
-    · exact AsrStateEq.pure _
-
-private theorem stateEq_currentlyEnabled_Zicsr : AsrStateEq (currentlyEnabled .Ext_Zicsr) := by
-  unfold currentlyEnabled; exact AsrStateEq.pure _
-
-private theorem stateEq_currentlyEnabled_S : AsrStateEq (currentlyEnabled .Ext_S) := by
-  unfold currentlyEnabled
-  exact AsrStateEq.andM (AsrStateEq.pure _)
-    (AsrStateEq.bind (AsrStateEq.readReg Register.misa) fun _ =>
-      AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr)
-
-private theorem stateEq_currentlyEnabled_U : AsrStateEq (currentlyEnabled .Ext_U) := by
-  unfold currentlyEnabled
-  exact AsrStateEq.andM (AsrStateEq.pure _)
-    (AsrStateEq.bind (AsrStateEq.readReg Register.misa) fun _ =>
-      AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr)
-
-private theorem stateEq_currentlyEnabled_Y : AsrStateEq (currentlyEnabled .Ext_Y) := by
-  unfold currentlyEnabled
-  exact AsrStateEq.andM (AsrStateEq.pure _)
-    (AsrStateEq.bind (AsrStateEq.readReg Register.misa) fun _ => AsrStateEq.pure _)
-
-private theorem stateEq_currentlyEnabled_F : AsrStateEq (currentlyEnabled .Ext_F) := by
-  unfold currentlyEnabled
-  exact AsrStateEq.andM (AsrStateEq.pure _)
-    (AsrStateEq.bind (AsrStateEq.readReg Register.misa) fun _ =>
-      AsrStateEq.andM (AsrStateEq.pure _)
-        (AsrStateEq.bind (AsrStateEq.readReg Register.mstatus) fun _ =>
-          AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr))
-
-private theorem stateEq_currentlyEnabled_V : AsrStateEq (currentlyEnabled .Ext_V) := by
-  unfold currentlyEnabled
-  exact AsrStateEq.andM (AsrStateEq.pure _)
-    (AsrStateEq.bind (AsrStateEq.readReg Register.misa) fun _ =>
-      AsrStateEq.andM (AsrStateEq.pure _)
-        (AsrStateEq.bind (AsrStateEq.readReg Register.mstatus) fun _ =>
-          AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr))
-
-private theorem stateEq_currentlyEnabled_Zfinx : AsrStateEq (currentlyEnabled .Ext_Zfinx) := by
-  unfold currentlyEnabled; exact AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr
-
-private theorem stateEq_currentlyEnabled_Zicntr : AsrStateEq (currentlyEnabled .Ext_Zicntr) := by
-  unfold currentlyEnabled; exact AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr
-
-private theorem stateEq_currentlyEnabled_Zihpm : AsrStateEq (currentlyEnabled .Ext_Zihpm) := by
-  unfold currentlyEnabled; exact AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicsr
-
-private theorem stateEq_currentlyEnabled_Sscofpmf : AsrStateEq (currentlyEnabled .Ext_Sscofpmf) := by
-  unfold currentlyEnabled; exact AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zihpm
-
-private theorem stateEq_currentlyEnabled_Smcntrpmf : AsrStateEq (currentlyEnabled .Ext_Smcntrpmf) := by
-  unfold currentlyEnabled; exact AsrStateEq.andM (AsrStateEq.pure _) stateEq_currentlyEnabled_Zicntr
-
-private theorem stateEq_currentlyEnabled_Sstc : AsrStateEq (currentlyEnabled .Ext_Sstc) := by
-  unfold currentlyEnabled; exact AsrStateEq.pure _
-
-private theorem stateEq_currentlyEnabled_Zkr : AsrStateEq (currentlyEnabled .Ext_Zkr) := by
-  unfold currentlyEnabled; exact AsrStateEq.pure _
-
-private theorem stateEq_feature_enabled_for_priv (p : Privilege) (m s_bit : BitVec 1) :
-    AsrStateEq (feature_enabled_for_priv p m s_bit) := by
-  unfold feature_enabled_for_priv
-  cases p with
-  | Machine => exact AsrStateEq.pure _
-  | Supervisor => exact AsrStateEq.pure _
-  | User =>
-    exact AsrStateEq.andM (AsrStateEq.pure _)
-      (AsrStateEq.bind stateEq_currentlyEnabled_S fun _ => AsrStateEq.pure _)
-
 private theorem stateEq_encdec_cbie_backwards (v : BitVec 2) :
-    AsrStateEq (encdec_cbie_backwards v) := by
+    StateEq (encdec_cbie_backwards v) := by
   unfold encdec_cbie_backwards
-  split <;> first | exact AsrStateEq.pure _ | exact AsrStateEq.internal_error _ _ _
+  split <;> first | exact StateEq.pure _ | exact StateEq.internal_error _ _ _
 
-private theorem stateEq_cbop_priv_check (p : Privilege) : AsrStateEq (cbop_priv_check p) := by
+private theorem stateEq_cbop_priv_check (p : Privilege) : StateEq (cbop_priv_check p) := by
   unfold cbop_priv_check
-  refine AsrStateEq.bind (AsrStateEq.bind (AsrStateEq.readReg Register.menvcfg) fun _ => stateEq_encdec_cbie_backwards _) fun _ => ?_
-  refine AsrStateEq.bind ?_ fun _ => by split <;> exact AsrStateEq.pure _
-  refine AsrStateEq.bind stateEq_currentlyEnabled_S fun b => by
+  refine StateEq.bind (StateEq.bind (StateEq.readReg Register.menvcfg) fun _ => stateEq_encdec_cbie_backwards _) fun _ => ?_
+  refine StateEq.bind ?_ fun _ => by split <;> exact StateEq.pure _
+  refine StateEq.bind (stateEq_currentlyEnabled .Ext_S) fun b => by
     cases b
-    · exact AsrStateEq.bind (AsrStateEq.readReg Register.menvcfg) fun _ => stateEq_encdec_cbie_backwards _
-    · exact AsrStateEq.bind (AsrStateEq.readReg Register.senvcfg) fun _ => stateEq_encdec_cbie_backwards _
-
-private theorem stateEq_rX_bits (r : regidx) : AsrStateEq (rX_bits r) := by
-  cases r with
-  | Regidx i =>
-    unfold rX_bits rX
-    refine AsrStateEq.bind ?_ fun _ => AsrStateEq.pure _
-    unfold rX_full
-    dsimp only
-    split <;> first | exact AsrStateEq.pure _ | exact AsrStateEq.readReg _
-
-private theorem orM_ok_elim {m1 m2 : SailM Bool} {b : Bool} {s s' : State}
-    (h : (m1 <||> m2).run s = .ok b s') :
-    (m1.run s = .ok true s' ∧ b = true) ∨
-    (∃ s1, m1.run s = .ok false s1 ∧ m2.run s1 = .ok b s') := by
-  unfold _root_.orM at h
-  obtain ⟨b1, s1, h1, h2⟩ := bind_ok_elim h
-  cases b1 with
-  | true =>
-    obtain ⟨hb, hs⟩ := pure_ok_iff.mp h2; rw [hs] at h1
-    exact Or.inl ⟨h1, hb.symm⟩
-  | false => exact Or.inr ⟨s1, h1, h2⟩
-
-private theorem andM_ok_elim {m1 m2 : SailM Bool} {b : Bool} {s s' : State}
-    (h : (m1 <&&> m2).run s = .ok b s') :
-    (m1.run s = .ok false s' ∧ b = false) ∨
-    (∃ s1, m1.run s = .ok true s1 ∧ m2.run s1 = .ok b s') := by
-  unfold _root_.andM at h
-  obtain ⟨b1, s1, h1, h2⟩ := bind_ok_elim h
-  cases b1 with
-  | false =>
-    obtain ⟨hb, hs⟩ := pure_ok_iff.mp h2; rw [hs] at h1
-    exact Or.inl ⟨h1, hb.symm⟩
-  | true => exact Or.inr ⟨s1, h1, h2⟩
+    · exact StateEq.bind (StateEq.readReg Register.menvcfg) fun _ => stateEq_encdec_cbie_backwards _
+    · exact StateEq.bind (StateEq.readReg Register.senvcfg) fun _ => stateEq_encdec_cbie_backwards _
 
 /-! ### 1. `pcc_access_system_regs` and `ext_check_system_priv` -/
 
@@ -208,12 +71,12 @@ theorem pcc_access_system_regs_eval (s : State) (pcc : Capability)
     sail_run_simp; simp only [hpcc]; rfl
   exact esm_bind_ok hread
 
-theorem canASR_stateEq (c : Capability) : AsrStateEq (canASR c) :=
+theorem canASR_stateEq (c : Capability) : StateEq (canASR c) :=
   fun _ _ _ h => (pureSail_canASR c).stateEq h
 
-theorem stateEq_pcc_access_system_regs : AsrStateEq (pcc_access_system_regs ()) := by
+theorem stateEq_pcc_access_system_regs : StateEq (pcc_access_system_regs ()) := by
   unfold pcc_access_system_regs
-  exact AsrStateEq.bind (AsrStateEq.readReg Register.PCC) fun pcc => canASR_stateEq pcc
+  exact StateEq.bind (StateEq.readReg Register.PCC) fun pcc => canASR_stateEq pcc
 
 /-! ### 2. `MRET` and `SRET` Exact ASR Enforcement -/
 
@@ -251,21 +114,21 @@ theorem execute_SRET_without_asr_illegal (s : State) (res : ExecutionResult) (s'
     res = .Illegal_Instruction () ∧ s' = s := by
   unfold execute_SRET at hrun
   sail_step hrun => cond, s1, hcond
-  have hfirst_eq : AsrStateEq (do
+  have hfirst_eq : StateEq (do
       match (← cur_privilege ()) with
       | .User => Pure.pure true
       | .Supervisor =>
         (Pure.pure (Functions.not (← currentlyEnabled .Ext_S))) <||>
         (do Pure.pure (_get_Mstatus_TSR (← readReg Register.mstatus) == 1#1))
       | .Machine => Pure.pure (Functions.not (← currentlyEnabled .Ext_S))) := by
-    refine AsrStateEq.bind stateEq_cur_privilege fun p => ?_
+    refine StateEq.bind stateEq_cur_privilege fun p => ?_
     cases p with
-    | User => exact AsrStateEq.pure _
-    | Machine => exact AsrStateEq.bind stateEq_currentlyEnabled_S fun _ => AsrStateEq.pure _
+    | User => exact StateEq.pure _
+    | Machine => exact StateEq.bind (stateEq_currentlyEnabled .Ext_S) fun _ => StateEq.pure _
     | Supervisor =>
-      exact AsrStateEq.bind stateEq_currentlyEnabled_S fun _ =>
-        AsrStateEq.orM (AsrStateEq.pure _)
-          (AsrStateEq.bind (AsrStateEq.readReg Register.mstatus) fun _ => AsrStateEq.pure _)
+      exact StateEq.bind (stateEq_currentlyEnabled .Ext_S) fun _ =>
+        StateEq.orM (StateEq.pure _)
+          (StateEq.bind (StateEq.readReg Register.mstatus) fun _ => StateEq.pure _)
   have hcond_true : cond = true ∧ s1 = s := by
     rcases orM_ok_elim hcond with ⟨h1, hc⟩ | ⟨s0, h1, hasr⟩
     · exact ⟨hc, hfirst_eq s true s1 h1⟩
@@ -490,41 +353,17 @@ theorem check_CSR_ASR_four_classes (s : State) (hasAsr : Bool)
     rw [check_CSR_ASR_iff csr isWrite s hasAsr hasr]
     simp [csrRequiresAsr, hnotz, hu]
 
-private theorem stateEq_cheri_registers_enabled : AsrStateEq (cheri_registers_enabled ()) := by
-  unfold cheri_registers_enabled
-  refine AsrStateEq.bind (AsrStateEq.readReg Register.debug_mode_active) fun b => ?_
-  cases b with
-  | true => exact AsrStateEq.pure _
-  | false =>
-    refine AsrStateEq.andM stateEq_currentlyEnabled_Y ?_
-    refine AsrStateEq.bind stateEq_cur_privilege fun p =>
-      AsrStateEq.bind (AsrStateEq.readReg Register.menvcfg) fun _ =>
-        AsrStateEq.bind (AsrStateEq.readReg Register.senvcfg) fun _ =>
-          stateEq_feature_enabled_for_priv p _ _
-
-private theorem stateEq_is_CSR_defined (csr : BitVec 12) : AsrStateEq (is_CSR_defined csr) := by
+private theorem stateEq_is_CSR_defined (csr : BitVec 12) : StateEq (is_CSR_defined csr) := by
   unfold is_CSR_defined
   repeat (first
-    | apply AsrStateEq.ite
-    | exact AsrStateEq.pure _
-    | exact AsrStateEq.readReg _
-    | exact stateEq_currentlyEnabled_Zicsr
-    | exact stateEq_currentlyEnabled_S
-    | exact stateEq_currentlyEnabled_U
-    | exact stateEq_currentlyEnabled_Y
-    | exact stateEq_currentlyEnabled_F
-    | exact stateEq_currentlyEnabled_V
-    | exact stateEq_currentlyEnabled_Zfinx
-    | exact stateEq_currentlyEnabled_Zicntr
-    | exact stateEq_currentlyEnabled_Zihpm
-    | exact stateEq_currentlyEnabled_Sscofpmf
-    | exact stateEq_currentlyEnabled_Smcntrpmf
-    | exact stateEq_currentlyEnabled_Sstc
-    | exact stateEq_currentlyEnabled_Zkr
+    | apply StateEq.ite
+    | exact StateEq.pure _
+    | exact StateEq.readReg _
+    | exact stateEq_currentlyEnabled _
     | exact stateEq_cheri_registers_enabled
-    | (refine AsrStateEq.andM ?_ ?_)
-    | (refine AsrStateEq.orM ?_ ?_)
-    | (refine AsrStateEq.bind ?_ fun _ => ?_)
+    | (refine StateEq.andM ?_ ?_)
+    | (refine StateEq.orM ?_ ?_)
+    | (refine StateEq.bind ?_ fun _ => ?_)
     | dsimp only)
 
 /-- **`check_CSR` Denies Without `PCC.ASR`**: Whenever `csrRequiresAsr csr isWrite = true`

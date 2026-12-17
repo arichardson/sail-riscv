@@ -14,7 +14,7 @@ open Sail.ConcurrencyInterfaceV1
 open LeanRV64D
 open LeanRV64D.Functions
 
-/-! ### 1. Read-Only Queries & Callbacks (`PreservesRegs`) -/
+/-! ### 1. Read-Only Queries & Callbacks (`StateEq` & `PreservesRegs`) -/
 
 theorem preservesRegs_reg_name_forwards (reg : regidx) : PreservesRegs (reg_name_forwards reg) := by
   cases reg; unfold reg_name_forwards; dsimp only
@@ -29,73 +29,116 @@ theorem preservesRegs_xreg_write_callback (reg : regidx) (value : BitVec 64) :
     PreservesRegs (xreg_write_callback reg value) :=
   PreservesRegs.bind (preservesRegs_reg_name_forwards reg) fun _ _ => PreservesRegs.pure trivial
 
-theorem preservesRegs_cur_privilege : PreservesRegs (cur_privilege ()) :=
-  PreservesRegs.bind (PreservesRegs.readReg _) fun dbg _ => by
-    cases dbg; exact PreservesRegs.readReg _; exact PreservesRegs.pure trivial
+theorem stateEq_cur_privilege : StateEq (cur_privilege ()) :=
+  StateEq.bind (StateEq.readReg _) fun dbg => by
+    cases dbg; exact StateEq.readReg _; exact StateEq.pure _
 
-theorem preservesRegs_currentlyEnabled_Zicsr : PreservesRegs (currentlyEnabled extension.Ext_Zicsr) := by
-  rw [currentlyEnabled.eq_def]; exact PreservesRegs.pure trivial
+private theorem stateEq_currentlyEnabled_aux :
+    ∀ n : Nat,
+      (∀ ext : extension, (currentlyEnabled_measure ext).toNat ≤ n → StateEq (currentlyEnabled ext)) ∧
+      (3 ≤ n → StateEq (virtual_memory_supported ()))
+  | 0 => by
+    refine ⟨fun ext h => ?_, fun h => by omega⟩
+    cases ext <;>
+      first
+      | (rw [currentlyEnabled.eq_def]; exact StateEq.pure _)
+      | (rw [currentlyEnabled.eq_def]; exact StateEq.andM (StateEq.pure _)
+          (StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _))
+      | (rw [currentlyEnabled.eq_def]; exact StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _)
+      | (exfalso; revert h; decide)
+  | n + 1 => by
+    obtain ⟨ih_ext, ih_vm⟩ := stateEq_currentlyEnabled_aux n
+    have hZicsr : StateEq (currentlyEnabled .Ext_Zicsr) := by
+      rw [currentlyEnabled.eq_def]; exact StateEq.pure _
+    have hvm : 3 ≤ n + 1 → StateEq (virtual_memory_supported ()) := fun hn => by
+      rw [virtual_memory_supported.eq_def]
+      exact StateEq.orM (ih_ext .Ext_Sv32 (by simp [currentlyEnabled_measure]; omega))
+        (StateEq.orM (ih_ext .Ext_Sv39 (by simp [currentlyEnabled_measure]; omega))
+          (StateEq.orM (ih_ext .Ext_Sv48 (by simp [currentlyEnabled_measure]; omega))
+            (ih_ext .Ext_Sv57 (by simp [currentlyEnabled_measure]; omega))))
+    refine ⟨fun ext h => ?_, hvm⟩
+    by_cases hle : (currentlyEnabled_measure ext).toNat ≤ n
+    · exact ih_ext ext hle
+    · cases ext <;>
+        (simp only [currentlyEnabled_measure, Int.reduceToNat] at h hle;
+         first
+         | (exfalso; omega)
+         | (rw [currentlyEnabled.eq_def];
+            repeat
+              first
+              | exact StateEq.pure _
+              | exact StateEq.readReg _
+              | exact hZicsr
+              | exact ih_ext _ (by simp [currentlyEnabled_measure]; omega)
+              | exact ih_vm (by omega)
+              | apply StateEq.andM
+              | apply StateEq.orM
+              | (apply StateEq.bind;
+                 first | exact StateEq.readReg _ | exact ih_ext _ (by simp [currentlyEnabled_measure]; omega);
+                 intro _)))
 
-theorem preservesRegs_currentlyEnabled_S : PreservesRegs (currentlyEnabled extension.Ext_S) := by
-  rw [currentlyEnabled.eq_def]
-  exact PreservesRegs.andM (PreservesRegs.pure trivial)
-    (PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
-      PreservesRegs.andM (PreservesRegs.pure trivial) preservesRegs_currentlyEnabled_Zicsr)
+/-- Every `currentlyEnabled ext` query across all RISC-V extensions is read-only (`StateEq`). -/
+theorem stateEq_currentlyEnabled (ext : extension) : StateEq (currentlyEnabled ext) :=
+  (stateEq_currentlyEnabled_aux (currentlyEnabled_measure ext).toNat).1 ext (Nat.le_refl _)
 
-theorem preservesRegs_currentlyEnabled_Y : PreservesRegs (currentlyEnabled extension.Ext_Y) := by
-  rw [currentlyEnabled.eq_def]
-  exact PreservesRegs.andM (PreservesRegs.pure trivial)
-    (PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ => PreservesRegs.pure trivial)
-
-theorem preservesRegs_currentlyEnabled_C : PreservesRegs (currentlyEnabled extension.Ext_C) := by
-  rw [currentlyEnabled.eq_def]
-  exact PreservesRegs.andM (PreservesRegs.pure trivial)
-    (PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ => PreservesRegs.pure trivial)
-
-theorem preservesRegs_currentlyEnabled_Zca : PreservesRegs (currentlyEnabled extension.Ext_Zca) := by
-  rw [currentlyEnabled.eq_def]
-  exact PreservesRegs.andM (PreservesRegs.pure trivial)
-    (PreservesRegs.bind preservesRegs_currentlyEnabled_C fun _ _ => PreservesRegs.pure trivial)
-
-theorem preservesRegs_currentlyEnabled_Sscofpmf : PreservesRegs (currentlyEnabled extension.Ext_Sscofpmf) := by
-  have hzihpm : PreservesRegs (currentlyEnabled extension.Ext_Zihpm) := by
-    rw [currentlyEnabled.eq_def]
-    exact PreservesRegs.andM (PreservesRegs.pure trivial) preservesRegs_currentlyEnabled_Zicsr
-  rw [currentlyEnabled.eq_def]
-  exact PreservesRegs.andM (PreservesRegs.pure trivial) hzihpm
-
-theorem preservesRegs_feature_enabled_for_priv (p : Privilege) (m s : BitVec 1) :
-    PreservesRegs (feature_enabled_for_priv p m s) := by
+theorem stateEq_feature_enabled_for_priv (p : Privilege) (m s : BitVec 1) :
+    StateEq (feature_enabled_for_priv p m s) := by
   cases p with
-  | Machine | Supervisor => exact PreservesRegs.pure trivial
+  | Machine | Supervisor => exact StateEq.pure _
   | User =>
     unfold feature_enabled_for_priv
-    exact PreservesRegs.andM (PreservesRegs.pure trivial)
-      (PreservesRegs.bind preservesRegs_currentlyEnabled_S fun _ _ => PreservesRegs.pure trivial)
+    exact StateEq.andM (StateEq.pure _)
+      (StateEq.bind (stateEq_currentlyEnabled .Ext_S) fun _ => StateEq.pure _)
 
-theorem preservesRegs_cheri_registers_enabled : PreservesRegs (cheri_registers_enabled ()) :=
-  PreservesRegs.bind (PreservesRegs.readReg _) fun dbg _ => by
+theorem stateEq_cheri_registers_enabled : StateEq (cheri_registers_enabled ()) :=
+  StateEq.bind (StateEq.readReg _) fun dbg => by
     cases dbg
-    · exact PreservesRegs.andM preservesRegs_currentlyEnabled_Y
-        (PreservesRegs.bind preservesRegs_cur_privilege fun p _ =>
-          PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
-            PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
-              preservesRegs_feature_enabled_for_priv p _ _)
-    · exact PreservesRegs.pure trivial
+    · exact StateEq.andM (stateEq_currentlyEnabled .Ext_Y)
+        (StateEq.bind stateEq_cur_privilege fun p =>
+          StateEq.bind (StateEq.readReg _) fun _ =>
+            StateEq.bind (StateEq.readReg _) fun _ =>
+              stateEq_feature_enabled_for_priv p _ _)
+    · exact StateEq.pure _
+
+theorem stateEq_effective_cheri_mode : StateEq (effective_cheri_mode ()) :=
+  StateEq.bind stateEq_cheri_registers_enabled fun en => by
+    cases en
+    · exact StateEq.pure _
+    · exact StateEq.bind (StateEq.readReg _) fun pcc => (pureSail_getCapMode pcc).toStateEq
+
+theorem stateEq_rX_full (r : regno) : StateEq (rX_full r) := by
+  cases r; unfold rX_full; dsimp only; split
+  · exact StateEq.pure _
+  all_goals exact StateEq.readReg _
+
+theorem stateEq_rX_bits (r : regidx) : StateEq (rX_bits r) := by
+  cases r; exact StateEq.bind (stateEq_rX_full _) fun _ => StateEq.pure _
+
+theorem stateEq_rY_bits (r : regidx) : StateEq (rY_bits r) := by
+  cases r; exact stateEq_rX_full _
+
+theorem stateEq_get_cheri_mode_cap_addr (base_reg : regidx) (offset : BitVec 64) :
+    StateEq (get_cheri_mode_cap_addr base_reg offset) :=
+  StateEq.bind stateEq_effective_cheri_mode fun mode => by
+    cases mode with
+    | CapPtrMode =>
+      exact StateEq.bind (stateEq_rY_bits base_reg) fun _ =>
+        StateEq.bind (stateEq_rY_bits base_reg) fun _ => StateEq.pure _
+    | IntPtrMode =>
+      exact StateEq.bind (StateEq.readReg _) fun _ =>
+        StateEq.bind (stateEq_rX_bits base_reg) fun _ => StateEq.pure _
+
+theorem preservesRegs_currentlyEnabled (ext : extension) : PreservesRegs (currentlyEnabled ext) :=
+  (stateEq_currentlyEnabled ext).toPreservesRegs
 
 theorem preservesRegs_effective_cheri_mode : PreservesRegs (effective_cheri_mode ()) :=
-  PreservesRegs.bind preservesRegs_cheri_registers_enabled fun en _ => by
-    cases en
-    · exact PreservesRegs.pure trivial
-    · exact PreservesRegs.bind (PreservesRegs.readReg _) fun pcc _ => (pureSail_getCapMode pcc).toPreservesRegs
+  stateEq_effective_cheri_mode.toPreservesRegs
 
-theorem preservesRegs_rX_full (r : regno) : PreservesRegs (rX_full r) := by
-  cases r; unfold rX_full; dsimp only; split
-  · exact PreservesRegs.pure trivial
-  all_goals exact PreservesRegs.readReg _
+theorem preservesRegs_rX_bits (r : regidx) : PreservesRegs (rX_bits r) :=
+  (stateEq_rX_bits r).toPreservesRegs
 
-theorem preservesRegs_rX_bits (r : regidx) : PreservesRegs (rX_bits r) := by
-  cases r; exact PreservesRegs.bind (preservesRegs_rX_full _) fun _ _ => PreservesRegs.pure trivial
+theorem preservesRegs_rY_bits (r : regidx) : PreservesRegs (rY_bits r) :=
+  (stateEq_rY_bits r).toPreservesRegs
 
 /-! ### 2. Unified Unprivileged Invariant Interface (`UnprivCapInv`) -/
 

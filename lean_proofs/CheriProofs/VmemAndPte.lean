@@ -81,24 +81,6 @@ theorem ext_pte_is_invalid_iff (pte_flags : BitVec 8) (ext : BitVec 10) (s : Sta
 
 /-! ### 2. Complete `pte_permission_ok` Fault-Priority & Acceptance Theorems -/
 
-private def StateEq {α : Type} (m : SailM α) : Prop :=
-  ∀ s a s', m.run s = .ok a s' → s' = s
-
-private theorem StateEq.pure {α : Type} (a : α) : StateEq (Pure.pure a : SailM α) :=
-  fun _ _ _ h => (pure_ok_iff.mp h).2.symm
-
-private theorem StateEq.bind {α β : Type} {m : SailM α} {f : α → SailM β}
-    (hm : StateEq m) (hf : ∀ a, StateEq (f a)) : StateEq (m >>= f) := fun s b s' h => by
-  obtain ⟨a, s1, h1, h2⟩ := bind_ok_elim h
-  rw [hm s a s1 h1] at h2; exact hf a s b s' h2
-
-private theorem StateEq.readReg (r : Register) : StateEq (readReg r) :=
-  fun _ _ _ h => (readReg_ok_elim h).2
-
-private theorem StateEq.internal_error {α : Type} (f : String) (l : Int) (m : String) :
-    StateEq (internal_error f l m : SailM α) :=
-  fun _ _ _ h => absurd h internal_error_not_ok
-
 private theorem stateEq_pte_permission_ok
     (ac : AccessType ext_access_type) (priv : Privilege) (mxr do_sum : Bool)
     (pte : BitVec 8) (ext : Option (BitVec 10)) (ptw : ext_ptw) :

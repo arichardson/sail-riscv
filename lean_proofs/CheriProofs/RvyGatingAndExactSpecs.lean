@@ -53,34 +53,6 @@ open Privilege extension PointerMode ExecutionResult
 
 /-! ### 1. RVY Extension Gating & CSR Legalization -/
 
-private theorem andM_true_run (m : SailM Bool) (s : State) :
-    ((Pure.pure true : SailM Bool) <&&> m).run s = m.run s := rfl
-
-private theorem andM_false_run (m : SailM Bool) (s : State) :
-    ((Pure.pure false : SailM Bool) <&&> m).run s = .ok false s := rfl
-
-private theorem orM_true_run (m : SailM Bool) (s : State) :
-    ((Pure.pure true : SailM Bool) <||> m).run s = .ok true s := rfl
-
-private theorem orM_false_run (m : SailM Bool) (s : State) :
-    ((Pure.pure false : SailM Bool) <||> m).run s = m.run s := rfl
-
-private theorem andM_run_true {m1 m2 : SailM Bool} {s s1 : State}
-    (h : m1.run s = .ok true s1) : (m1 <&&> m2).run s = m2.run s1 := by
-  unfold _root_.andM; rw [esm_bind_ok h]; rfl
-
-private theorem andM_run_false {m1 m2 : SailM Bool} {s s1 : State}
-    (h : m1.run s = .ok false s1) : (m1 <&&> m2).run s = .ok false s1 := by
-  unfold _root_.andM; rw [esm_bind_ok h]; rfl
-
-private theorem orM_run_true {m1 m2 : SailM Bool} {s s1 : State}
-    (h : m1.run s = .ok true s1) : (m1 <||> m2).run s = .ok true s1 := by
-  unfold _root_.orM; rw [esm_bind_ok h]; rfl
-
-private theorem orM_run_false {m1 m2 : SailM Bool} {s s1 : State}
-    (h : m1.run s = .ok false s1) : (m1 <||> m2).run s = m2.run s1 := by
-  unfold _root_.orM; rw [esm_bind_ok h]; rfl
-
 /-- **Exact `currentlyEnabled Ext_Y` Specification**:
     When `misa` is present in `s`, `currentlyEnabled Ext_Y` is read-only and evaluates
     to `hartSupports Ext_Y && (_get_Misa_Y misa == 1#1)`. -/
@@ -89,13 +61,10 @@ theorem currentlyEnabled_Y_spec (s : State) (misa_v : BitVec 64)
     (currentlyEnabled Ext_Y).run s =
       .ok (hartSupports Ext_Y && (_get_Misa_Y misa_v == 1#1)) s := by
   unfold currentlyEnabled
-  have hrm : (readReg Register.misa).run s = .ok misa_v s := by
-    sail_run_simp; simp only [hmisa]; rfl
   cases hartSupports Ext_Y with
-  | false => exact andM_false_run _ s
+  | false => exact andM_pure_false
   | true =>
-    rw [andM_true_run, Bool.true_and]
-    rw [esm_bind_ok hrm]; rfl
+    rw [andM_pure_true, Bool.true_and, esm_bind_ok (readReg_eval hmisa)]; rfl
 
 /-- **Exact `cheri_registers_enabled` Specification Across All Privilege Levels**:
     Matching `riscv-priv-integration.adoc` (Section "Disabling CHERI"):
@@ -155,9 +124,9 @@ theorem cheri_registers_enabled_spec (s : State) (dbg : Bool)
       | User =>
         simp only [Bool.true_and, hacc1]
         cases (_get_MEnvcfg_Y menv == 1#1) with
-        | false => exact andM_false_run _ s
+        | false => exact andM_pure_false
         | true =>
-          rw [andM_true_run, Bool.true_and, esm_bind_ok hs]; rfl
+          rw [andM_pure_true, Bool.true_and, esm_bind_ok hs]; rfl
 
 /-- **`ext_allow_disable_Y` Requires All 6 Architectural Capability CSRs to Be Root**:
     `ext_allow_disable_Y ()` returns `true` ONLY IF `PCC`, `ddc`, `mepc_y`, `mtvec_y`,
@@ -179,17 +148,10 @@ theorem ext_allow_disable_Y_requires_all_six_root (s s' : State)
       (is_root mtvec).run s = .ok true s ∧
       (is_root sepc).run s = .ok true s ∧
       (is_root stvec).run s = .ok true s := by
-  have his_root_se : ∀ c s0 b s1, (is_root c).run s0 = .ok b s1 → s1 = s0 := by
-    intro c s0 b s1 h
-    unfold is_root _root_.andM at h
-    sail_step h => b1, sa, h1; rw [(pure_ok_iff.mp h1).2.symm] at h
-    cases b1
-    · exact (pure_ok_iff.mp h).2.symm
-    · sail_step h => b2, sb, h2; rw [(pure_ok_iff.mp h2).2.symm] at h
-      cases b2
-      · exact (pure_ok_iff.mp h).2.symm
-      · sail_step h => bi, sc, h3; rw [(pureSail_capBoundsInfinite c).stateEq h3] at h
-        exact (pure_ok_iff.mp h).2.symm
+  have his_root_se : ∀ c, StateEq (is_root c) := fun c => by
+    unfold is_root
+    exact StateEq.andM (StateEq.pure _) (StateEq.andM (StateEq.pure _)
+      (StateEq.bind (pureSail_capBoundsInfinite c).toStateEq fun _ => StateEq.pure _))
   unfold ext_allow_disable_Y at hrun
   sail_step hrun => pcc, sa1, hpcc; obtain ⟨hg_pcc, hsa1⟩ := readReg_ok_elim hpcc; rw [hsa1] at hrun
   obtain ⟨s1, h1, hrun⟩ := andM_ok_true hrun
@@ -226,7 +188,7 @@ theorem legalize_misa_blocks_disable_Y (m v : BitVec 64) (s : State) (npc : BitV
       ((pure (_get_Misa_Y (Mk_Misa v) == 0#1) : SailM Bool) <&&>
         (do pure (Functions.not (← ext_allow_disable_Y ()))))).run s = .ok true s := by
     simp only [hmY, hvY, Mk_Misa, beq_self_eq_true]
-    rw [andM_true_run, andM_true_run, esm_bind_ok hno]; rfl
+    rw [andM_pure_true, andM_pure_true, esm_bind_ok hno]; rfl
   have hor : ((pure (Functions.not Functions.sys_enable_writable_misa) : SailM Bool) <||>
       (((pure (_get_Misa_C (Mk_Misa v) == 0#1) <&&>
          (do pure (BitVec.access (← readReg Register.nextPC) 1 == 1#1))) <||>
@@ -234,20 +196,18 @@ theorem legalize_misa_blocks_disable_Y (m v : BitVec 64) (s : State) (npc : BitV
           (pure (_get_Misa_Y (Mk_Misa v) == 0#1) <&&>
             (do pure (Functions.not (← ext_allow_disable_Y ())))))))).run s = .ok true s := by
     cases Functions.sys_enable_writable_misa with
-    | false => exact orM_true_run _ s
+    | false => exact orM_pure_true
     | true =>
-      rw [show Functions.not true = false from rfl, orM_false_run]
-      have hrnpc : (readReg Register.nextPC).run s = .ok npc s := by
-        sail_run_simp; simp only [hnpc]; rfl
+      rw [show Functions.not true = false from rfl, orM_pure_false]
       cases (_get_Misa_C (Mk_Misa v) == 0#1) with
       | false =>
-        rw [orM_run_false (andM_false_run _ s)]
+        rw [orM_run_false andM_pure_false]
         exact hY_branch
       | true =>
         have hc : ((pure true : SailM Bool) <&&>
             (do pure (BitVec.access (← readReg Register.nextPC) 1 == 1#1))).run s =
             .ok (BitVec.access npc 1 == 1#1) s := by
-          rw [andM_true_run, esm_bind_ok hrnpc]; rfl
+          rw [andM_pure_true, esm_bind_ok (readReg_eval hnpc)]; rfl
         cases hbit : (BitVec.access npc 1 == 1#1) with
         | true => rw [hbit] at hc; exact orM_run_true hc
         | false => rw [hbit] at hc; rw [orM_run_false hc]; exact hY_branch
@@ -272,45 +232,24 @@ theorem legalize_menvcfg_Y_bit (o v res : BitVec 64) (s s' : State) (y_en : Bool
     (hy : (currentlyEnabled Ext_Y).run s = .ok y_en s)
     (hrun : (legalize_menvcfg o v).run s = .ok res s') :
     _get_MEnvcfg_Y res = if y_en then _get_MEnvcfg_Y v else 0#1 := by
+  have hse_if : ∀ (ext : extension) {α : Type} (f : Bool → SailM α),
+      (∀ b, StateEq (f b)) → StateEq (currentlyEnabled ext >>= f) :=
+    fun ext _ _ hf => StateEq.bind (stateEq_currentlyEnabled ext) hf
   unfold legalize_menvcfg at hrun
-  sail_step hrun => b1, s1, h1
-  have hs1 : s1 = s := by
-    sail_step h1 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h1; cases c <;> exact (pure_ok_iff.mp h1).2.symm
-  rw [hs1] at hrun
-  sail_step hrun => b2, s2, h2
-  have hs2 : s2 = s := by
-    sail_step h2 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h2; cases c <;> exact (pure_ok_iff.mp h2).2.symm
-  rw [hs2] at hrun
-  sail_step hrun => b3, s3, h3
-  have hs3 : s3 = s := by
-    sail_step h3 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h3; cases c <;> exact (pure_ok_iff.mp h3).2.symm
-  rw [hs3] at hrun
-  sail_step hrun => b4, s4, h4
-  have hs4 : s4 = s := by
-    sail_step h4 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h4
-    cases c
-    · exact (pure_ok_iff.mp h4).2.symm
-    · simp only [↓reduceIte] at h4; split at h4 <;> exact (pure_ok_iff.mp h4).2.symm
-  rw [hs4] at hrun
+  sail_step hrun => _, s1, h1
+  rw [hse_if _ _ (fun b => by cases b <;> exact StateEq.pure _) s _ s1 h1] at hrun
+  sail_step hrun => _, s2, h2
+  rw [hse_if _ _ (fun b => by cases b <;> exact StateEq.pure _) s _ s2 h2] at hrun
+  sail_step hrun => _, s3, h3
+  rw [hse_if _ _ (fun b => by cases b <;> exact StateEq.pure _) s _ s3 h3] at hrun
+  sail_step hrun => _, s4, h4
+  rw [hse_if _ _ (fun b => by cases b <;> simp only [Bool.false_eq_true, ↓reduceIte]; exact StateEq.pure _; exact StateEq.ite (StateEq.pure _) (StateEq.pure _)) s _ s4 h4] at hrun
   sail_step hrun => ybit, s5, h5
   rw [esm_bind_ok hy] at h5
-  cases y_en with
-  | false =>
+  cases y_en <;> (
     obtain ⟨hybit, _⟩ := pure_ok_iff.mp h5
     obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun
-    rw [← hres, get_update_MEnvcfg_Y, ← hybit]; rfl
-  | true =>
-    obtain ⟨hybit, _⟩ := pure_ok_iff.mp h5
-    obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun
-    rw [← hres, get_update_MEnvcfg_Y, ← hybit]; rfl
+    rw [← hres, get_update_MEnvcfg_Y, ← hybit]; rfl)
 
 /-- **Exact `Y` Bit Behavior of `legalize_senvcfg`**:
     `legalize_senvcfg o v` sets `senvcfg.Y` to `v.Y` if `currentlyEnabled Ext_Y = true`
@@ -320,39 +259,22 @@ theorem legalize_senvcfg_Y_bit (o v res : BitVec 64) (s s' : State) (y_en : Bool
     (hy : (currentlyEnabled Ext_Y).run s = .ok y_en s)
     (hrun : (legalize_senvcfg o v).run s = .ok res s') :
     _get_SEnvcfg_Y res = if y_en then _get_SEnvcfg_Y v else 0#1 := by
+  have hse_if : ∀ (ext : extension) {α : Type} (f : Bool → SailM α),
+      (∀ b, StateEq (f b)) → StateEq (currentlyEnabled ext >>= f) :=
+    fun ext _ _ hf => StateEq.bind (stateEq_currentlyEnabled ext) hf
   unfold legalize_senvcfg at hrun
-  sail_step hrun => b1, s1, h1
-  have hs1 : s1 = s := by
-    sail_step h1 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h1; cases c <;> exact (pure_ok_iff.mp h1).2.symm
-  rw [hs1] at hrun
-  sail_step hrun => b2, s2, h2
-  have hs2 : s2 = s := by
-    sail_step h2 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h2; cases c <;> exact (pure_ok_iff.mp h2).2.symm
-  rw [hs2] at hrun
-  sail_step hrun => b3, s3, h3
-  have hs3 : s3 = s := by
-    sail_step h3 => c, sc, hc
-    have hsc : sc = s := by unfold currentlyEnabled at hc; exact (pure_ok_iff.mp hc).2.symm
-    rw [hsc] at h3
-    cases c
-    · exact (pure_ok_iff.mp h3).2.symm
-    · simp only [↓reduceIte] at h3; split at h3 <;> exact (pure_ok_iff.mp h3).2.symm
-  rw [hs3] at hrun
+  sail_step hrun => _, s1, h1
+  rw [hse_if _ _ (fun b => by cases b <;> exact StateEq.pure _) s _ s1 h1] at hrun
+  sail_step hrun => _, s2, h2
+  rw [hse_if _ _ (fun b => by cases b <;> exact StateEq.pure _) s _ s2 h2] at hrun
+  sail_step hrun => _, s3, h3
+  rw [hse_if _ _ (fun b => by cases b <;> simp only [Bool.false_eq_true, ↓reduceIte]; exact StateEq.pure _; exact StateEq.ite (StateEq.pure _) (StateEq.pure _)) s _ s3 h3] at hrun
   sail_step hrun => ybit, s4, h4
   rw [esm_bind_ok hy] at h4
-  cases y_en with
-  | false =>
+  cases y_en <;> (
     obtain ⟨hybit, _⟩ := pure_ok_iff.mp h4
     obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun
-    rw [← hres, get_update_SEnvcfg_Y, ← hybit]; rfl
-  | true =>
-    obtain ⟨hybit, _⟩ := pure_ok_iff.mp h4
-    obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun
-    rw [← hres, get_update_SEnvcfg_Y, ← hybit]; rfl
+    rw [← hres, get_update_SEnvcfg_Y, ← hybit]; rfl)
 
 /-- **Exact `YRGE`/`SYRG`/`UYRG` Field Specification for `ext_legalize_mstatus` & `lower`/`lift`**:
     1. `ext_legalize_mstatus m v` copies `YRGE`, `SYRG`, and `UYRG` from `v` into `m`.

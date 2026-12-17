@@ -26,6 +26,19 @@ abbrev State := SequentialState RegisterType trivialChoiceSource
 def capWellFormed (c : Capability) : Prop :=
   c.tag = true → capIsMalformed c = false
 
+/-- Explicit decomposition of `capWellFormed`: a tagged capability has zero reserved bits
+    (`reserved_0 = 0`, `reserved_1 = 0`) and valid permissions and bounds encodings. -/
+theorem capWellFormed_iff (c : Capability) :
+    capWellFormed c ↔
+      (c.tag = true →
+        c.reserved_0 = 0#15 ∧ c.reserved_1 = 0#7 ∧
+        permsMalformed c = false ∧ boundsMalformed c = false) := by
+  unfold capWellFormed capIsMalformed capReservedValid
+  simp only [Functions.not, Bool.or_eq_false_iff, Bool.not_eq_false', Bool.and_eq_true,
+    beq_iff_eq, zeros, BitVec.zero_eq]
+  exact ⟨fun h ht => let ⟨⟨h0, h1⟩, hp, hb⟩ := h ht; ⟨h0, h1, hp, hb⟩,
+         fun h ht => let ⟨h0, h1, hp, hb⟩ := h ht; ⟨⟨h0, h1⟩, hp, hb⟩⟩
+
 /-- Parameterized predicate over all 43 `Capability`-typed architectural registers:
     `P_unpriv` applies to the 34 unprivileged capability registers (`x1`–`x31`, `PCC`, `nextPCC`, `ddc`),
     `P_priv` applies to the 9 privileged capability CSRs, and non-capability registers are `True`. -/
@@ -66,11 +79,33 @@ theorem pure_ok_iff {α : Type} {a b : α} {s s' : State} :
     (Pure.pure a : SailM α).run s = EStateM.Result.ok b s' ↔ a = b ∧ s = s' := by
   simp [Pure.pure, EStateM.run, EStateM.pure]
 
+theorem andM_pure_true {m : SailM Bool} {s : State} :
+    ((Pure.pure true : SailM Bool) <&&> m).run s = m.run s := rfl
+
+theorem andM_pure_false {m : SailM Bool} {s : State} :
+    ((Pure.pure false : SailM Bool) <&&> m).run s = EStateM.Result.ok false s := rfl
+
 theorem orM_pure_true {m : SailM Bool} {s : State} :
     ((Pure.pure true : SailM Bool) <||> m).run s = EStateM.Result.ok true s := rfl
 
 theorem orM_pure_false {m : SailM Bool} {s : State} :
     ((Pure.pure false : SailM Bool) <||> m).run s = m.run s := rfl
+
+theorem andM_run_true {m1 m2 : SailM Bool} {s s1 : State}
+    (h : m1.run s = EStateM.Result.ok true s1) : (m1 <&&> m2).run s = m2.run s1 := by
+  unfold _root_.andM; rw [esm_bind_ok h]; rfl
+
+theorem andM_run_false {m1 m2 : SailM Bool} {s s1 : State}
+    (h : m1.run s = EStateM.Result.ok false s1) : (m1 <&&> m2).run s = EStateM.Result.ok false s1 := by
+  unfold _root_.andM; rw [esm_bind_ok h]; rfl
+
+theorem orM_run_true {m1 m2 : SailM Bool} {s s1 : State}
+    (h : m1.run s = EStateM.Result.ok true s1) : (m1 <||> m2).run s = EStateM.Result.ok true s1 := by
+  unfold _root_.orM; rw [esm_bind_ok h]; rfl
+
+theorem orM_run_false {m1 m2 : SailM Bool} {s s1 : State}
+    (h : m1.run s = EStateM.Result.ok false s1) : (m1 <||> m2).run s = m2.run s1 := by
+  unfold _root_.orM; rw [esm_bind_ok h]; rfl
 
 theorem internal_error_not_ok {α : Type} {file : String} {line : Int} {msg : String}
     {s s' : State} {a : α}
@@ -79,12 +114,20 @@ theorem internal_error_not_ok {α : Type} {file : String} {line : Int} {msg : St
   simp [Bind.bind, EStateM.run, EStateM.bind, LeanRV64D.sail_assert, PreSail.sail_assert,
         MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
 
+theorem sail_assert_true_ok (msg : String) (s : State) :
+    (LeanRV64D.sail_assert true msg).run s = EStateM.Result.ok () s := rfl
+
 theorem sail_assert_ok_elim {b : Bool} {msg : String} {s s' : State} {u : Unit}
     (h : (LeanRV64D.sail_assert b msg).run s = EStateM.Result.ok u s') : b = true ∧ s' = s := by
   simp only [LeanRV64D.sail_assert, PreSail.sail_assert, EStateM.run] at h
   cases b
   · simp [MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
   · simp [Pure.pure, EStateM.pure] at h; exact ⟨rfl, h.symm⟩
+
+theorem readReg_eval {r : Register} {s : State} {v : RegisterType r}
+    (h : s.regs.get? r = some v) : (LeanRV64D.readReg r).run s = EStateM.Result.ok v s := by
+  simp only [LeanRV64D.readReg, PreSail.readReg, EStateM.run, Bind.bind, EStateM.bind,
+             get, getThe, MonadStateOf.get, EStateM.get, h, Pure.pure, EStateM.pure]
 
 theorem readReg_ok_elim {r : Register} {s s' : State} {v : RegisterType r}
     (h : (LeanRV64D.readReg r).run s = EStateM.Result.ok v s') :
@@ -102,14 +145,32 @@ theorem writeReg_ok_elim {r : Register} {v : RegisterType r} {s s' : State} {u :
              MonadState.modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet] at h
   exact (EStateM.Result.ok.inj h).2.symm
 
+theorem andM_ok_elim {m1 m2 : SailM Bool} {b : Bool} {s s' : State}
+    (h : (m1 <&&> m2).run s = EStateM.Result.ok b s') :
+    (m1.run s = EStateM.Result.ok false s' ∧ b = false) ∨
+    (∃ s1, m1.run s = EStateM.Result.ok true s1 ∧ m2.run s1 = EStateM.Result.ok b s') := by
+  unfold _root_.andM at h
+  obtain ⟨b1, s1, h1, h2⟩ := bind_ok_elim h
+  cases b1
+  · obtain ⟨hb, hs⟩ := pure_ok_iff.mp h2; rw [hs] at h1; exact Or.inl ⟨h1, hb.symm⟩
+  · exact Or.inr ⟨s1, h1, h2⟩
+
+theorem orM_ok_elim {m1 m2 : SailM Bool} {b : Bool} {s s' : State}
+    (h : (m1 <||> m2).run s = EStateM.Result.ok b s') :
+    (m1.run s = EStateM.Result.ok true s' ∧ b = true) ∨
+    (∃ s1, m1.run s = EStateM.Result.ok false s1 ∧ m2.run s1 = EStateM.Result.ok b s') := by
+  unfold _root_.orM at h
+  obtain ⟨b1, s1, h1, h2⟩ := bind_ok_elim h
+  cases b1
+  · exact Or.inr ⟨s1, h1, h2⟩
+  · obtain ⟨hb, hs⟩ := pure_ok_iff.mp h2; rw [hs] at h1; exact Or.inl ⟨h1, hb.symm⟩
+
 theorem andM_ok_true {m1 m2 : SailM Bool} {s s' : State}
     (h : (m1 <&&> m2).run s = EStateM.Result.ok true s') :
     ∃ s1, m1.run s = EStateM.Result.ok true s1 ∧ m2.run s1 = EStateM.Result.ok true s' := by
-  unfold _root_.andM at h
-  obtain ⟨b, s1, hb, h2⟩ := bind_ok_elim h
-  cases b
-  · cases (pure_ok_iff.mp h2).1
-  · exact ⟨s1, hb, h2⟩
+  rcases andM_ok_elim h with ⟨_, hf⟩ | h2
+  · cases hf
+  · exact h2
 
 theorem andM_pure_ok_true {b : Bool} {m : SailM Bool} {s s' : State}
     (h : ((Pure.pure b : SailM Bool) <&&> m).run s = EStateM.Result.ok true s') :
@@ -122,11 +183,9 @@ theorem orM_ok_true {m1 m2 : SailM Bool} {s s' : State}
     (h : (m1 <||> m2).run s = EStateM.Result.ok true s') :
     m1.run s = EStateM.Result.ok true s' ∨
     ∃ s1, m1.run s = EStateM.Result.ok false s1 ∧ m2.run s1 = EStateM.Result.ok true s' := by
-  unfold _root_.orM at h
-  obtain ⟨b, s1, hb, h2⟩ := bind_ok_elim h
-  cases b
-  · exact Or.inr ⟨s1, hb, h2⟩
-  · have ⟨_, hs⟩ := pure_ok_iff.mp h2; exact Or.inl (hs ▸ hb)
+  rcases orM_ok_elim h with ⟨h1, _⟩ | h2
+  · exact Or.inl h1
+  · exact Or.inr h2
 
 theorem clearTagIf_tag_eq_true {c : Capability} {cond : Bool}
     (h : (clearTagIf c cond).tag = true) : c.tag = true ∧ cond = false := by
@@ -145,7 +204,7 @@ macro "sail_run_simp" : tactic =>
     modify, modifyGet, MonadState.modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet,
     LeanRV64D.sail_assert, PreSail.sail_assert, andM, orM, toBool])
 
-/-! ### 3. Hoare-Triple Judgments (`PreservesInv`, `PreservesRegs`, `PureSail`, `Hoare`) -/
+/-! ### 3. Hoare-Triple Judgments (`PreservesInv`, `PreservesRegs`, `StateEq`, `PureSail`, `Hoare`) -/
 
 /-- Generic invariant-preservation triple `{ I } m { I ∧ Q }`. -/
 def PreservesInv (I : State → Prop) {α : Type} (m : SailM α) (Q : α → Prop := fun _ => True) : Prop :=
@@ -157,6 +216,43 @@ abbrev PreservesWF {α : Type} (m : SailM α) (Q : α → Prop := fun _ => True)
 /-- Computations that never modify any CPU register (`s'.regs = s.regs`). -/
 def PreservesRegs {α : Type} (m : SailM α) (Q : α → Prop := fun _ => True) : Prop :=
   ∀ s a s', m.run s = EStateM.Result.ok a s' → s'.regs = s.regs ∧ Q a
+
+/-- Read-only computations that leave the entire machine state unchanged (`s' = s`). -/
+def StateEq {α : Type} (m : SailM α) : Prop :=
+  ∀ s a s', m.run s = EStateM.Result.ok a s' → s' = s
+
+theorem StateEq.pure {α : Type} (a : α) : StateEq (Pure.pure a : SailM α) :=
+  fun _ _ _ h => (pure_ok_iff.mp h).2.symm
+
+theorem StateEq.bind {α β : Type} {m : SailM α} {f : α → SailM β}
+    (hm : StateEq m) (hf : ∀ a, StateEq (f a)) : StateEq (m >>= f) := fun s b s' h => by
+  sail_step h => a, s1, h1; rw [hm s a s1 h1] at h; exact hf a s b s' h
+
+theorem StateEq.readReg (r : Register) : StateEq (LeanRV64D.readReg r) :=
+  fun _ _ _ h => (readReg_ok_elim h).2
+
+theorem StateEq.assert (p : Bool) (msg : String) : StateEq (LeanRV64D.sail_assert p msg) :=
+  fun _ _ _ h => (sail_assert_ok_elim h).2
+
+theorem StateEq.internal_error {α : Type} (f : String) (l : Int) (msg : String) :
+    StateEq (internal_error f l msg : SailM α) :=
+  fun _ _ _ h => absurd h internal_error_not_ok
+
+theorem StateEq.andM {m1 m2 : SailM Bool} (h1 : StateEq m1) (h2 : StateEq m2) :
+    StateEq (m1 <&&> m2) :=
+  StateEq.bind h1 fun b => by cases b; exact StateEq.pure false; exact h2
+
+theorem StateEq.orM {m1 m2 : SailM Bool} (h1 : StateEq m1) (h2 : StateEq m2) :
+    StateEq (m1 <||> m2) :=
+  StateEq.bind h1 fun b => by cases b; exact h2; exact StateEq.pure true
+
+theorem StateEq.ite {α : Type} {c : Bool} {t e : SailM α}
+    (ht : StateEq t) (he : StateEq e) : StateEq (if c = true then t else e) := by
+  cases c; exact he; exact ht
+
+theorem StateEq.toPreservesRegs {α : Type} {m : SailM α} (h : StateEq m) :
+    PreservesRegs m (fun _ => True) :=
+  fun s a s' hrun => ⟨congrArg SequentialState.regs (h s a s' hrun), trivial⟩
 
 /-- State-independent pure Sail helpers: leave the entire state untouched and produce
     the exact same result from ANY state `s2`. -/
@@ -250,9 +346,13 @@ theorem PureSail.toPreservesInv {I : State → Prop} (hI : RegOnlyInv I)
     {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q) : PreservesInv I m Q :=
   h.toPreservesRegs.toPreservesInv hI
 
+theorem PureSail.toStateEq {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q) :
+    StateEq m :=
+  fun s a s' hrun => (h s a s' hrun).1
+
 theorem PureSail.stateEq {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q)
     {s s' : State} {a : α} (hrun : m.run s = EStateM.Result.ok a s') : s' = s :=
-  (h s a s' hrun).1
+  h.toStateEq s a s' hrun
 
 theorem PureSail.transfer {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q)
     {s s' : State} {a : α} (hrun : m.run s = EStateM.Result.ok a s') (s2 : State) :
