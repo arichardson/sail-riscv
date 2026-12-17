@@ -338,4 +338,102 @@ structure PlatformExternsPreserveRegs : Prop where
   plat_term_read_regs : PreservesRegs (plat_term_read ())
   get_16_random_bits_regs : PreservesRegs (get_16_random_bits ())
 
+/-! ### 5. SailM Execution Helpers & `sail_step` Tactic
+
+These tiny lemmas let instruction-level proofs step through `do`-blocks linearly
+without repeating nested `cases ... | error => ... | ok => ...` boilerplate. -/
+
+/-- Forward rewrite for `(m >>= f).run s` when `m.run s = ok a s1`. -/
+theorem esm_bind_ok {α β : Type} {m : SailM α} {f : α → SailM β} {s s1 : State} {a : α}
+    (h : m.run s = EStateM.Result.ok a s1) :
+    (m >>= f).run s = (f a).run s1 := by
+  simp only [Bind.bind, EStateM.run, EStateM.bind] at h ⊢
+  rw [h]
+
+/-- Backward elimination for `(m >>= f).run s = ok b s'`: extracts the intermediate
+    value `a`, intermediate state `s1`, and both sub-executions in one step. -/
+theorem bind_ok_elim {α β : Type} {m : SailM α} {f : α → SailM β} {s s' : State} {b : β}
+    (h : (m >>= f).run s = EStateM.Result.ok b s') :
+    ∃ a s1, m.run s = EStateM.Result.ok a s1 ∧ (f a).run s1 = EStateM.Result.ok b s' := by
+  simp only [Bind.bind, EStateM.run, EStateM.bind] at h
+  cases hm : m s with
+  | error e s1 => rw [hm] at h; cases h
+  | ok a s1 => rw [hm] at h; exact ⟨a, s1, hm, h⟩
+
+/-- Characterization of `(pure a).run s = ok b s'`. -/
+theorem pure_ok_iff {α : Type} {a b : α} {s s' : State} :
+    (Pure.pure a : SailM α).run s = EStateM.Result.ok b s' ↔ a = b ∧ s = s' := by
+  simp [Pure.pure, EStateM.run, EStateM.pure]
+
+theorem andM_pure_false {m : SailM Bool} {s : State} :
+    ((Pure.pure false : SailM Bool) <&&> m).run s = EStateM.Result.ok false s := rfl
+
+theorem andM_pure_true {m : SailM Bool} {s : State} :
+    ((Pure.pure true : SailM Bool) <&&> m).run s = m.run s := rfl
+
+theorem orM_pure_true {m : SailM Bool} {s : State} :
+    ((Pure.pure true : SailM Bool) <||> m).run s = EStateM.Result.ok true s := rfl
+
+theorem orM_pure_false {m : SailM Bool} {s : State} :
+    ((Pure.pure false : SailM Bool) <||> m).run s = m.run s := rfl
+
+/-- `internal_error` always throws and can never return `EStateM.Result.ok`. -/
+theorem internal_error_not_ok {α : Type} {file : String} {line : Int} {msg : String}
+    {s s' : State} {a : α}
+    (h : (internal_error file line msg : SailM α).run s = EStateM.Result.ok a s') : False := by
+  unfold internal_error at h
+  simp [Bind.bind, EStateM.run, EStateM.bind, LeanRV64D.sail_assert, PreSail.sail_assert,
+        MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
+
+/-- `sail_assert b msg` succeeds iff `b = true` and leaves the state unchanged. -/
+theorem sail_assert_ok_elim {b : Bool} {msg : String} {s s' : State} {u : Unit}
+    (h : (LeanRV64D.sail_assert b msg).run s = EStateM.Result.ok u s') :
+    b = true ∧ s' = s := by
+  simp only [LeanRV64D.sail_assert, PreSail.sail_assert, EStateM.run] at h
+  cases b
+  · simp [MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
+  · simp [Pure.pure, EStateM.pure] at h
+    exact ⟨rfl, h.symm⟩
+
+/-- `readReg r` succeeds iff `s.regs.get? r = some v` and leaves the state unchanged. -/
+theorem readReg_ok_elim {r : Register} {s s' : State} {v : RegisterType r}
+    (h : (LeanRV64D.readReg r).run s = EStateM.Result.ok v s') :
+    s.regs.get? r = some v ∧ s' = s := by
+  simp only [LeanRV64D.readReg, PreSail.readReg, EStateM.run, Bind.bind, EStateM.bind,
+             get, getThe, MonadStateOf.get, EStateM.get] at h
+  cases hget : s.regs.get? r with
+  | none =>
+    rw [hget] at h
+    simp [MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
+  | some v0 =>
+    rw [hget] at h
+    simp [Pure.pure, EStateM.pure] at h
+    exact ⟨h.1 ▸ rfl, h.2.symm⟩
+
+/-- If `(m1 <&&> m2).run s = ok true s'`, both `m1` and `m2` returned `true`. -/
+theorem andM_ok_true {m1 m2 : SailM Bool} {s s' : State}
+    (h : (m1 <&&> m2).run s = EStateM.Result.ok true s') :
+    ∃ s1, m1.run s = EStateM.Result.ok true s1 ∧ m2.run s1 = EStateM.Result.ok true s' := by
+  unfold _root_.andM at h
+  obtain ⟨b, s1, hb, h2⟩ := bind_ok_elim h
+  cases b
+  · have := (pure_ok_iff.mp h2).1; cases this
+  · exact ⟨s1, hb, h2⟩
+
+/-- If `(m1 <||> m2).run s = ok true s'`, either `m1` returned `true` or `m1` returned `false`
+    and `m2` returned `true`. -/
+theorem orM_ok_true {m1 m2 : SailM Bool} {s s' : State}
+    (h : (m1 <||> m2).run s = EStateM.Result.ok true s') :
+    m1.run s = EStateM.Result.ok true s' ∨
+    ∃ s1, m1.run s = EStateM.Result.ok false s1 ∧ m2.run s1 = EStateM.Result.ok true s' := by
+  unfold _root_.orM at h
+  obtain ⟨b, s1, hb, h2⟩ := bind_ok_elim h
+  cases b
+  · exact Or.inr ⟨s1, hb, h2⟩
+  · have ⟨_, hs⟩ := pure_ok_iff.mp h2; exact Or.inl (hs ▸ hb)
+
+/-- Step forward through one `>>=` in a `SailM` hypothesis `h : (m >>= f).run s = ok b s'`. -/
+macro "sail_step " h:ident " => " a:rcasesPat ", " s:rcasesPat ", " ha:rcasesPat : tactic =>
+  `(tactic| obtain ⟨$a, $s, $ha, $h⟩ := bind_ok_elim $h)
+
 end CheriProofs

@@ -15,10 +15,10 @@
   2. **Permission Legalization, Malformed Zeroing, and Load-Global Semantics**:
      - `legalizePermsAndMode_64_rules` — catches PR #43 (`18d83f1`, `SL → C ∧ W` rule).
      - `getCapPermsLegalized_malformed_zero` — catches PR #34 (`9c444d1`, zero `G`/`SDP`).
-     - `legalizeLoadedPermissions_restricts_g` — catches PR #45 (`686ceed`, `LG` vs `LM`).
+     - `legalizeLoadedPermissions_clears_g_without_LG` — catches PR #45 (`686ceed`, `LG` vs `LM`).
   3. **Data, CBO, and Instruction Fetch Address Checks**:
      - `anyByteInCapBounds_zero_len_false` — catches PR #51 (`bba5483`, zero-len CBO).
-     - `ext_data_get_addr_ok_spec` — catches `840093c` (`cbo.inval` whole-line bounds)
+     - `ext_data_get_addr_cbo_inval_spec` — catches `840093c` (`cbo.inval` whole-line bounds)
        and `04367e2` (`capTaggedAndNotMalformed`).
      - `cheri_fetch_addr_check_ok_spec` — catches `04367e2` (fetch `capTaggedAndNotMalformed` + `canX`).
   4. **PTE Permission Checks & `AMOSwapCap` Trap-Before-Write Ordering**:
@@ -55,41 +55,46 @@ private theorem rY_bits_regs_only (rd : regidx) {s1 s2 : State} {v : Capability}
   | Regidx idx =>
     dsimp only at hr ⊢
     split at hr
-    · simp only [Pure.pure, EStateM.run, EStateM.pure] at hr ⊢
-      cases hr; exact ⟨s2, rfl⟩
+    · obtain ⟨rfl, _⟩ := pure_ok_iff.mp hr; exact ⟨s2, rfl⟩
     all_goals
-      simp only [readReg, PreSail.readReg, get, MonadState.get, getThe,
-                 MonadStateOf.get, EStateM.run, EStateM.get, Bind.bind,
-                 EStateM.bind, Pure.pure] at hr ⊢
-      rw [hregs]
-      cases hget : s1.regs.get? _ with
-      | none => rw [hget] at hr; cases hr
-      | some val => rw [hget] at hr; cases hr; exact ⟨s2, rfl⟩
+      obtain ⟨hget, _⟩ := readReg_ok_elim hr
+      exact ⟨s2, by simp [readReg, PreSail.readReg, get, MonadState.get, getThe,
+                          MonadStateOf.get, EStateM.run, EStateM.get, Bind.bind,
+                          EStateM.bind, Pure.pure, EStateM.pure, hregs, hget]⟩
 
 private theorem destCapWF_bind_post_preserves {α β : Type} {rd : regidx}
     {m : SailM α} {f : α → SailM β}
     (hm : DestCapWF rd m) (hf : ∀ a, PreservesRegs (f a) (fun _ => True)) :
     DestCapWF rd (m >>= f) := by
   intro s b s' hrun v s'' hr
-  simp only [Bind.bind, EStateM.run, EStateM.bind] at hrun
-  cases h : m s with
-  | error _ _ => rw [h] at hrun; cases hrun
-  | ok a s1 =>
-    rw [h] at hrun
-    have hregs := (hf a s1 b s' hrun).1
-    obtain ⟨s1'', hr1⟩ := rY_bits_regs_only rd hregs.symm hr
-    exact hm s a s1 h v s1'' hr1
+  sail_step hrun => a, s1, h
+  obtain ⟨s1'', hr1⟩ := rY_bits_regs_only rd (hf a s1 b s' hrun).1.symm hr
+  exact hm s a s1 h v s1'' hr1
+
+private theorem destCapWF_bind_preserves {α β : Type} {rd : regidx} {P : α → Prop}
+    {m : SailM α} {f : α → SailM β}
+    (hm : PreservesRegs m P) (hf : ∀ a, P a → DestCapWF rd (f a)) :
+    DestCapWF rd (m >>= f) := by
+  intro s b s' hrun v s'' hr
+  sail_step hrun => a, s1, h
+  exact hf a (hm s a s1 h).2 s1 b s' hrun v s'' hr
+
+private theorem destCapWF_bind_pure {α : Type} {rd : regidx} {m : SailM α} {b : ExecutionResult}
+    (hm : DestCapWF rd m) : DestCapWF rd (m >>= fun _ => Pure.pure b) := by
+  intro s res s' hrun v s'' hr
+  sail_step hrun => a, s1, h
+  obtain ⟨_, rfl⟩ := pure_ok_iff.mp hrun
+  exact hm s a s1 h v s'' hr
 
 private theorem writeReg_readReg_eq {r : Register} {c : RegisterType r} {s s' s'' : State}
     {v : RegisterType r}
     (hw : (writeReg r c).run s = EStateM.Result.ok () s')
     (hr : (readReg r).run s' = EStateM.Result.ok v s'') : v = c := by
-  simp only [writeReg, PreSail.writeReg, EStateM.run,
-             readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get,
-             EStateM.get, Bind.bind, EStateM.bind, Pure.pure] at hw hr
+  simp only [writeReg, PreSail.writeReg, EStateM.run] at hw
   cases hw
-  simp only [Std.ExtDHashMap.get?_insert, beq_self_eq_true, ↓reduceDIte] at hr
-  cases hr; rfl
+  have ⟨hget, _⟩ := readReg_ok_elim hr
+  simp only [Std.ExtDHashMap.get?_insert, beq_self_eq_true, ↓reduceDIte] at hget
+  cases hget; rfl
 
 /-- Helper: after `wY_bits rd c` with `capWellFormed c`, reading `rd` via `rY_bits rd`
     always yields a well-formed capability (with NO assumptions on `s`!). -/
@@ -119,19 +124,16 @@ theorem wY_bits_destCapWF (rd : regidx) {c : Capability} (hwf : capWellFormed c)
     rcases hcases with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
                        h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
     · simp only [BitVec.toNatInt, h, Pure.pure, EStateM.run] at hr
-      cases hr
-      exact capWellFormed_null_cap
+      cases hr; exact capWellFormed_null_cap
     all_goals
       simp only [BitVec.toNatInt, h] at hrun hr
-      rw [writeReg_readReg_eq hrun hr]
-      exact hwf
+      rw [writeReg_readReg_eq hrun hr]; exact hwf
 
 private theorem preservesRegs_rY_bits (r : regidx) :
     PreservesRegs (rY_bits r) (fun _ => True) := by
   cases r with
   | Regidx idx =>
-    unfold rY_bits rY rX_full
-    dsimp only
+    unfold rY_bits rY rX_full; dsimp only
     split
     · exact PreservesRegs.pure (Q := fun _ => True) trivial
     all_goals exact PreservesRegs.readReg _
@@ -143,28 +145,6 @@ private theorem preservesRegs_getCapPermsLegalized (c : Capability) :
   · exact PreservesRegs.pure (Q := fun _ => True) trivial
   · exact PreservesRegs.bind (preservesRegs_getArchPermsLegalized c) fun _ _ =>
       PreservesRegs.pure (Q := fun _ => True) trivial
-
-private theorem destCapWF_bind_preserves {α β : Type} {rd : regidx} {P : α → Prop}
-    {m : SailM α} {f : α → SailM β}
-    (hm : PreservesRegs m P) (hf : ∀ a, P a → DestCapWF rd (f a)) :
-    DestCapWF rd (m >>= f) := by
-  intro s b s' hrun v s'' hr
-  simp only [Bind.bind, EStateM.run, EStateM.bind] at hrun
-  cases h : m s with
-  | error _ _ => rw [h] at hrun; cases hrun
-  | ok a s1 =>
-    rw [h] at hrun
-    exact hf a (hm s a s1 h).2 s1 b s' hrun v s'' hr
-
-private theorem destCapWF_bind_pure {α : Type} {rd : regidx} {m : SailM α} {b : ExecutionResult}
-    (hm : DestCapWF rd m) : DestCapWF rd (m >>= fun _ => Pure.pure b) := by
-  intro s res s' hrun v s'' hr
-  simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure] at hrun
-  cases h : m s with
-  | error _ _ => rw [h] at hrun; cases hrun
-  | ok a s1 =>
-    rw [h] at hrun; cases hrun
-    exact hm s a s' h v s'' hr
 
 /-- **Catches PR #58 (`f0d34b2`, Robert Watson AIVHAI)**:
     `YSEALE` ALWAYS writes a well-formed capability to `rd`, even if `rs2` holds a
@@ -185,11 +165,11 @@ theorem execute_YMODEW_dest_wf (rd rs1 rs2 : regidx) :
   refine destCapWF_bind_preserves (preservesRegs_rY_bits rs1) fun c1 _ => ?_
   refine destCapWF_bind_preserves (preservesRegs_rX_bits rs2) fun _ _ => ?_
   simp only [pure_bind]
-  refine destCapWF_bind_preserves (preservesRegs_canX _) fun hasMode _ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_canX _) fun _ _ => ?_
   have hwf1 : capWellFormed (clearTagIf c1 (capIsSealed c1 || capIsMalformed c1)) :=
     capWellFormed_clearTagIf_malformed c1 (capIsSealed c1)
   split
-  · refine destCapWF_bind_preserves (preservesRegs_setCapMode _ _) fun c' ⟨hwf_imp, _⟩ => ?_
+  · refine destCapWF_bind_preserves (preservesRegs_setCapMode _ _) fun _ ⟨hwf_imp, _⟩ => ?_
     exact destCapWF_bind_pure (wY_bits_destCapWF rd (hwf_imp hwf1))
   · exact destCapWF_bind_pure (wY_bits_destCapWF rd hwf1)
 
@@ -200,16 +180,14 @@ theorem execute_YPERMC_dest_wf (rd rs1 rs2 : regidx) :
     DestCapWF rd (execute_YPERMC rd rs1 rs2) := by
   unfold execute_YPERMC
   refine destCapWF_bind_preserves (preservesRegs_rY_bits rs1) fun c1 _ => ?_
-  refine destCapWF_bind_preserves (preservesRegs_rX_bits rs2) fun mask _ => ?_
-  refine destCapWF_bind_preserves (preservesRegs_getCapPermsLegalized c1) fun oldP _ => ?_
-  refine destCapWF_bind_preserves (preservesRegs_setArchPerms c1 _) fun c' ⟨_, hwf_imp, _⟩ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_rX_bits rs2) fun _ _ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_getCapPermsLegalized c1) fun _ _ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_setArchPerms c1 _) fun _ ⟨_, hwf_imp, _⟩ => ?_
   simp only [pure_bind]
-  refine destCapWF_bind_pure (wY_bits_destCapWF rd ?_)
-  intro ht'
+  refine destCapWF_bind_pure (wY_bits_destCapWF rd fun ht' => ?_)
   unfold clearTagIf at ht'
   simp only [Bool.and_eq_true, Functions.not, Bool.not_eq_true', Bool.or_eq_false_iff] at ht'
-  obtain ⟨ht_c', _, hm1⟩ := ht'
-  exact hwf_imp (fun _ => hm1) ht_c'
+  exact hwf_imp (fun _ => ht'.2.2) ht'.1
 
 /-- **Catches `04367e2` (`setCapAddrChecked`)**:
     `YADDRW` ALWAYS writes a well-formed capability to `rd`, even if `rs1` holds a
@@ -219,7 +197,7 @@ theorem execute_YADDRW_dest_wf (rd rs1 rs2 : regidx) :
   unfold execute_YADDRW
   refine destCapWF_bind_preserves (preservesRegs_rY_bits rs1) fun c1 _ => ?_
   refine destCapWF_bind_preserves (preservesRegs_rX_bits rs2) fun a _ => ?_
-  refine destCapWF_bind_preserves (preservesRegs_setCapAddrChecked c1 a false) fun c' ⟨hwf', _⟩ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_setCapAddrChecked c1 a false) fun _ ⟨hwf', _⟩ => ?_
   exact destCapWF_bind_pure (wY_bits_destCapWF rd hwf')
 
 /-- **Catches forged-tag `bitsToCap`**:
@@ -227,8 +205,8 @@ theorem execute_YADDRW_dest_wf (rd rs1 rs2 : regidx) :
 theorem execute_YHIW_dest_wf (rd rs1 rs2 : regidx) :
     DestCapWF rd (execute_YHIW rd rs1 rs2) := by
   unfold execute_YHIW
-  refine destCapWF_bind_preserves (preservesRegs_rX_bits rs1) fun lo _ => ?_
-  refine destCapWF_bind_preserves (preservesRegs_rX_bits rs2) fun hi _ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_rX_bits rs1) fun _ _ => ?_
+  refine destCapWF_bind_preserves (preservesRegs_rX_bits rs2) fun _ _ => ?_
   exact destCapWF_bind_pure (wY_bits_destCapWF rd (capWellFormed_bitsToCap_false _))
 
 /-! ### 2. Permission Legalization, Malformed Zeroing, and Load-Global (PR #43, #34, #45) -/
@@ -249,38 +227,9 @@ theorem legalizePermsAndMode_64_rules (p : ArchPerms) (m : PointerMode) :
     (r.1.SL = true → r.1.C = true ∧ r.1.W = true) ∧
     (r.1.ASR = true → r.1.X = true) ∧
     (r.2 = PointerMode.IntPtrMode → r.1.X = true) := by
-  unfold legalizePermsAndMode_64
-  dsimp only
-  generalize hp1 : (if (p.R || p.W) = true then p else { p with C := false }) = p1
-  have h1 : p1.C = true → p1.R = true ∨ p1.W = true := by
-    rw [← hp1]; split <;> simp_all
-  generalize hp2 : (if (p1.C && p1.R) = true then p1 else { p1 with LG := false }) = p2
-  have h2_eq : p2.C = p1.C ∧ p2.R = p1.R ∧ p2.W = p1.W := by rw [← hp2]; split <;> simp
-  have h2_lg : p2.LG = true → p2.C = true ∧ p2.R = true := by rw [← hp2]; split <;> simp_all
-  generalize hp3 : (if (p2.C && p2.R) = true then p2 else { p2 with LM := false }) = p3
-  have h3_eq : p3.C = p2.C ∧ p3.R = p2.R ∧ p3.W = p2.W ∧ p3.LG = p2.LG := by rw [← hp3]; split <;> simp
-  have h3_lm : p3.LM = true → p3.C = true ∧ p3.R = true := by rw [← hp3]; split <;> simp_all
-  generalize hp4 : (if (p3.C && p3.W) = true then p3 else { p3 with SL := false }) = p4
-  have h4_eq : p4.C = p3.C ∧ p4.R = p3.R ∧ p4.W = p3.W ∧ p4.LG = p3.LG ∧ p4.LM = p3.LM := by
-    rw [← hp4]; split <;> simp
-  have h4_sl : p4.SL = true → p4.C = true ∧ p4.W = true := by rw [← hp4]; split <;> simp_all
-  generalize hp5 : (if p4.X = true then p4 else { p4 with ASR := false }) = p5
-  have h5_eq : p5.C = p4.C ∧ p5.R = p4.R ∧ p5.W = p4.W ∧ p5.LG = p4.LG ∧ p5.LM = p4.LM ∧ p5.SL = p4.SL := by
-    rw [← hp5]; split <;> simp
-  have h5_asr : p5.ASR = true → p5.X = true := by rw [← hp5]; split <;> simp_all
-  have h6_mode : (if p5.X = true then m else pointer_mode_encdec_backwards 0#1) = PointerMode.IntPtrMode →
-      p5.X = true := by
-    intro hm
-    cases hx : p5.X
-    · simp [hx, pointer_mode_encdec_backwards] at hm
-    · rfl
-  refine ⟨?_, ?_, ?_, ?_, h5_asr, h6_mode⟩
-  · rw [h5_eq.1, h4_eq.1, h3_eq.1, h2_eq.1, h5_eq.2.1, h4_eq.2.1, h3_eq.2.1, h2_eq.2.1,
-        h5_eq.2.2.1, h4_eq.2.2.1, h3_eq.2.2.1, h2_eq.2.2]; exact h1
-  · rw [h5_eq.2.2.2.1, h4_eq.2.2.2.1, h3_eq.2.2.2, h5_eq.1, h4_eq.1, h3_eq.1,
-        h5_eq.2.1, h4_eq.2.1, h3_eq.2.1]; exact h2_lg
-  · rw [h5_eq.2.2.2.2.1, h4_eq.2.2.2.2, h5_eq.1, h4_eq.1, h5_eq.2.1, h4_eq.2.1]; exact h3_lm
-  · rw [h5_eq.2.2.2.2.2, h5_eq.1, h5_eq.2.2.1]; exact h4_sl
+  rcases p with ⟨R, W, C, X, LM, SL, LG, ASR⟩
+  cases m <;> simp only [legalizePermsAndMode_64, pointer_mode_encdec_backwards,
+    Bool.or_eq_true, Bool.and_eq_true] <;> grind
 
 /-- **Catches PR #34 (`9c444d1`, zero `G` and `SDP` in `YPERMR`/`YPERMC` when malformed)**:
     Whenever `capIsMalformed c = true`, `getCapPermsLegalized c` returns the exact
@@ -293,32 +242,24 @@ theorem getCapPermsLegalized_malformed_zero (c : Capability) (hm : capIsMalforme
       _get_BitPerms_SDP res = 0#4 := by
   intro s res s' hrun
   unfold getCapPermsLegalized at hrun
-  simp only [hm, ↓reduceIte, Pure.pure, EStateM.run, EStateM.pure] at hrun
-  cases hrun
-  exact ⟨rfl, by decide, by decide⟩
+  simp only [hm, ↓reduceIte, pure_ok_iff] at hrun
+  exact ⟨hrun.1.symm, by rw [← hrun.1]; decide, by rw [← hrun.1]; decide⟩
 
 private def PreservesState {α : Type} (m : SailM α) : Prop :=
   ∀ s a s', m.run s = EStateM.Result.ok a s' → s' = s
 
-private theorem PreservesState.pure {α : Type} (a : α) : PreservesState (Pure.pure a : SailM α) := by
-  intro s _ s' h; simp [Pure.pure, EStateM.run, EStateM.pure] at h; exact h.2.symm
+private theorem PreservesState.pure {α : Type} (a : α) : PreservesState (Pure.pure a : SailM α) :=
+  fun _ _ _ h => (pure_ok_iff.mp h).2.symm
 
 private theorem PreservesState.bind {α β : Type} {m : SailM α} {f : α → SailM β}
     (hm : PreservesState m) (hf : ∀ a, PreservesState (f a)) : PreservesState (m >>= f) := by
   intro s b s' h
-  simp only [Bind.bind, EStateM.run, EStateM.bind] at h
-  cases h1 : m s with
-  | error _ _ => rw [h1] at h; cases h
-  | ok a s1 =>
-    rw [h1] at h
-    exact (hf a s1 b s' h).trans (hm s a s1 h1)
+  sail_step h => a, s1, h1
+  exact (hf a s1 b s' h).trans (hm s a s1 h1)
 
 private theorem PreservesState.sail_assert (b : Bool) (msg : String) :
-    PreservesState (sail_assert b msg) := by
-  intro s _ s' h
-  cases b <;> simp [PreSail.sail_assert, Pure.pure, EStateM.run, EStateM.pure,
-    throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
-  exact h.symm
+    PreservesState (sail_assert b msg) :=
+  fun _ _ _ h => (sail_assert_ok_elim h).2
 
 private theorem legalizeLoadedArchPerms_preserves_g (c auth : Capability) :
     PreservesRegs (legalizeLoadedArchPerms c auth) (fun c' => c'.g = c.g) := by
@@ -330,12 +271,11 @@ private theorem legalizeLoadedArchPerms_preserves_g (c auth : Capability) :
     (PreservesRegs.andM (PreservesRegs.pure trivial)
       (PreservesRegs.bind (preservesRegs_canLG auth) fun _ _ => PreservesRegs.pure trivial)) fun clearLG _ => ?_
   dsimp only
-  cases hcond : (clearWLM || clearLG)
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    exact PreservesRegs.pure rfl
+  cases (clearWLM || clearLG)
+  · simp only [Bool.false_eq_true, ↓reduceIte]; exact PreservesRegs.pure rfl
   · simp only [↓reduceIte]
-    refine PreservesRegs.bind (preservesRegs_getArchPermsLegalized c) fun perms _ => ?_
-    refine (preservesRegs_setArchPerms c _).weaken fun c' ⟨hg, _, _⟩ => by rw [hg]
+    refine PreservesRegs.bind (preservesRegs_getArchPermsLegalized c) fun _ _ => ?_
+    exact (preservesRegs_setArchPerms c _).weaken fun _ ⟨hg, _, _⟩ => by rw [hg]
 
 /-- **Catches PR #45 (`686ceed`, Elevate vs Load Global semantics)**:
     Whenever `canLG auth = false` and `loaded.tag = true`, `restrictLoadedG loaded auth`
@@ -350,17 +290,12 @@ theorem legalizeLoadedPermissions_clears_g_without_LG (loaded auth : Capability)
   have hrg : (restrictLoadedG loaded auth).run s = EStateM.Result.ok { loaded with g := 0#1 } s := by
     unfold restrictLoadedG
     simp only [EStateM.run] at hlg ⊢
-    simp only [ht, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, ↓reduceIte,
-               hlg, Functions.not, Bool.not_false]
+    simp [ht, andM, toBool, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, hlg, Functions.not]
   unfold legalizeLoadedPermissions at hrun
-  simp only [Bind.bind, EStateM.run, EStateM.bind] at hrun hrg
-  rw [hrg] at hrun; dsimp only at hrun
-  by_cases hpm : (Functions.not (permsMalformed { loaded with g := 0#1 }) ||
-      sys_legalize_malformed_permission_on_load) = true
-  · simp only [hpm, ↓reduceIte] at hrun
-    exact (legalizeLoadedArchPerms_preserves_g { loaded with g := 0#1 } auth s res s' hrun).2
-  · simp only [hpm, Pure.pure] at hrun
-    cases hrun; rfl
+  rw [esm_bind_ok hrg] at hrun; dsimp only at hrun
+  split at hrun
+  · exact (legalizeLoadedArchPerms_preserves_g { loaded with g := 0#1 } auth s res s' hrun).2
+  · obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun; rfl
 
 /-! ### 3. Zero-Length CBO, Whole-Line `cbo.inval`, and Fetch Checks (PR #51, `840093c`, `04367e2`) -/
 
@@ -368,74 +303,33 @@ theorem legalizeLoadedPermissions_clears_g_without_LG (loaded auth : Capability)
     A zero-length capability (`base = top`, hence non-infinite since `top < 2^64` or `base > 0`)
     NEVER satisfies `anyByteInCapBounds cap addr size`! -/
 theorem anyByteInCapBounds_zero_len_false (cap : Capability) (addr : BitVec 64) (size base : Nat)
-    (hsize : size > 0) (hb : capBounds cap = some (base, base)) (_hlt : base < 2 ^ 64) :
+    (_hsize : size > 0) (hb : capBounds cap = some (base, base)) (_hlt : base < 2 ^ 64) :
     ∀ s res s',
       (anyByteInCapBounds cap addr size).run s = EStateM.Result.ok res s' →
       res = false := by
   intro s res s' hrun
   unfold anyByteInCapBounds at hrun
-  simp only [Bind.bind, EStateM.run, EStateM.bind] at hrun
-  have hgt : decide (size > 0) = true := by simp [hsize]
-  simp only [sail_assert, PreSail.sail_assert, hgt, ↓reduceIte, Pure.pure, EStateM.pure] at hrun
-  cases hgb : (getCapBounds cap) s with
-  | error _ _ => rw [hgb] at hrun; cases hrun
-  | ok opt s1 =>
-    rw [hgb] at hrun
-    have hopt := (preservesRegs_getCapBounds cap s opt s1 hgb).2
-    rw [hb] at hopt; subst hopt
-    simp only [EStateM.pure] at hrun
-    cases hrun
-    have h2 : decodedBoundsInfinite base base = false := by
-      unfold decodedBoundsInfinite
-      simp only [Functions.xlen, Bool.and_eq_false_iff, beq_eq_false_iff_ne]
-      by_cases hz : base = 0
-      · right; subst hz; decide
-      · left; exact hz
-    simp [h2]
-
-private theorem andM_ok_true {m1 m2 : SailM Bool} {s s' : State}
-    (h : (m1 <&&> m2).run s = EStateM.Result.ok true s') :
-    ∃ s1, m1.run s = EStateM.Result.ok true s1 ∧ m2.run s1 = EStateM.Result.ok true s' := by
-  simp only [andM, Bind.bind, EStateM.run, EStateM.bind, Pure.pure] at h
-  cases h1 : m1 s with
-  | error _ _ => rw [h1] at h; cases h
-  | ok b s1 =>
-    rw [h1] at h
-    cases b with
-    | false => cases h
-    | true => exact ⟨s1, h1, h⟩
-
-private theorem orM_ok_true {m1 m2 : SailM Bool} {s s' : State}
-    (h : (m1 <||> m2).run s = EStateM.Result.ok true s') :
-    (m1.run s = EStateM.Result.ok true s') ∨
-    (∃ s1, m1.run s = EStateM.Result.ok false s1 ∧ m2.run s1 = EStateM.Result.ok true s') := by
-  simp only [orM, Bind.bind, EStateM.run, EStateM.bind, Pure.pure] at h
-  cases h1 : m1 s with
-  | error _ _ => rw [h1] at h; cases h
-  | ok b s1 =>
-    rw [h1] at h
-    cases b with
-    | true => cases h; exact Or.inl h1
-    | false => exact Or.inr ⟨s1, h1, h⟩
-
-private theorem pure_ok_iff {α : Type} {a b : α} {s s' : State} :
-    (Pure.pure a : SailM α).run s = EStateM.Result.ok b s' ↔ a = b ∧ s = s' := by
-  simp [Pure.pure, EStateM.run, EStateM.pure]
-
-private theorem esm_bind_ok {α β : Type} {m : SailM α} {f : α → SailM β} {s s1 s' : State} {a : α} {b : β}
-    (hm : m.run s = EStateM.Result.ok a s1) :
-    (m >>= f).run s = EStateM.Result.ok b s' ↔ (f a).run s1 = EStateM.Result.ok b s' := by
-  simp only [EStateM.run] at hm ⊢
-  simp [Bind.bind, EStateM.bind, hm]
+  sail_step hrun => _, s0, ha
+  obtain ⟨_, hs0⟩ := sail_assert_ok_elim ha; rw [hs0] at hrun
+  sail_step hrun => opt, s1, hgb
+  have hopt := (preservesRegs_getCapBounds cap s opt s1 hgb).2
+  rw [hb] at hopt; subst hopt
+  obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun
+  have hinf : decodedBoundsInfinite base base = false := by
+    unfold decodedBoundsInfinite
+    simp only [Functions.xlen, Bool.and_eq_false_iff, beq_eq_false_iff_ne]
+    by_cases hz : base = 0
+    · right; subst hz; decide
+    · left; exact hz
+  simp [hinf]
 
 private theorem ap_p_decode_preservesState (x : BitVec 9) : PreservesState (ap_p_decode x) := by
-  unfold ap_p_decode ap_p_encdec_64_forwards
-  dsimp only
+  unfold ap_p_decode ap_p_encdec_64_forwards; dsimp only
   split
   · exact PreservesState.pure _
   · intro s _ s' h
-    simp [Bind.bind, EStateM.run, EStateM.bind, sail_assert, PreSail.sail_assert,
-          throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
+    sail_step h => _, _, ha
+    exact absurd (sail_assert_ok_elim ha).1 (by decide)
 
 private theorem getArchPermsLegalized_preservesState (c : Capability) :
     PreservesState (getArchPermsLegalized c) := by
@@ -491,85 +385,40 @@ theorem ext_data_get_addr_cbo_inval_spec (base_reg : regidx) (offset : BitVec 64
         (inCapBounds auth_val (bits_of_virtaddr vaddr) width).run s' = EStateM.Result.ok true s' := by
   intro s vaddr s' hrun
   unfold ext_data_get_addr at hrun
-  have ha : (4096 ≤b Functions.cap_max_len) = true := by decide
-  have hsa : (sail_assert (4096 ≤b Functions.cap_max_len) "cheri/cheri_addr_checks.sail:95.46-95.47").run s =
-      EStateM.Result.ok () s := by
-    simp [sail_assert, PreSail.sail_assert, ha, Pure.pure, EStateM.run, EStateM.pure]
-  rw [esm_bind_ok hsa] at hrun
-  cases hget : (get_cheri_mode_cap_addr base_reg offset).run s with
-  | error _ _ =>
-    simp only [Bind.bind, EStateM.run, EStateM.bind] at hget hrun
-    rw [hget] at hrun; cases hrun
-  | ok pair s1 =>
-    rw [esm_bind_ok hget] at hrun
-    rcases pair with ⟨auth_val, newAddr⟩
-    dsimp only at hrun
-    simp only [bind_assoc] at hrun
-    cases hr : (canR auth_val).run s1 with
-    | error _ _ =>
-      simp only [Bind.bind, EStateM.run, EStateM.bind] at hr hrun
-      rw [hr] at hrun; cases hrun
-    | ok hasR s2 =>
-      rw [esm_bind_ok hr] at hrun
-      cases hw : (canW auth_val).run s2 with
-      | error _ _ =>
-        simp only [Bind.bind, EStateM.run, EStateM.bind] at hw hrun
-        rw [hw] at hrun; cases hrun
-      | ok hasW s3 =>
-        rw [esm_bind_ok hw] at hrun
-        simp only [pure_bind] at hrun
-        cases hcond : ((pure (capTaggedAndNotMalformed auth_val) <&&>
-            (pure (Functions.not (capIsSealed auth_val)) <&&>
-              (pure hasR <&&>
-                (pure hasW <&&>
-                  ((pure (validAddrRange (bits_of_virtaddr newAddr) width) <||>
-                      capBoundsInfinite auth_val) <&&>
-                    (anyByteInCapBounds auth_val (bits_of_virtaddr newAddr) width <&&>
-                      (pure false <||> inCapBounds auth_val (bits_of_virtaddr newAddr) width))))))) : SailM Bool).run s3 with
-        | error _ _ =>
-          simp only [Bind.bind, EStateM.run, EStateM.bind] at hcond hrun
-          rw [hcond] at hrun; cases hrun
-        | ok okCond s4 =>
-          rw [esm_bind_ok hcond] at hrun
-          cases okCond with
-          | false => simp [Pure.pure, EStateM.run, EStateM.pure] at hrun
-          | true =>
-            simp only [↓reduceIte, pure_ok_iff] at hrun
-            rcases hrun with ⟨hvaddr, hs4'⟩
-            cases hvaddr
-            obtain ⟨sa, ha1, h1⟩ := andM_ok_true hcond
-            obtain ⟨htm, hsa1⟩ := pure_ok_iff.mp ha1; rw [← hsa1] at h1
-            obtain ⟨sb, hb1, h2⟩ := andM_ok_true h1
-            obtain ⟨hns, hsb⟩ := pure_ok_iff.mp hb1; rw [← hsb] at h2
-            obtain ⟨sc, hc1, h3⟩ := andM_ok_true h2
-            obtain ⟨hhasR, hsc⟩ := pure_ok_iff.mp hc1; rw [← hsc] at h3; subst hhasR
-            obtain ⟨sd, hd1, h4⟩ := andM_ok_true h3
-            obtain ⟨hhasW, hsd⟩ := pure_ok_iff.mp hd1; rw [← hsd] at h4; subst hhasW
-            obtain ⟨se, he1, h5⟩ := andM_ok_true h4
-            obtain ⟨sf, hf1, h6⟩ := andM_ok_true h5
-            have hse : se = s3 := by
-              rcases orM_ok_true he1 with hva | ⟨s_mid, hva, hinf⟩
-              · exact (pure_ok_iff.mp hva).2.symm
-              · have hsm := (pure_ok_iff.mp hva).2; rw [← hsm] at hinf
-                exact capBoundsInfinite_preservesState auth_val s3 true se hinf
-            rw [hse] at hf1
-            have hsf : sf = s3 := anyByteInCapBounds_preservesState auth_val _ _ s3 true sf hf1
-            rw [hsf] at h6
-            have hinb : (inCapBounds auth_val (bits_of_virtaddr newAddr) width).run s3 =
-                EStateM.Result.ok true s4 := by
-              rcases orM_ok_true h6 with hf | ⟨s_mid, hf, hin⟩
-              · exact absurd (pure_ok_iff.mp hf).1 (by decide)
-              · have hsm := (pure_ok_iff.mp hf).2; rw [← hsm] at hin; exact hin
-            have hs4 : s4 = s3 := inCapBounds_preservesState auth_val _ _ s3 true s4 hinb
-            have hs2 : s2 = s1 := canR_preservesState auth_val s1 true s2 hr
-            have hs3 : s3 = s2 := canW_preservesState auth_val s2 true s3 hw
-            rw [← hs4', hs4, hs3, hs2]
-            rw [hs4, hs3, hs2] at hinb
-            rw [hs3, hs2] at hw
-            rw [hs2] at hr
-            have hseal : capIsSealed auth_val = false := by
-              cases h : capIsSealed auth_val <;> simp [h, Functions.not] at hns ⊢
-            exact ⟨auth_val, htm, hseal, hr, hw, hinb⟩
+  sail_step hrun => _, s0, ha; obtain ⟨_, hs0⟩ := sail_assert_ok_elim ha; rw [hs0] at hrun
+  sail_step hrun => pair, s1, hget; rcases pair with ⟨auth_val, newAddr⟩; dsimp only at hrun
+  simp only [bind_assoc] at hrun
+  sail_step hrun => hasR, s2, hr
+  have hs2 : s2 = s1 := canR_preservesState auth_val s1 hasR s2 hr; rw [hs2] at hr hrun
+  sail_step hrun => hasW, s3, hw
+  have hs3 : s3 = s1 := canW_preservesState auth_val s1 hasW s3 hw; rw [hs3] at hw hrun
+  simp only [pure_bind] at hrun
+  sail_step hrun => okCond, s4, hcond
+  cases okCond with
+  | false => cases (pure_ok_iff.mp hrun).1
+  | true =>
+    simp only [↓reduceIte, pure_ok_iff] at hrun
+    obtain ⟨hvaddr, hs4'⟩ := hrun; cases hvaddr
+    obtain ⟨_, ha1, h1⟩ := andM_ok_true hcond; obtain ⟨htm, hsa⟩ := pure_ok_iff.mp ha1; rw [← hsa] at h1
+    obtain ⟨_, hb1, h2⟩ := andM_ok_true h1; obtain ⟨hns, hsb⟩ := pure_ok_iff.mp hb1; rw [← hsb] at h2
+    obtain ⟨_, hc1, h3⟩ := andM_ok_true h2; obtain ⟨rfl, hsc⟩ := pure_ok_iff.mp hc1; rw [← hsc] at h3
+    obtain ⟨_, hd1, h4⟩ := andM_ok_true h3; obtain ⟨rfl, hsd⟩ := pure_ok_iff.mp hd1; rw [← hsd] at h4
+    obtain ⟨se, he1, h5⟩ := andM_ok_true h4
+    have hse : se = s1 := by
+      rcases orM_ok_true he1 with hva | ⟨_, hva, hinf⟩
+      · exact (pure_ok_iff.mp hva).2.symm
+      · obtain ⟨_, hsm⟩ := pure_ok_iff.mp hva; rw [← hsm] at hinf
+        exact capBoundsInfinite_preservesState auth_val s1 true se hinf
+    rw [hse] at h5
+    obtain ⟨sf, hf1, h6⟩ := andM_ok_true h5
+    have hsf : sf = s1 := anyByteInCapBounds_preservesState auth_val _ _ s1 true sf hf1
+    rw [hsf, orM_pure_false] at h6
+    have hs4 : s4 = s1 := inCapBounds_preservesState auth_val _ _ s1 true s4 h6
+    rw [hs4] at h6 hs4'
+    rw [← hs4']
+    have hseal : capIsSealed auth_val = false := by
+      cases h : capIsSealed auth_val <;> simp [h, Functions.not] at hns ⊢
+    exact ⟨auth_val, htm, hseal, hr, hw, h6⟩
 
 /-- **Catches `04367e2` (Instruction Fetch Integrity)**:
     When `debug_mode_active = false`, `cheri_fetch_addr_check` on the first granule
@@ -586,44 +435,30 @@ theorem cheri_fetch_addr_check_ok_spec (addr : BitVec 64) (auth_cap : Capability
       (inCapBounds auth_cap addr len).run s = EStateM.Result.ok true s := by
   intro s vaddr s' hdbg hrun
   unfold cheri_fetch_addr_check at hrun
-  have hrd : (readReg Register.debug_mode_active).run s = EStateM.Result.ok false s := by
-    simp [readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get,
-          EStateM.run, EStateM.get, Bind.bind, EStateM.bind, Pure.pure, EStateM.pure, hdbg]
-  rw [esm_bind_ok hrd] at hrun
+  sail_step hrun => dbg, s0, hrd
+  obtain ⟨hget, hs0⟩ := readReg_ok_elim hrd; rw [hs0] at hrun
+  rw [hdbg] at hget; cases hget
   simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true] at hrun
-  cases hcond : ((pure (capTaggedAndNotMalformed auth_cap) <&&>
-      (pure (Functions.not (capIsSealed auth_cap)) <&&>
-        (canX auth_cap <&&>
-          ((pure (validAddr addr) <||> capBoundsInfinite auth_cap) <&&>
-            inCapBounds auth_cap addr len)))) : SailM Bool).run s with
-  | error _ _ =>
-    simp only [Bind.bind, EStateM.run, EStateM.bind] at hcond hrun
-    rw [hcond] at hrun; cases hrun
-  | ok okCond s1 =>
-    rw [esm_bind_ok hcond] at hrun
-    cases okCond with
-    | false => simp [Pure.pure, EStateM.run, EStateM.pure] at hrun
-    | true =>
-      simp only [↓reduceIte, pure_ok_iff] at hrun
-      obtain ⟨sa, ha1, h1⟩ := andM_ok_true hcond
-      obtain ⟨htm, hsa⟩ := pure_ok_iff.mp ha1; rw [← hsa] at h1
-      obtain ⟨sb, hb1, h2⟩ := andM_ok_true h1
-      obtain ⟨hns, hsb⟩ := pure_ok_iff.mp hb1; rw [← hsb] at h2
-      obtain ⟨sc, hx, h3⟩ := andM_ok_true h2
-      have hsc : sc = s := canX_preservesState auth_cap s true sc hx
-      rw [hsc] at hx h3
-      obtain ⟨sd, hd1, hinb⟩ := andM_ok_true h3
-      have hsd : sd = s := by
-        rcases orM_ok_true hd1 with hva | ⟨s_mid, hva, hinf⟩
-        · exact (pure_ok_iff.mp hva).2.symm
-        · have hsm := (pure_ok_iff.mp hva).2; rw [← hsm] at hinf
-          exact capBoundsInfinite_preservesState auth_cap s true sd hinf
-      rw [hsd] at hinb
-      have hs1 : s1 = s := inCapBounds_preservesState auth_cap _ _ s true s1 hinb
-      rw [hs1] at hinb
-      have hseal : capIsSealed auth_cap = false := by
-        cases h : capIsSealed auth_cap <;> simp [h, Functions.not] at hns ⊢
-      exact ⟨htm, hseal, hx, hinb⟩
+  sail_step hrun => okCond, s1, hcond
+  cases okCond with
+  | false => cases (pure_ok_iff.mp hrun).1
+  | true =>
+    obtain ⟨_, ha1, h1⟩ := andM_ok_true hcond; obtain ⟨htm, hs_a⟩ := pure_ok_iff.mp ha1; rw [← hs_a] at h1
+    obtain ⟨_, hb1, h2⟩ := andM_ok_true h1; obtain ⟨hns, hs_b⟩ := pure_ok_iff.mp hb1; rw [← hs_b] at h2
+    obtain ⟨sc, hx, h3⟩ := andM_ok_true h2
+    have hsc : sc = s := canX_preservesState auth_cap s true sc hx; rw [hsc] at hx h3
+    obtain ⟨sd, hd1, hinb⟩ := andM_ok_true h3
+    have hsd : sd = s := by
+      rcases orM_ok_true hd1 with hva | ⟨_, hva, hinf⟩
+      · exact (pure_ok_iff.mp hva).2.symm
+      · obtain ⟨_, hs_m⟩ := pure_ok_iff.mp hva; rw [← hs_m] at hinf
+        exact capBoundsInfinite_preservesState auth_cap s true sd hinf
+    rw [hsd] at hinb
+    have hs1 : s1 = s := inCapBounds_preservesState auth_cap _ _ s true s1 hinb
+    rw [hs1] at hinb
+    have hseal : capIsSealed auth_cap = false := by
+      cases h : capIsSealed auth_cap <;> simp [h, Functions.not] at hns ⊢
+    exact ⟨htm, hseal, hx, hinb⟩
 
 /-! ### 4. PTE Permissions & `AMOSwapCap` Trap-Before-Write (PR #44, #40, #38) -/
 
@@ -632,9 +467,7 @@ theorem cheri_fetch_addr_check_ok_spec (addr : BitVec 64) (auth_cap : Capability
     BOTH the write permission (`YW` / `Y`) AND the read permission (`YR`/`YRG` / `Y`) —
     they are NOT mutually exclusive `else if` branches!
     Specifically, in Svyrg mode (`mstatus.YRGE = 1`), if `YW = 1` and `YR = 0, YRG = 0`,
-    `pte_permission_ok` sets `ext_ptw'.cap_load_behaviour = CapLoadClear`!
-    (Under the old `else if` bug, `isTaggedWrite ac = true` skipped the read branch and
-    left `cap_load_behaviour = CapLoadOk`, allowing `AMOSwapCap` to bypass `YR = 0`!) -/
+    `pte_permission_ok` sets `ext_ptw'.cap_load_behaviour = CapLoadClear`! -/
 theorem pte_permission_ok_amoswap_checks_read
     (priv : Privilege) (mxr do_sum : Bool) (pte : BitVec 8) (ext : BitVec 10) (ptw : ext_ptw)
     (s : State) (ok : Bool) (ptw' : ext_ptw) (s' : State)
@@ -648,31 +481,15 @@ theorem pte_permission_ok_amoswap_checks_read
   obtain ⟨ms, hms_get, hyrge⟩ := hms
   cases priv with
   | Machine =>
-    unfold pte_rwxu_permission_ok internal_error at hrun
-    simp [Bind.bind, EStateM.run, EStateM.bind, sail_assert, PreSail.sail_assert,
-          throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at hrun
-  | User =>
+    sail_step hrun => _, _, h
+    exact False.elim (internal_error_not_ok h)
+  | User | Supervisor =>
     unfold pte_rwxu_permission_ok at hrun
     simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
                readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get,
                EStateM.get, hms_get, hyrge, show (1#1 == 0#1) = false by decide,
                Bool.false_eq_true, ↓reduceIte, isTaggedRead, hyr, hyrg] at hrun
     cases hrun; rfl
-  | Supervisor =>
-    unfold pte_rwxu_permission_ok at hrun
-    simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
-               readReg, PreSail.readReg, get, MonadState.get, getThe, MonadStateOf.get,
-               EStateM.get, hms_get, hyrge, show (1#1 == 0#1) = false by decide,
-               Bool.false_eq_true, ↓reduceIte, isTaggedRead, hyr, hyrg] at hrun
-    cases hrun; rfl
-
-private theorem bind_pure_snd {α β : Type} {m : SailM α} {f : α → β} {s s' : State} {b : β}
-    (h : (m >>= fun x => Pure.pure (f x)).run s = EStateM.Result.ok b s') :
-    ∃ a, b = f a := by
-  simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure] at h
-  cases hm : m s with
-  | error _ _ => rw [hm] at h; cases h
-  | ok a s1 => rw [hm] at h; cases h; exact ⟨a, rfl⟩
 
 /-- **Catches PR #40 (`25c6d3a`, CHERI PTE fault priority)**:
     When a User-mode access hits a Supervisor-only page (`pte.U = 0`, so `pte_u_ok = false`),
@@ -686,29 +503,19 @@ theorem pte_permission_ok_u_before_cheri_st
       EStateM.Result.ok (ok, ptw') s') :
     ptw'.cheri_page_fault = none := by
   unfold pte_permission_ok at hrun
-  cases hrwx : (pte_rwxu_permission_ok ac Privilege.User mxr do_sum pte).run s with
-  | error _ _ =>
-    simp only [Bind.bind, EStateM.run, EStateM.bind] at hrwx hrun
-    rw [hrwx] at hrun; cases hrun
-  | ok rwx s1 =>
-    rw [esm_bind_ok hrwx] at hrun
-    simp only [pure_bind, bind_assoc, hu0, show (0#1 == 1#1) = false by decide,
-               Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hrun
-    cases hm : (readReg Register.mstatus).run s1 with
-    | error _ _ =>
-      simp only [Bind.bind, EStateM.run, EStateM.bind] at hm hrun
-      rw [hm] at hrun; cases hrun
-    | ok ms s2 =>
-      rw [esm_bind_ok hm] at hrun
-      cases hy : (_get_Mstatus_YRGE ms == 0#1)
-      · simp only [hy, Bool.false_eq_true, ↓reduceIte, bind_assoc, pure_bind] at hrun
-        obtain ⟨_, hpair⟩ := bind_pure_snd hrun
-        cases hpair; rfl
-      · simp only [hy, ↓reduceIte] at hrun
-        cases hp : (_get_PTE_RVY_Y (Mk_PTE_RVY (_get_PTE_Ext_rvy ext)) == 0#1) <;>
-          (simp only [hp, Bool.false_eq_true, ↓reduceIte, pure_bind, pure_ok_iff] at hrun
-           rcases hrun with ⟨hpair, _⟩
-           cases hpair; rfl)
+  sail_step hrun => _, s1, _
+  simp only [pure_bind, bind_assoc, hu0, show (0#1 == 1#1) = false by decide,
+             Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hrun
+  sail_step hrun => ms, s2, _
+  cases hy : (_get_Mstatus_YRGE ms == 0#1)
+  · simp only [hy, Bool.false_eq_true, ↓reduceIte, bind_assoc, pure_bind] at hrun
+    sail_step hrun => _, _, _
+    obtain ⟨hpair, _⟩ := pure_ok_iff.mp hrun
+    cases hpair; rfl
+  · simp only [hy, ↓reduceIte] at hrun
+    cases hp : (_get_PTE_RVY_Y (Mk_PTE_RVY (_get_PTE_Ext_rvy ext)) == 0#1) <;>
+      (simp only [hp, Bool.false_eq_true, ↓reduceIte, pure_bind, pure_ok_iff] at hrun
+       cases hrun.1; rfl)
 
 /-- **Catches PR #38 (`c95f0f9`, Check `TaggedLoadTrap` before writing memory in `AMOSwapCap`)**:
     If `mem_read_cap` loads a capability `v` with `cap_load_should_trap ext_ptw v.tag = true`,
@@ -737,38 +544,20 @@ theorem execute_AMOSwapCap_trap_before_write
             (vaddr, ExceptionType.E_Extension (ext_exc_type.EXC_CHERI (CapCheckType.CapCheckType_Pte CheriPageAccess.CheriPage_Ld)), ptw) ∧
     s' = s5 := by
   unfold execute_AMOSwapCap at hrun
-  rw [esm_bind_ok h1] at hrun; dsimp only at hrun
-  rw [esm_bind_ok h2] at hrun; dsimp only at hrun
-  cases hr2 : (rY_bits rs2).run s2 with
-  | error _ _ =>
-    simp only [Bind.bind, EStateM.run, EStateM.bind] at hr2 h3; rw [hr2] at h3; cases h3
-  | ok c0 s2a =>
-    rw [esm_bind_ok hr2] at h3 hrun
-    cases hc1 : (canC auth_val).run s2a with
-    | error _ _ =>
-      simp only [Bind.bind, EStateM.run, EStateM.bind] at hc1 h3; rw [hc1] at h3; cases h3
-    | ok b1 s2b =>
-      rw [esm_bind_ok hc1] at h3 hrun
-      simp only [pure_bind] at h3 hrun
-      cases hls : (legalizeStoredPermissions (clearTagIf c0 (Functions.not b1)) auth_val).run s2b with
-      | error _ _ =>
-        simp only [Bind.bind, EStateM.run, EStateM.bind] at hls h3; rw [hls] at h3; cases h3
-      | ok c1 s2c =>
-        rw [esm_bind_ok hls] at h3 hrun
-        simp only [bind_assoc] at h3 hrun
-        cases hc2 : (canC auth_val).run s2c with
-        | error _ _ =>
-          simp only [Bind.bind, EStateM.run, EStateM.bind] at hc2 h3; rw [hc2] at h3; cases h3
-        | ok b2 s2d =>
-          rw [esm_bind_ok hc2] at h3 hrun
-          cases b2 <;> (
-            simp only [Bool.false_eq_true, ↓reduceIte, pure_bind, pure_ok_iff] at h3 hrun
-            rcases h3 with ⟨hpair, hs3eq⟩
-            cases hpair; subst hs3eq
-            rw [esm_bind_ok h4] at hrun; dsimp only at hrun
-            rw [hea] at hrun; dsimp only at hrun
-            rw [esm_bind_ok h5] at hrun; dsimp only at hrun
-            simp only [htrap, ↓reduceIte, pure_ok_iff] at hrun
-            exact ⟨hrun.1.symm, hrun.2.symm⟩)
+  rw [esm_bind_ok h1, esm_bind_ok h2] at hrun; dsimp only at hrun
+  sail_step h3 => c0, s2a, hr2; rw [esm_bind_ok hr2] at hrun
+  sail_step h3 => b1, s2b, hc1; rw [esm_bind_ok hc1] at hrun
+  simp only [pure_bind] at h3 hrun
+  sail_step h3 => c1, s2c, hls; rw [esm_bind_ok hls] at hrun
+  simp only [bind_assoc] at h3 hrun
+  sail_step h3 => b2, s2d, hc2; rw [esm_bind_ok hc2] at hrun
+  cases b2 <;> (
+    simp only [Bool.false_eq_true, ↓reduceIte, pure_bind, pure_ok_iff] at h3 hrun
+    obtain ⟨hpair, rfl⟩ := h3; cases hpair
+    rw [esm_bind_ok h4] at hrun; dsimp only at hrun
+    rw [hea] at hrun; dsimp only at hrun
+    rw [esm_bind_ok h5] at hrun; dsimp only at hrun
+    simp only [htrap, ↓reduceIte, pure_ok_iff] at hrun
+    exact ⟨hrun.1.symm, hrun.2.symm⟩)
 
 end CheriProofs
