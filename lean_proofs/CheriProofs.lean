@@ -20,7 +20,10 @@ import CheriProofs.LoadStoreAndPte
 import CheriProofs.VmemAndPte
 import CheriProofs.RvyGatingAndExactSpecs
 
--- Layer 4: Headline security theorems, closed-loop tag/RAM invariant, and regression witnesses
+-- Layer 4: Headline security theorems, full-ISA proofs, closed-loop tag/RAM invariant, and regression witnesses
 import CheriProofs.MainTheorems
+import CheriProofs.NonCapEffect
+import CheriProofs.NonCapAuto
+import CheriProofs.AllInstructions
 import CheriProofs.NoMalformedTag
 import CheriProofs.RegressionTests

@@ -11,14 +11,16 @@
 
   All byte-RAM, tag-RAM, PMP, PMA, MMIO, VMEM (`translateAddr`), and
   `mem_read_cap`/`mem_write_cap` proofs live in `CheriProofs.MemorySubsystem`
-  and `CheriProofs.MemorySafety`. This module lifts `FullWellFormed` across
-  the full-system operation set `CheriSystemOp` (unprivileged CHERI ops, integer
-  register writes, `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET transitions,
-  and raw RAM writes) and states both the forward theorem and its contrapositive.
+  and `CheriProofs.MemorySafety`, while full-ISA `execute (instr : instruction)`
+  preservation over all 386 opcodes lives in `CheriProofs.AllInstructions`. This
+  module lifts `FullWellFormed` across the full-system operation set
+  `CheriSystemOp` (every instruction in `LeanRV64D.instruction`, unprivileged
+  CHERI ops, integer register writes, `force_pc`, all 10 YLEN CSR writes,
+  trap/NMI/xRET transitions, and raw RAM writes) and states both the forward
+  theorem and its contrapositive.
 -/
 
-import CheriProofs.MainTheorems
-import CheriProofs.TrapAndXret
+import CheriProofs.AllInstructions
 
 namespace CheriProofs
 
@@ -28,24 +30,12 @@ open LeanRV64D
 open LeanRV64D.Functions
 open physaddr
 
-/-! ### 1. `AllCapInv` Instance for `FullWellFormed` -/
-
-def AllCapInv.fullWF (htag : TagRamContract) : AllCapInv where
-  inv := FullWellFormed
-  cap := capWellFormed
-  untagged _ := capWellFormed_of_tag_false
-  readY r := by
-    cases r <;> exact fun s c s' hfull hrun => by
-      obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
-      exact ⟨hfull, hfull.1 _ _ hget⟩
-  writeY r v hv := by
-    cases r <;> exact (by apply fullWellFormed_writeReg htag; exact hv)
-  downward _ _ _ hw _ := hw
-
-/-! ### 2. Full-System Operation Set & Closed-Loop Preservation -/
+/-! ### 1. Full-System Operation Set & Closed-Loop Preservation -/
 
 /-- Architectural capability-touching and RAM-touching operations covered by
     the closed-loop `FullWellFormed` theorem:
+    - Any instruction `instr : LeanRV64D.instruction` executed via Sail's top-level
+      `execute` (all 386 RV64GCBVK + CHERI opcodes, including `MRET`/`SRET`/`CSR*`),
     - All 46 unprivileged CHERI instructions (including `AUIPC_capmode`, all 9
       capability memory ops, and `tick_pc`),
     - `wX_bits` (all integer ALU/load writes) and `force_pc`,
@@ -56,6 +46,7 @@ def AllCapInv.fullWF (htag : TagRamContract) : AllCapInv where
       `0 < width ≤ 2^64 - 16`, clearing overlapping tags), and
     - Well-formed capability RAM writes (`write_ram ... 16 data true`). -/
 inductive CheriSystemOp where
+  | exec_instr (instr : instruction)
   | unpriv (op : CheriUnprivOp)
   | write_x_bits (rd : regidx) (v : BitVec 64)
   | force_pc (addr : BitVec 64)
@@ -71,6 +62,7 @@ inductive CheriSystemOp where
       (hcap : capWellFormed (bitsToCap true data))
 
 noncomputable def execCheriSystemOp : CheriSystemOp → SailM Unit
+  | .exec_instr instr => do let _ ← execute instr; pure ()
   | .unpriv op => execCheriUnprivOp op
   | .write_x_bits rd v => wX_bits rd v
   | .force_pc addr => force_pc addr
@@ -97,6 +89,8 @@ theorem cheri_system_step_full_wf (htag : TagRamContract) (hplat : PlatformExter
       PreservesInv FullWellFormed m → PreservesInv FullWellFormed (do let _ ← m; pure ()) :=
     fun h => PreservesInv.bind h fun _ _ => PreservesInv.pure trivial
   cases op with
+  | exec_instr instr =>
+    exact disc (execute_all_well_formed htag hplat instr)
   | unpriv uop =>
     exact cheri_unpriv_step_well_formed htag hplat uop
   | write_x_bits rd v =>
