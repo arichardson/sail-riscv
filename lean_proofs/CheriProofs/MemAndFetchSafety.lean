@@ -628,8 +628,8 @@ theorem aligned_cap_tag_range_singleton (addr : BitVec 64)
   change BitVec.extractLsb' 4 60 (addr + 16#64 - 1#64) = BitVec.extractLsb' 4 60 addr
   bv_decide
 
-private theorem stateEq_is_taggable (paddr : physaddr) (width : Nat) :
-    ∀ s b s', (is_taggable paddr width).run s = .ok b s' → s' = s := by
+theorem stateEq_is_taggable (paddr : physaddr) (width : Nat) :
+    StateEq (is_taggable paddr width) := by
   intro s b s' h
   unfold is_taggable at h
   sail_step h => pmas, s1, hpmas; obtain ⟨_, hs1⟩ := readReg_ok_elim hpmas; rw [hs1] at h

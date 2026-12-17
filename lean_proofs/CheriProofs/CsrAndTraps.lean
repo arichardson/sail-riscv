@@ -60,7 +60,6 @@ abbrev YlenReg.write : YlenReg → Capability → SailM Unit
 structure AllCapInv where
   inv : State → Prop
   cap : Capability → Prop
-  regOnly : RegOnlyInv inv
   untagged : ∀ c, c.tag = false → cap c
   downward : ∀ c1 c2, cap c2 → capWellFormed c1 → capLeq c1 c2 → cap c1
   readY : ∀ r : YlenReg, PreservesInv inv r.read cap
@@ -69,7 +68,6 @@ structure AllCapInv where
 def AllCapInv.wf : AllCapInv where
   inv := StateWellFormed
   cap := capWellFormed
-  regOnly := regOnly_stateWellFormed
   untagged _ := capWellFormed_of_tag_false
   downward _ _ _ hwf _ := hwf
   readY r := by cases r <;> apply PreservesWF.readReg
@@ -78,17 +76,16 @@ def AllCapInv.wf : AllCapInv where
 def AllCapInv.bounded (Auth : AuthoritySet) : AllCapInv where
   inv := AllCapsBoundedBy Auth
   cap := Auth.holds
-  regOnly := regOnly_allCapsBoundedBy Auth
   untagged := Auth.untagged
   downward c1 c2 hc2 _ hle := Auth.downward c1 c2 hc2 hle
   readY r := by cases r <;> apply readReg_allBounded Auth
   writeY r v hv := by cases r <;> (apply writeReg_allBounded Auth; exact hv)
 
-theorem AllCapInv.lift (A : AllCapInv) {α : Type} {m : SailM α} {P : α → Prop}
-    (h : PreservesRegs m P) : PreservesInv A.inv m P := h.toPreservesInv A.regOnly
+theorem AllCapInv.liftStateEq (A : AllCapInv) {α : Type} {m : SailM α}
+    (h : StateEq m) : PreservesInv A.inv m := h.toPreservesInv
 
 theorem AllCapInv.liftPure (A : AllCapInv) {α : Type} {m : SailM α} {P : α → Prop}
-    (h : PureSail m P) : PreservesInv A.inv m P := h.toPreservesInv A.regOnly
+    (h : PureSail m P) : PreservesInv A.inv m P := h.toPreservesInvAny
 
 /-! ### 2. Pure CSR & Alignment Helpers -/
 
@@ -97,6 +94,9 @@ private theorem capLeq_clearTagIf_trans {c v : Capability} (hle : capLeq c v) (c
   obtain ⟨ht, hcond⟩ := clearTagIf_tag_eq_true ht'
   rw [show clearTagIf c cond = c by cases c; simp [clearTagIf, Functions.not, hcond]]
   exact hle ht
+
+theorem stateEq_align_pc (addr : BitVec 64) : StateEq (align_pc addr) :=
+  StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun b => by cases b <;> exact StateEq.pure _
 
 theorem preservesRegs_align_pc (addr : BitVec 64) :
     PreservesRegs (align_pc addr) (fun a => BitVec.access a 0 = 0#1) :=
@@ -113,25 +113,48 @@ theorem preservesRegs_align_pc (addr : BitVec 64) :
           simp only [BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
         simp [BitVec.access, h])
 
-private theorem preservesRegs_tvec_base_addr (m : BitVec 64) : PreservesRegs (tvec_base_addr m) := by
+private theorem stateEq_tvec_base_addr (m : BitVec 64) : StateEq (tvec_base_addr m) := by
   unfold tvec_base_addr
   cases trapVectorMode_bits_forwards (_get_Mtvec_Mode m)
-  · exact PreservesRegs.pure trivial
-  · exact PreservesRegs.pure trivial
-  · exact preservesRegs_internal_error _ _ _ _
+  · exact StateEq.pure _
+  · exact StateEq.pure _
+  · exact StateEq.internal_error _ _ _
+
+private theorem preservesRegs_tvec_base_addr (m : BitVec 64) : PreservesRegs (tvec_base_addr m) :=
+  (stateEq_tvec_base_addr m).toPreservesRegs
 
 private def isYlenCsrAddr (csr : BitVec 12) : Prop :=
   csr = 0x305#12 ∨ csr = 0x340#12 ∨ csr = 0x341#12 ∨ csr = 0x105#12 ∨ csr = 0x140#12 ∨
   csr = 0x141#12 ∨ csr = 0x03F#12 ∨ csr = 0x37F#12 ∨ csr = 0x17F#12 ∨ csr = 0x07F#12
 
-private theorem preservesRegs_csr_id_write_callback_ylen (csr : BitVec 12) (addr : BitVec 64)
-    (h : isYlenCsrAddr csr) : PreservesRegs (csr_id_write_callback csr addr) := by
+private theorem stateEq_csr_id_write_callback_ylen (csr : BitVec 12) (addr : BitVec 64)
+    (h : isYlenCsrAddr csr) : StateEq (csr_id_write_callback csr addr) := by
   unfold csr_id_write_callback
   have ⟨_, hname⟩ : ∃ name, csr_name_map_forwards csr = pure name := by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨_, rfl⟩
-  rw [hname]; exact PreservesRegs.bind (PreservesRegs.pure (Q := fun _ => True) trivial) fun _ _ => PreservesRegs.pure trivial
+  rw [hname]; exact StateEq.bind (StateEq.pure _) fun _ => StateEq.pure _
 
 /-! ### 3. `mtvec` / `stvec` (`tvec_y_vector_range_check`, `legalize_tvec_y`, `set_mtvec*`, `set_stvec*`) -/
+
+theorem stateEq_tvec_y_vector_range_check (tvec : Capability) :
+    StateEq (tvec_y_vector_range_check tvec) := by
+  unfold tvec_y_vector_range_check
+  refine StateEq.bind (stateEq_tvec_base_addr (Mk_Mtvec tvec.address)) fun baseAddr =>
+    StateEq.bind (pureSail_setCapAddr tvec baseAddr).toStateEq fun ⟨_, _⟩ => ?_
+  dsimp only; split
+  · exact StateEq.pure _
+  · refine StateEq.bind (stateEq_currentlyEnabled .Ext_Sscofpmf) fun b => ?_
+    cases b <;> (
+      simp only [Bool.false_eq_true, ↓reduceIte, pure_bind]
+      refine StateEq.bind ?_ fun maxAddr =>
+        StateEq.bind (pureSail_setCapAddr _ maxAddr).toStateEq fun ⟨_, c⟩ => ?_
+      · cases tvec_addr _ _
+        · exact StateEq.internal_error _ _ _
+        · exact StateEq.pure _
+      · dsimp only
+        exact StateEq.bind (StateEq.orM (StateEq.pure _)
+          (StateEq.bind (pureSail_convertInvalidAddrCap c).toStateEq fun _ => StateEq.pure _))
+          fun _ => StateEq.pure _)
 
 theorem preservesRegs_tvec_y_vector_range_check (tvec : Capability) :
     PreservesRegs (tvec_y_vector_range_check tvec) (fun t' => ∃ cond : Bool, t' = clearTagIf tvec cond) := by
@@ -154,6 +177,11 @@ theorem preservesRegs_tvec_y_vector_range_check (tvec : Capability) :
           fun cond2 _ => PreservesRegs.pure ⟨Functions.not rep1 || cond2,
             by cases tvec; simp [clearTagIf, Functions.not, Bool.not_or, Bool.and_assoc]⟩)
 
+theorem stateEq_legalize_tvec_y (o v : Capability) : StateEq (legalize_tvec_y o v) := by
+  unfold legalize_tvec_y
+  exact StateEq.bind (pureSail_setCapAddrChecked_full v _ false).toStateEq fun c1 =>
+    stateEq_tvec_y_vector_range_check c1
+
 theorem preservesRegs_legalize_tvec_y (o v : Capability) :
     PreservesRegs (legalize_tvec_y o v)
       (fun t' => capWellFormed t' ∧ (t'.tag = true → t'.sealed = false) ∧ capLeq t' v) := by
@@ -172,8 +200,8 @@ private theorem set_tvec_y_inv (A : AllCapInv) (r : YlenReg) (value : Capability
   PreservesInv.bind (A.readY r) fun _ _ =>
   PreservesInv.bind (A.liftPure (pureSail_convertInvalidAddrCap value)) fun _ hv1 => by
     subst hv1
-    exact PreservesInv.bind (A.lift (preservesRegs_legalize_tvec_y _ _)) fun t' ⟨hwf', _, hle⟩ =>
-      A.writeY r t' (hdown t' hwf' hle)
+    exact PreservesInv.bind (PreservesInv.ofStateEq (stateEq_legalize_tvec_y _ _) (preservesRegs_legalize_tvec_y _ _))
+      fun t' ⟨hwf', _, hle⟩ => A.writeY r t' (hdown t' hwf' hle)
 
 private theorem set_tvec_xlen_inv (A : AllCapInv) (r : YlenReg) (value : BitVec 64) :
     PreservesInv A.inv
@@ -182,7 +210,8 @@ private theorem set_tvec_xlen_inv (A : AllCapInv) (r : YlenReg) (value : BitVec 
           let t' ← tvec_y_vector_range_check c1; r.write t') :=
   PreservesInv.bind (A.readY r) fun _ _ => PreservesInv.bind (A.readY r) fun old2 hold2 =>
   PreservesInv.bind (A.liftPure (pureSail_setCapCSRAddr old2 _)) fun c1 ⟨hwf1, hle1⟩ =>
-  PreservesInv.bind (A.lift (preservesRegs_tvec_y_vector_range_check c1)) fun _ ⟨cond, ht'⟩ => by
+  PreservesInv.bind (PreservesInv.ofStateEq (stateEq_tvec_y_vector_range_check c1) (preservesRegs_tvec_y_vector_range_check c1))
+    fun _ ⟨cond, ht'⟩ => by
     subst ht'
     exact A.writeY r _ (A.downward _ old2 hold2 (capWellFormed_clearTagIf hwf1 cond) (capLeq_clearTagIf_trans hle1 cond))
 
@@ -210,7 +239,7 @@ theorem set_stvec_bounded (Auth : AuthoritySet) (value : BitVec 64) :
 
 /-! ### 4. `prepare_trap_vector` (`mtvec_y` / `stvec_y` → `nextPCC`) -/
 
-private theorem prepare_trap_vector_inv (A : AllCapInv) (p : Privilege) (c : BitVec 64)
+theorem prepare_trap_vector_inv (A : AllCapInv) (p : Privilege) (c : BitVec 64)
     (hstep : ∀ tvec addr, tvec_addr (Mk_Mtvec tvec.address) c = some addr →
       A.cap tvec → A.cap { tvec with address := addr }) :
     PreservesInv A.inv (prepare_trap_vector p c) := by
@@ -224,7 +253,7 @@ private theorem prepare_trap_vector_inv (A : AllCapInv) (p : Privilege) (c : Bit
     | none => exact preservesInv_internal_error _ _ _ _
     | some addr =>
       refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => PreservesInv.pure trivial
-      refine PreservesInv.bind (A.lift (PreservesRegs.readReg Register.debug_mode_active)) fun dbg _ => ?_
+      refine PreservesInv.bind (A.liftStateEq (StateEq.readReg Register.debug_mode_active)) fun dbg _ => ?_
       cases dbg
       · simp only [Functions.not, Bool.not_false, ↓reduceIte]
         exact PreservesInv.bind (A.liftPure (pureSail_convertInvalidAddrCap _)) fun _ hc' =>
@@ -252,10 +281,10 @@ theorem prepare_trap_vector_bounded (Auth : AuthoritySet) (p : Privilege) (c : B
 
 /-! ### 5. `mepc` / `sepc` Read & Write Legalization (PR #20 `d335160`) -/
 
-private theorem get_epc_y_inv (A : AllCapInv) (r : YlenReg) :
+theorem get_epc_y_inv (A : AllCapInv) (r : YlenReg) :
     PreservesInv A.inv (do let c1 ← r.read; let c2 ← r.read; setCapAddrChecked c1 (← align_pc c2.address) true) A.cap :=
   PreservesInv.bind (A.readY r) fun c1 hc1 => PreservesInv.bind (A.readY r) fun c2 _ =>
-  PreservesInv.bind (A.lift (preservesRegs_align_pc c2.address)) fun al _ =>
+  PreservesInv.bind (PreservesInv.ofStateEq (stateEq_align_pc c2.address) (preservesRegs_align_pc c2.address)) fun al _ =>
   (A.liftPure (pureSail_setCapAddrChecked_full c1 al true)).weaken fun c' ⟨hwf', hle, _⟩ => A.downward c' c1 hc1 hwf' hle
 
 theorem get_mepc_y_wf : PreservesWF (get_mepc_y ()) capWellFormed := get_epc_y_inv .wf .mepc_y
@@ -271,7 +300,7 @@ theorem get_mepc_y_aligns_bit0 : PreservesRegs (get_mepc_y ()) (fun c => BitVec.
   PreservesRegs.bind (preservesRegs_align_pc c2.address) fun al hal =>
   (pureSail_setCapAddrChecked_full c1 al true).toPreservesRegs.weaken fun _ ⟨_, _, haddr, _⟩ => haddr ▸ hal
 
-private theorem set_epc_y_inv (A : AllCapInv) (r : YlenReg) (value : Capability)
+theorem set_epc_y_inv (A : AllCapInv) (r : YlenReg) (value : Capability)
     (hdown : ∀ c, capWellFormed c → capLeq c value → A.cap c) :
     PreservesInv A.inv (do let v1 ← convertInvalidAddrCap value; let c' ← legalize_epc_y v1; r.write c') :=
   PreservesInv.bind (A.liftPure (pureSail_convertInvalidAddrCap value)) fun _ hv1 => by
@@ -297,7 +326,7 @@ private theorem csr_ret_inv (A : AllCapInv) {csr : BitVec 12} (r : YlenReg) (m :
     PreservesInv A.inv (do m; r.read) (fun _ => isYlenCsrAddr csr) :=
   PreservesInv.bind hm fun _ _ => (A.readY r).weaken fun _ _ => hcsr
 
-private theorem write_ylen_csr_inv (A : AllCapInv) (csr : BitVec 12) (value : Capability)
+theorem write_ylen_csr_inv (A : AllCapInv) (csr : BitVec 12) (value : Capability)
     (hstripped : A.cap { value with tag := (value.tag && Functions.not
       (boundsMalformed value || (permsMalformed value || Functions.not (capReservedValid value)))) }) :
     PreservesInv A.inv (write_ylen_csr csr value) := by
@@ -305,7 +334,7 @@ private theorem write_ylen_csr_inv (A : AllCapInv) (csr : BitVec 12) (value : Ca
   let stripped := { value with tag := (value.tag && Functions.not
     (boundsMalformed value || (permsMalformed value || Functions.not (capReservedValid value)))) }
   refine PreservesInv.bind (P := fun _ => isYlenCsrAddr csr) ?_ fun res hcsr =>
-    A.lift (preservesRegs_csr_id_write_callback_ylen csr res.address hcsr)
+    A.liftStateEq (stateEq_csr_id_write_callback_ylen csr res.address hcsr)
   have hd : ∀ c, capWellFormed c → capLeq c stripped → A.cap c := fun c hw hl => A.downward c stripped hstripped hw hl
   split
   · exact csr_ret_inv A .mtvec_y _ (by simp [isYlenCsrAddr]) (set_tvec_y_inv A .mtvec_y stripped hd)
@@ -336,11 +365,11 @@ theorem write_ylen_csr_bounded (Auth : AuthoritySet) (csr : BitVec 12) (value : 
     rw [this]; exact hv
   · exact Auth.untagged _ (by simp [Functions.not])
 
-private theorem write_ylen_csr_with_xlen_inv (A : AllCapInv) (csr : BitVec 12) (value : BitVec 64) :
+theorem write_ylen_csr_with_xlen_inv (A : AllCapInv) (csr : BitVec 12) (value : BitVec 64) :
     PreservesInv A.inv (write_ylen_csr_with_xlen csr value) := by
   unfold write_ylen_csr_with_xlen
   refine PreservesInv.bind (P := fun _ => isYlenCsrAddr csr) ?_ fun res hcsr =>
-    A.lift (preservesRegs_csr_id_write_callback_ylen csr res.address hcsr)
+    A.liftStateEq (stateEq_csr_id_write_callback_ylen csr res.address hcsr)
   have haddr : ∀ (r : YlenReg) (a : BitVec 64), PreservesInv A.inv (do let c ← r.read; r.write (← setCapAddrChecked c a false)) :=
     fun r a => PreservesInv.bind (A.readY r) fun c hc =>
       PreservesInv.bind (A.liftPure (pureSail_setCapAddrChecked_full c a false)) fun c' ⟨hwf', hle, _⟩ =>

@@ -124,24 +124,30 @@ private theorem set_next_pcc_ok_elim (c : Capability) (s s' : State)
 
 /-! ### 1. `handle_trap_extension`: Well-Formedness, Authority Monotonicity, & Exact Semantics -/
 
-/-- **`handle_trap_extension` Well-Formedness**: For ANY target privilege `p` and trap `pc`,
-    `handle_trap_extension p pc` preserves `StateWellFormed`. -/
-theorem handle_trap_extension_wf (p : Privilege) (pc : BitVec 64) :
-    PreservesWF (handle_trap_extension p pc) (fun _ => True) := by
+/-- **`handle_trap_extension` Invariant Preservation** (generalized over `AllCapInv`). -/
+theorem handle_trap_extension_wf_inv (A : AllCapInv) (hwf_cap : ∀ c, capWellFormed c → A.cap c)
+    (p : Privilege) (pc : BitVec 64) :
+    PreservesInv A.inv (handle_trap_extension p pc) (fun _ => True) := by
   unfold handle_trap_extension
-  refine PreservesInv.bind (AllCapInv.wf.lift (PreservesRegs.readReg Register.debug_mode_active)) fun dbg _ => ?_
+  refine PreservesInv.bind (A.liftStateEq (StateEq.readReg Register.debug_mode_active)) fun dbg _ => ?_
   cases dbg with
   | true =>
     simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     exact PreservesInv.pure trivial
   | false =>
     simp only [Functions.not, Bool.not_false, ↓reduceIte]
-    refine PreservesInv.bind (PreservesWF.readReg Register.PCC) fun pcc _ => ?_
-    refine PreservesInv.bind (AllCapInv.wf.liftPure (pureSail_setCapAddr pcc pc)) fun ⟨_, newXepc⟩ _ => ?_
+    refine PreservesInv.bind (A.liftStateEq (StateEq.readReg Register.PCC)) fun pcc _ => ?_
+    refine PreservesInv.bind (A.liftPure (pureSail_setCapAddr pcc pc)) fun ⟨_, newXepc⟩ _ => ?_
     cases p with
-    | Machine => exact set_mepc_y_wf newXepc
-    | Supervisor => exact set_sepc_y_wf newXepc
+    | Machine => exact set_epc_y_inv A .mepc_y newXepc (fun c h _ => hwf_cap c h)
+    | Supervisor => exact set_epc_y_inv A .sepc_y newXepc (fun c h _ => hwf_cap c h)
     | User => exact preservesInv_internal_error _ _ _ _
+
+/-- **`handle_trap_extension` Well-Formedness**: For ANY target privilege `p` and trap `pc`,
+    `handle_trap_extension p pc` preserves `StateWellFormed`. -/
+theorem handle_trap_extension_wf (p : Privilege) (pc : BitVec 64) :
+    PreservesWF (handle_trap_extension p pc) (fun _ => True) :=
+  handle_trap_extension_wf_inv .wf (fun _ h => h) p pc
 
 /-- **`handle_trap_extension` Authority Monotonicity under `PCC.address = pc`**:
     Whenever `AllCapsBoundedBy Auth s` holds and `pc = PCC.address` (the architectural
@@ -206,20 +212,26 @@ theorem handle_trap_extension_user_err (pc : BitVec 64) (s s' : State)
 
 /-! ### 2. `handle_nmi_extension`: Well-Formedness & Exact Root-PCC Installation -/
 
+/-- **`handle_nmi_extension` Invariant Preservation** (generalized over `AllCapInv`). -/
+theorem handle_nmi_extension_wf_inv (A : AllCapInv) (hwf_cap : ∀ c, capWellFormed c → A.cap c)
+    (pc handler_pc : BitVec 64) :
+    PreservesInv A.inv (handle_nmi_extension pc handler_pc) (fun _ => True) := by
+  unfold handle_nmi_extension
+  refine PreservesInv.bind (A.liftPure (pureSail_setCapAddr root_cap handler_pc))
+    fun ⟨_, nmi_pcc⟩ ⟨hnmi, _⟩ => ?_
+  have hwf_nmi : capWellFormed nmi_pcc := by
+    dsimp only at hnmi; rw [hnmi]; exact capWellFormed_with_address capWellFormed_root_cap handler_pc
+  refine PreservesInv.bind (set_next_pcc_inv A nmi_pcc (hwf_cap _ hwf_nmi)) fun _ _ => ?_
+  refine PreservesInv.bind (A.liftStateEq (StateEq.readReg Register.PCC)) fun pcc _ => ?_
+  refine PreservesInv.bind (A.liftPure (pureSail_setCapAddr pcc pc)) fun ⟨_, newXepc⟩ _ => ?_
+  exact set_epc_y_inv A .mepc_y newXepc (fun c h _ => hwf_cap c h)
+
 /-- **`handle_nmi_extension` Well-Formedness**: NMI preserves `StateWellFormed`,
     constructing `nextPCC` from `root_cap` at `handler_pc` and saving legalized `PCC`
     at `pc` into `mepc_y`. -/
 theorem handle_nmi_extension_wf (pc handler_pc : BitVec 64) :
-    PreservesWF (handle_nmi_extension pc handler_pc) (fun _ => True) := by
-  unfold handle_nmi_extension
-  refine PreservesInv.bind (AllCapInv.wf.liftPure (pureSail_setCapAddr root_cap handler_pc))
-    fun ⟨_, nmi_pcc⟩ ⟨hnmi, _⟩ => ?_
-  have hwf_nmi : capWellFormed nmi_pcc := by
-    dsimp only at hnmi; rw [hnmi]; exact capWellFormed_with_address capWellFormed_root_cap handler_pc
-  refine PreservesInv.bind (set_next_pcc_inv .wf nmi_pcc hwf_nmi) fun _ _ => ?_
-  refine PreservesInv.bind (PreservesWF.readReg Register.PCC) fun pcc _ => ?_
-  refine PreservesInv.bind (AllCapInv.wf.liftPure (pureSail_setCapAddr pcc pc)) fun ⟨_, newXepc⟩ _ => ?_
-  exact set_mepc_y_wf newXepc
+    PreservesWF (handle_nmi_extension pc handler_pc) (fun _ => True) :=
+  handle_nmi_extension_wf_inv .wf (fun _ h => h) pc handler_pc
 
 /-- **Exact `handle_nmi_extension` Effect on `nextPCC`**:
     After `handle_nmi_extension pc handler_pc`, `nextPCC` holds `{ root_cap with address := handler_pc }`
@@ -254,18 +266,24 @@ theorem handle_nmi_extension_installs_root_pcc (pc handler_pc : BitVec 64)
 
 /-! ### 3. `prepare_xret_target` vs `prepare_trap_vector`: Unsealing & Safety -/
 
+/-- **`prepare_xret_target` Invariant Preservation** (generalized over `AllCapInv`). -/
+theorem prepare_xret_target_wf_inv (A : AllCapInv) (hunseal : ∀ c, A.cap c → A.cap (unsealCap c))
+    (p : Privilege) :
+    PreservesInv A.inv (prepare_xret_target p) (fun _ => True) := by
+  unfold prepare_xret_target
+  refine PreservesInv.bind (P := A.cap) ?_ fun epc_y hcap => ?_
+  · cases p with
+    | Machine => exact get_epc_y_inv A .mepc_y
+    | Supervisor => exact get_epc_y_inv A .sepc_y
+    | User => exact preservesInv_internal_error _ _ _ _
+  · refine PreservesInv.bind (set_next_pcc_inv A (unsealCap epc_y) (hunseal _ hcap)) fun _ _ => ?_
+    exact PreservesInv.pure trivial
+
 /-- **`prepare_xret_target` Well-Formedness**: `MRET` and `SRET` (`prepare_xret_target`)
     preserve `StateWellFormed` for `Machine` and `Supervisor` (and reject `User`). -/
 theorem prepare_xret_target_wf (p : Privilege) :
-    PreservesWF (prepare_xret_target p) (fun _ => True) := by
-  unfold prepare_xret_target
-  refine PreservesInv.bind (P := capWellFormed) ?_ fun epc_y hwf => ?_
-  · cases p with
-    | Machine => exact get_mepc_y_wf
-    | Supervisor => exact get_sepc_y_wf
-    | User => exact preservesInv_internal_error _ _ _ _
-  · refine PreservesInv.bind (set_next_pcc_inv .wf (unsealCap epc_y) (capWellFormed_unsealCap hwf)) fun _ _ => ?_
-    exact PreservesInv.pure trivial
+    PreservesWF (prepare_xret_target p) (fun _ => True) :=
+  prepare_xret_target_wf_inv .wf (fun _ => capWellFormed_unsealCap) p
 
 /-- **`prepare_xret_target` Exact Unsealing & Return Address**:
     When `prepare_xret_target p` succeeds returning `ret_addr` and new state `s'`:

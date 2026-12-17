@@ -254,6 +254,14 @@ theorem StateEq.toPreservesRegs {α : Type} {m : SailM α} (h : StateEq m) :
     PreservesRegs m (fun _ => True) :=
   fun s a s' hrun => ⟨congrArg SequentialState.regs (h s a s' hrun), trivial⟩
 
+theorem StateEq.toPreservesInv {I : State → Prop} {α : Type} {m : SailM α} (h : StateEq m) :
+    PreservesInv I m (fun _ => True) :=
+  fun s a s' hs hrun => ⟨h s a s' hrun ▸ hs, trivial⟩
+
+theorem PreservesInv.ofStateEq {I : State → Prop} {α : Type} {m : SailM α} {Q : α → Prop}
+    (hse : StateEq m) (hpr : PreservesRegs m Q) : PreservesInv I m Q :=
+  fun s a s' hs hrun => ⟨hse s a s' hrun ▸ hs, (hpr s a s' hrun).2⟩
+
 /-- State-independent pure Sail helpers: leave the entire state untouched and produce
     the exact same result from ANY state `s2`. -/
 def PureSail {α : Type} (m : SailM α) (Q : α → Prop := fun _ => True) : Prop :=
@@ -342,9 +350,13 @@ theorem PureSail.toPreservesRegs {α : Type} {m : SailM α} {Q : α → Prop}
     (h : PureSail m Q) : PreservesRegs m Q :=
   fun s a s' hrun => let ⟨hs, hq, _⟩ := h s a s' hrun; ⟨congrArg SequentialState.regs hs, hq⟩
 
-theorem PureSail.toPreservesInv {I : State → Prop} (hI : RegOnlyInv I)
+theorem PureSail.toPreservesInvAny {I : State → Prop} {α : Type} {m : SailM α} {Q : α → Prop}
+    (h : PureSail m Q) : PreservesInv I m Q :=
+  fun s a s' hs hrun => let ⟨hs', hq, _⟩ := h s a s' hrun; ⟨hs' ▸ hs, hq⟩
+
+theorem PureSail.toPreservesInv {I : State → Prop} (_hI : RegOnlyInv I)
     {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q) : PreservesInv I m Q :=
-  h.toPreservesRegs.toPreservesInv hI
+  h.toPreservesInvAny
 
 theorem PureSail.toStateEq {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q) :
     StateEq m :=
@@ -374,9 +386,13 @@ theorem PreservesRegs.assert (p : Bool) (msg : String) :
     PreservesRegs (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
   (PureSail.assert p msg).toPreservesRegs
 
-theorem PreservesInv.assert {I : State → Prop} (hI : RegOnlyInv I) (p : Bool) (msg : String) :
+theorem PreservesInv.assertAny {I : State → Prop} (p : Bool) (msg : String) :
     PreservesInv I (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
-  (PreservesRegs.assert p msg).toPreservesInv hI
+  (PureSail.assert p msg).toPreservesInvAny
+
+theorem PreservesInv.assert {I : State → Prop} (_hI : RegOnlyInv I) (p : Bool) (msg : String) :
+    PreservesInv I (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=
+  PreservesInv.assertAny p msg
 
 theorem PreservesWF.assert (p : Bool) (msg : String) :
     PreservesWF (LeanRV64D.sail_assert p msg) (fun _ => p = true) :=

@@ -168,6 +168,31 @@ theorem stored_cap_bounded_by_auth (Auth : AuthoritySet) (rs2_cap auth_val : Cap
 
 /-! ### 3. Unified Capability Memory Instruction Proofs (`UnprivCapInv`) -/
 
+/-- Memory-subsystem preservation obligations for an arbitrary `UnprivCapInv`.
+    Instantiated either via `UnprivMemInv.ofRegOnly` (for register-only invariants
+    like `StateWellFormed` or `UnprivInv`) or directly from closed-loop RAM proofs
+    (for `FullWellFormed := StateWellFormed ∧ RamCapsWellFormed`). -/
+structure UnprivMemInv (U : UnprivCapInv) : Prop where
+  translateAddr_inv : ∀ vaddr typ, PreservesInv U.inv (translateAddr vaddr typ)
+  mem_write_cap_inv : ∀ addr pbmt cap aq rl con, U.cap cap →
+    PreservesInv U.inv (mem_write_cap addr pbmt cap aq rl con)
+  mem_read_cap_inv : ∀ typ addr pbmt aq rl res,
+    PreservesInv U.inv (mem_read_cap typ addr pbmt aq rl res)
+      (fun r => match r with | .Ok c => U.cap c | .Err _ => True)
+  load_reservation_inv : ∀ addr, PreservesInv U.inv (load_reservation addr)
+  cancel_reservation_inv : PreservesInv U.inv (cancel_reservation ())
+
+theorem UnprivMemInv.ofRegOnly {U : UnprivCapInv} (hreg : RegOnlyInv U.inv)
+    (hmem : MemorySubsystemNoFault) (hplat : PlatformExternsPreserveRegs)
+    (hread : ∀ typ addr pbmt aq rl res,
+      PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
+        (fun r => match r with | .Ok c => U.cap c | .Err _ => True)) : UnprivMemInv U where
+  translateAddr_inv vaddr typ := (hmem.translateAddr_regs vaddr typ).toPreservesInv hreg
+  mem_write_cap_inv addr pbmt cap aq rl con _ := (hmem.mem_write_cap_regs addr pbmt cap aq rl con).toPreservesInv hreg
+  mem_read_cap_inv typ addr pbmt aq rl res := (hread typ addr pbmt aq rl res).toPreservesInv hreg
+  load_reservation_inv addr := (hplat.load_reservation_regs addr).toPreservesInv hreg
+  cancel_reservation_inv := hplat.cancel_reservation_regs.toPreservesInv hreg
+
 private theorem pureSail_canC_tagged (auth_val : Capability) :
     PureSail (do if (← canC auth_val) then pure ext_access_type.Tagged else pure ext_access_type.Data) :=
   PureSail.bind (pureSail_canC auth_val) fun b _ => by cases b <;> exact PureSail.pure trivial
@@ -189,10 +214,7 @@ private theorem load_tail_inv (U : UnprivCapInv) (rd : regidx) (v auth_val : Cap
       U.downwardOf _ _ (U.clearTagIf_cap hv clear_tag) h)) fun _ hfinal =>
   PreservesInv.bind (U.wY_bits rd hfinal) fun _ _ => PreservesInv.pure trivial
 
-theorem execute_LoadCapImm_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault)
-    (hread : ∀ typ addr pbmt aq rl res,
-      PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-        (fun r => match r with | .Ok c => U.cap c | .Err _ => True))
+theorem execute_LoadCapImm_inv (U : UnprivCapInv) (M : UnprivMemInv U)
     (rd rs1 : regidx) (imm : BitVec 12) : PreservesInv U.inv (execute_LoadCapImm rd rs1 imm) := by
   unfold execute_LoadCapImm; dsimp only
   refine PreservesInv.bind (U.get_cheri_mode_cap_addr rs1 _) fun ⟨auth_val, vaddr⟩ _ =>
@@ -202,12 +224,12 @@ theorem execute_LoadCapImm_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault
   | none =>
     refine PreservesInv.bind (U.liftPure (pureSail_canC_tagged auth_val)) fun _ _ => ?_
     simp only [pure_bind]
-    refine PreservesInv.bind (U.lift (hmem.translateAddr_regs vaddr _)) fun tr _ => ?_
+    refine PreservesInv.bind (M.translateAddr_inv vaddr _) fun tr _ => ?_
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok res =>
       rcases res with ⟨addr, pbmt, ext_ptw⟩
-      refine PreservesInv.bind (U.lift (hread _ addr pbmt false false false)) fun mr hmr => ?_
+      refine PreservesInv.bind (M.mem_read_cap_inv _ addr pbmt false false false) fun mr hmr => ?_
       cases mr with
       | Err _ => exact PreservesInv.pure trivial
       | Ok v =>
@@ -215,11 +237,8 @@ theorem execute_LoadCapImm_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault
         · exact PreservesInv.pure trivial
         · exact load_tail_inv U rd v auth_val hmr ext_ptw
 
-theorem execute_LoadResCap_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault)
-    (hread : ∀ typ addr pbmt aq rl res,
-      PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-        (fun r => match r with | .Ok c => U.cap c | .Err _ => True))
-    (hplat : PlatformExternsPreserveRegs) (rd rs1 : regidx) (aq rl : Bool) :
+theorem execute_LoadResCap_inv (U : UnprivCapInv) (M : UnprivMemInv U)
+    (rd rs1 : regidx) (aq rl : Bool) :
     PreservesInv U.inv (execute_LoadResCap rd rs1 aq rl) := by
   unfold execute_LoadResCap
   refine PreservesInv.bind (U.get_cheri_mode_cap_addr rs1 _) fun ⟨auth_val, vaddr⟩ _ =>
@@ -229,21 +248,21 @@ theorem execute_LoadResCap_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault
   | none =>
     refine PreservesInv.bind (U.liftPure (pureSail_canC_tagged auth_val)) fun _ _ => ?_
     simp only [pure_bind]
-    refine PreservesInv.bind (U.lift (hmem.translateAddr_regs vaddr _)) fun tr _ => ?_
+    refine PreservesInv.bind (M.translateAddr_inv vaddr _) fun tr _ => ?_
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok res =>
       rcases res with ⟨addr, pbmt, ext_ptw⟩
-      refine PreservesInv.bind (U.lift (hread _ addr pbmt aq (aq && rl) true)) fun mr hmr => ?_
+      refine PreservesInv.bind (M.mem_read_cap_inv _ addr pbmt aq (aq && rl) true) fun mr hmr => ?_
       cases mr with
       | Err _ => exact PreservesInv.pure trivial
       | Ok v =>
         dsimp only at hmr ⊢; split
         · exact PreservesInv.pure trivial
-        · exact PreservesInv.bind (U.lift (hplat.load_reservation_regs _)) fun _ _ =>
+        · exact PreservesInv.bind (M.load_reservation_inv _) fun _ _ =>
             load_tail_inv U rd v auth_val hmr ext_ptw
 
-theorem execute_StoreCapImm_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault)
+theorem execute_StoreCapImm_inv (U : UnprivCapInv) (M : UnprivMemInv U)
     (rs2 rs1 : regidx) (imm : BitVec 12) : PreservesInv U.inv (execute_StoreCapImm rs2 rs1 imm) := by
   unfold execute_StoreCapImm; dsimp only
   refine PreservesInv.bind (U.get_cheri_mode_cap_addr rs1 _) fun ⟨auth_val, vaddr⟩ _ =>
@@ -251,38 +270,40 @@ theorem execute_StoreCapImm_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFaul
   cases err with
   | some _ => exact PreservesInv.pure trivial
   | none =>
-    refine PreservesInv.bind (U.rY_bits rs2) fun _ _ =>
-      PreservesInv.bind (U.liftPure (pureSail_canC auth_val)) fun _ _ => ?_
+    refine PreservesInv.bind (U.rY_bits rs2) fun c_rs2 hc_rs2 =>
+      PreservesInv.bind (U.liftPure (pureSail_canC auth_val)) fun cPerm _ => ?_
     simp only [pure_bind]
-    refine PreservesInv.bind (U.liftPure (pureSail_legalizeStoredPermissions _ auth_val)) fun c2 _ =>
-      PreservesInv.bind (U.lift (hmem.translateAddr_regs vaddr _)) fun tr _ => ?_
+    refine PreservesInv.bind (U.liftPure ((pureSail_legalizeStoredPermissions _ auth_val).weaken fun _ h =>
+        U.downwardOf _ _ (U.clearTagIf_cap hc_rs2 _) h)) fun c2 hc2 =>
+      PreservesInv.bind (M.translateAddr_inv vaddr _) fun tr _ => ?_
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok res =>
       rcases res with ⟨addr, pbmt, _⟩; dsimp only; split
       · exact PreservesInv.pure trivial
-      · refine PreservesInv.bind (U.lift (hmem.mem_write_cap_regs addr pbmt c2 false false false)) fun mw _ => ?_
+      · refine PreservesInv.bind (M.mem_write_cap_inv addr pbmt c2 false false false hc2) fun mw _ => ?_
         cases mw with
         | Err _ => exact PreservesInv.pure trivial
         | Ok b => cases b; exact preservesInv_internal_error _ _ _ _; exact PreservesInv.pure trivial
 
-theorem execute_StoreCondCap_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault)
-    (hplat : PlatformExternsPreserveRegs) (rd rs2 rs1 : regidx) (aq rl : Bool) :
+theorem execute_StoreCondCap_inv (U : UnprivCapInv) (M : UnprivMemInv U)
+    (rd rs2 rs1 : regidx) (aq rl : Bool) :
     PreservesInv U.inv (execute_StoreCondCap rd rs2 rs1 aq rl) := by
   have hcancel : ∀ v, PreservesInv U.inv (do wX_bits rd v; cancel_reservation (); pure RETIRE_SUCCESS) :=
     fun v => PreservesInv.bind (U.wX_bits rd v) fun _ _ =>
-      PreservesInv.bind (U.lift hplat.cancel_reservation_regs) fun _ _ => PreservesInv.pure trivial
+      PreservesInv.bind M.cancel_reservation_inv fun _ _ => PreservesInv.pure trivial
   unfold execute_StoreCondCap
   refine PreservesInv.bind (U.get_cheri_mode_cap_addr rs1 _) fun ⟨auth_val, vaddr⟩ _ =>
     PreservesInv.bind (U.liftPure (pureSail_cap_mem_standard_errors auth_val vaddr Cap_Write)) fun err _ => ?_
   cases err with
   | some _ => exact PreservesInv.pure trivial
   | none =>
-    refine PreservesInv.bind (U.rY_bits rs2) fun _ _ =>
-      PreservesInv.bind (U.liftPure (pureSail_canC auth_val)) fun _ _ => ?_
+    refine PreservesInv.bind (U.rY_bits rs2) fun c_rs2 hc_rs2 =>
+      PreservesInv.bind (U.liftPure (pureSail_canC auth_val)) fun cPerm _ => ?_
     simp only [pure_bind]
-    refine PreservesInv.bind (U.liftPure (pureSail_legalizeStoredPermissions _ auth_val)) fun c2 _ =>
-      PreservesInv.bind (U.lift (hmem.translateAddr_regs vaddr _)) fun tr _ => ?_
+    refine PreservesInv.bind (U.liftPure ((pureSail_legalizeStoredPermissions _ auth_val).weaken fun _ h =>
+        U.downwardOf _ _ (U.clearTagIf_cap hc_rs2 _) h)) fun c2 hc2 =>
+      PreservesInv.bind (M.translateAddr_inv vaddr _) fun tr _ => ?_
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok res =>
@@ -290,15 +311,12 @@ theorem execute_StoreCondCap_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFau
       · exact hcancel _
       · split
         · exact PreservesInv.pure trivial
-        · refine PreservesInv.bind (U.lift (hmem.mem_write_cap_regs addr pbmt c2 (aq && rl) rl true)) fun mw _ => ?_
+        · refine PreservesInv.bind (M.mem_write_cap_inv addr pbmt c2 (aq && rl) rl true hc2) fun mw _ => ?_
           cases mw with
           | Err _ => exact PreservesInv.pure trivial
           | Ok b => cases b <;> exact hcancel _
 
-theorem execute_AMOSwapCap_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault)
-    (hread : ∀ typ addr pbmt aq rl res,
-      PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-        (fun r => match r with | .Ok c => U.cap c | .Err _ => True))
+theorem execute_AMOSwapCap_inv (U : UnprivCapInv) (M : UnprivMemInv U)
     (rd rs2 rs1 : regidx) (aq rl : Bool) : PreservesInv U.inv (execute_AMOSwapCap rd rs2 rs1 aq rl) := by
   unfold execute_AMOSwapCap
   refine PreservesInv.bind (U.get_cheri_mode_cap_addr rs1 _) fun ⟨auth_val, vaddr⟩ _ =>
@@ -306,24 +324,25 @@ theorem execute_AMOSwapCap_inv (U : UnprivCapInv) (hmem : MemorySubsystemNoFault
   cases err with
   | some _ => exact PreservesInv.pure trivial
   | none =>
-    refine PreservesInv.bind (U.rY_bits rs2) fun _ _ =>
-      PreservesInv.bind (U.liftPure (pureSail_canC auth_val)) fun _ _ => ?_
+    refine PreservesInv.bind (U.rY_bits rs2) fun c_rs2 hc_rs2 =>
+      PreservesInv.bind (U.liftPure (pureSail_canC auth_val)) fun cPerm _ => ?_
     simp only [pure_bind]
-    refine PreservesInv.bind (U.liftPure (pureSail_legalizeStoredPermissions _ auth_val)) fun c2 _ =>
+    refine PreservesInv.bind (U.liftPure ((pureSail_legalizeStoredPermissions _ auth_val).weaken fun _ h =>
+        U.downwardOf _ _ (U.clearTagIf_cap hc_rs2 _) h)) fun c2 hc2 =>
       PreservesInv.bind (U.liftPure (pureSail_canC_tagged auth_val)) fun _ _ =>
-      PreservesInv.bind (U.lift (hmem.translateAddr_regs vaddr _)) fun tr _ => ?_
+      PreservesInv.bind (M.translateAddr_inv vaddr _) fun tr _ => ?_
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok res =>
       rcases res with ⟨addr, pbmt, ext_ptw⟩; dsimp only; split
       · exact PreservesInv.pure trivial
-      · refine PreservesInv.bind (U.lift (hread _ addr pbmt aq (aq && rl) false)) fun mr hmr => ?_
+      · refine PreservesInv.bind (M.mem_read_cap_inv _ addr pbmt aq (aq && rl) false) fun mr hmr => ?_
         cases mr with
         | Err _ => exact PreservesInv.pure trivial
         | Ok v =>
           dsimp only at hmr ⊢; split
           · exact PreservesInv.pure trivial
-          · refine PreservesInv.bind (U.lift (hmem.mem_write_cap_regs addr pbmt c2 (aq && rl) rl false)) fun mw _ => ?_
+          · refine PreservesInv.bind (M.mem_write_cap_inv addr pbmt c2 (aq && rl) rl false hc2) fun mw _ => ?_
             cases mw with
             | Err _ => exact PreservesInv.pure trivial
             | Ok _ => exact load_tail_inv U rd v auth_val hmr ext_ptw

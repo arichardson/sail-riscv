@@ -131,28 +131,24 @@ noncomputable def execTrace : List CheriUnprivOp → SailM Unit
     register invariant `U : UnprivCapInv` (instantiated for both well-formedness
     and authority monotonicity). -/
 structure UnprivStepCtx (U : UnprivCapInv) : Prop where
-  mem : MemorySubsystemNoFault
-  plat : PlatformExternsPreserveRegs
-  readCap : ∀ typ addr pbmt aq rl res,
-    PreservesRegs (mem_read_cap typ addr pbmt aq rl res)
-      (fun r => match r with | .Ok c => U.cap c | .Err _ => True)
+  memInv : UnprivMemInv U
   bounds : BoundsNarrowingClosed U
   unsealOk : ∀ c, U.cap c → U.cap (unsealCap c)
 
-private theorem cheri_unpriv_step_inv (U : UnprivCapInv) (ctx : UnprivStepCtx U)
+theorem cheri_unpriv_step_inv (U : UnprivCapInv) (ctx : UnprivStepCtx U)
     (op : CheriUnprivOp) : PreservesInv U.inv (execCheriUnprivOp op) := by
   have disc : ∀ {m : SailM ExecutionResult}, PreservesInv U.inv m → PreservesInv U.inv (do let _ ← m; pure ()) :=
     fun h => PreservesInv.bind h fun _ _ => PreservesInv.pure trivial
   cases op with
-  | LoadCapImm rd rs1 imm => exact disc (execute_LoadCapImm_inv U ctx.mem ctx.readCap rd rs1 imm)
-  | LoadResCap rd rs1 aq rl => exact disc (execute_LoadResCap_inv U ctx.mem ctx.readCap ctx.plat rd rs1 aq rl)
-  | StoreCapImm rs2 rs1 imm => exact disc (execute_StoreCapImm_inv U ctx.mem rs2 rs1 imm)
-  | StoreCondCap rd rs2 rs1 aq rl => exact disc (execute_StoreCondCap_inv U ctx.mem ctx.plat rd rs2 rs1 aq rl)
-  | AMOSwapCap rd rs2 rs1 aq rl => exact disc (execute_AMOSwapCap_inv U ctx.mem ctx.readCap rd rs2 rs1 aq rl)
-  | C_LYSP rd _ => exact disc (execute_LoadCapImm_inv U ctx.mem ctx.readCap rd sp _)
-  | C_LY _ _ _ => exact disc (execute_LoadCapImm_inv U ctx.mem ctx.readCap _ _ _)
-  | C_SYSP rs2 _ => exact disc (execute_StoreCapImm_inv U ctx.mem rs2 sp _)
-  | C_SY _ _ _ => exact disc (execute_StoreCapImm_inv U ctx.mem _ _ _)
+  | LoadCapImm rd rs1 imm => exact disc (execute_LoadCapImm_inv U ctx.memInv rd rs1 imm)
+  | LoadResCap rd rs1 aq rl => exact disc (execute_LoadResCap_inv U ctx.memInv rd rs1 aq rl)
+  | StoreCapImm rs2 rs1 imm => exact disc (execute_StoreCapImm_inv U ctx.memInv rs2 rs1 imm)
+  | StoreCondCap rd rs2 rs1 aq rl => exact disc (execute_StoreCondCap_inv U ctx.memInv rd rs2 rs1 aq rl)
+  | AMOSwapCap rd rs2 rs1 aq rl => exact disc (execute_AMOSwapCap_inv U ctx.memInv rd rs2 rs1 aq rl)
+  | C_LYSP rd _ => exact disc (execute_LoadCapImm_inv U ctx.memInv rd sp _)
+  | C_LY _ _ _ => exact disc (execute_LoadCapImm_inv U ctx.memInv _ _ _)
+  | C_SYSP rs2 _ => exact disc (execute_StoreCapImm_inv U ctx.memInv rs2 sp _)
+  | C_SY _ _ _ => exact disc (execute_StoreCapImm_inv U ctx.memInv _ _ _)
   | YTYPER rd rs1 => exact disc (execute_YTYPER_inv U rd rs1)
   | YTOPR rd rs1 => exact disc (execute_YTOPR_inv U rd rs1)
   | YTAGR rd rs1 => exact disc (execute_YTAGR_inv U rd rs1)
@@ -190,7 +186,7 @@ private theorem cheri_unpriv_step_inv (U : UnprivCapInv) (ctx : UnprivStepCtx U)
   | C_JALR_capmode rs1 => exact disc (execute_JALR_capmode_inv U ctx.unsealOk _ rs1 ra)
   | TickPC => exact U.tick_pc
 
-private theorem execTrace_inv {I : State → Prop}
+theorem execTrace_inv {I : State → Prop}
     (hstep : ∀ op, PreservesInv I (execCheriUnprivOp op)) (trace : List CheriUnprivOp) :
     PreservesInv I (execTrace trace) := by
   induction trace with
@@ -206,7 +202,8 @@ theorem cheri_unpriv_step_well_formed (hmem : MemorySubsystemNoFault)
     (hplat : PlatformExternsPreserveRegs) (op : CheriUnprivOp) :
     PreservesWF (execCheriUnprivOp op) (fun _ => True) :=
   cheri_unpriv_step_inv .wf
-    ⟨hmem, hplat, hmem.mem_read_cap_wf, boundsNarrowingClosed_wf, fun _ => capWellFormed_unsealCap⟩ op
+    ⟨UnprivMemInv.ofRegOnly regOnly_stateWellFormed hmem hplat hmem.mem_read_cap_wf,
+     boundsNarrowingClosed_wf, fun _ => capWellFormed_unsealCap⟩ op
 
 /-- **Theorem 1b (Trace Well-Formedness)**: Any finite trace of unprivileged CHERI operations
     preserves `StateWellFormed`. -/
@@ -237,7 +234,7 @@ theorem cheri_unpriv_step_monotonicity (Auth : AuthoritySet) (s0 : State)
     (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
     (op : CheriUnprivOp) : PreservesInv (UnprivInv Auth s0) (execCheriUnprivOp op) (fun _ => True) :=
   cheri_unpriv_step_inv (.unpriv Auth s0)
-    ⟨hmem.toMemorySubsystemNoFault, hplat, hmem.mem_read_cap_auth,
+    ⟨UnprivMemInv.ofRegOnly (regOnly_unprivInv Auth s0) hmem.toMemorySubsystemNoFault hplat hmem.mem_read_cap_auth,
      boundsNarrowingClosed_unpriv Auth s0 hcan, hsentry⟩ op
 
 /-- **Theorem 3b (Trace Authority Monotonicity & Privileged CSR Isolation)**:

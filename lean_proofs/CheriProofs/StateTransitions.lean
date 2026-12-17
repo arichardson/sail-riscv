@@ -16,18 +16,25 @@ open LeanRV64D.Functions
 
 /-! ### 1. Read-Only Queries & Callbacks (`StateEq` & `PreservesRegs`) -/
 
-theorem preservesRegs_reg_name_forwards (reg : regidx) : PreservesRegs (reg_name_forwards reg) := by
+theorem stateEq_reg_name_forwards (reg : regidx) : StateEq (reg_name_forwards reg) := by
   cases reg; unfold reg_name_forwards; dsimp only
   split
-  · exact PreservesRegs.pure trivial
+  · exact StateEq.pure _
   · split
-    · exact PreservesRegs.pure trivial
+    · exact StateEq.pure _
     · intro s a s' hrun; simp [Bind.bind, EStateM.run, EStateM.bind, LeanRV64D.sail_assert,
         PreSail.sail_assert, MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at hrun
 
+theorem stateEq_xreg_write_callback (reg : regidx) (value : BitVec 64) :
+    StateEq (xreg_write_callback reg value) :=
+  StateEq.bind (stateEq_reg_name_forwards reg) fun _ => StateEq.pure _
+
+theorem preservesRegs_reg_name_forwards (reg : regidx) : PreservesRegs (reg_name_forwards reg) :=
+  (stateEq_reg_name_forwards reg).toPreservesRegs
+
 theorem preservesRegs_xreg_write_callback (reg : regidx) (value : BitVec 64) :
     PreservesRegs (xreg_write_callback reg value) :=
-  PreservesRegs.bind (preservesRegs_reg_name_forwards reg) fun _ _ => PreservesRegs.pure trivial
+  (stateEq_xreg_write_callback reg value).toPreservesRegs
 
 theorem stateEq_cur_privilege : StateEq (cur_privilege ()) :=
   StateEq.bind (StateEq.readReg _) fun dbg => by
@@ -147,7 +154,6 @@ theorem preservesRegs_rY_bits (r : regidx) : PreservesRegs (rY_bits r) :=
 structure UnprivCapInv where
   inv : State → Prop
   cap : Capability → Prop
-  regOnly : RegOnlyInv inv
   untagged : ∀ c, c.tag = false → cap c
   downwardOf : ∀ c1 c2, cap c2 → CapMonotone c2 c1 → cap c1
   rX_full : ∀ r, PreservesInv inv (LeanRV64D.Functions.rX_full r) cap
@@ -188,7 +194,6 @@ namespace UnprivCapInv
 def wf : UnprivCapInv where
   inv := StateWellFormed
   cap := capWellFormed
-  regOnly := regOnly_stateWellFormed
   untagged _ := capWellFormed_of_tag_false
   downwardOf _ _ hc2 hm := hm.1 hc2
   rX_full := rX_full_wf
@@ -204,7 +209,6 @@ def wf : UnprivCapInv where
 def unpriv (Auth : AuthoritySet) (s0 : State) : UnprivCapInv where
   inv := UnprivInv Auth s0
   cap := Auth.holds
-  regOnly := regOnly_unprivInv Auth s0
   untagged := Auth.untagged
   downwardOf c1 c2 hc2 hm :=
     Auth.downward c1 c2 hc2 (hm.2 (Auth.wellFormed c2 hc2) (Auth.hasBounds c2 hc2))
@@ -218,11 +222,11 @@ def unpriv (Auth : AuthoritySet) (s0 : State) : UnprivCapInv where
   writePCC {_} hv := PreservesInv.writeReg_unpriv Auth s0 Register.PCC (by decide) _ hv
   writeNextPCC {_} hv := PreservesInv.writeReg_unpriv Auth s0 Register.nextPCC (by decide) _ hv
 
-theorem lift (U : UnprivCapInv) {α : Type} {m : SailM α} {P : α → Prop}
-    (h : PreservesRegs m P) : PreservesInv U.inv m P := h.toPreservesInv U.regOnly
+theorem liftStateEq (U : UnprivCapInv) {α : Type} {m : SailM α}
+    (h : StateEq m) : PreservesInv U.inv m := h.toPreservesInv
 
 theorem liftPure (U : UnprivCapInv) {α : Type} {m : SailM α} {P : α → Prop}
-    (h : PureSail m P) : PreservesInv U.inv m P := h.toPreservesInv U.regOnly
+    (h : PureSail m P) : PreservesInv U.inv m P := h.toPreservesInvAny
 
 theorem downward (U : UnprivCapInv) {c1 c2 : Capability} (hc2 : U.cap c2)
     (hwf : capWellFormed c1) (hle : capLeq c1 c2) : U.cap c1 :=
@@ -245,7 +249,7 @@ theorem wY (U : UnprivCapInv) (r : regno) {v : Capability} (hv : U.cap v) :
     unfold LeanRV64D.Functions.wY; dsimp only
     refine PreservesInv.bind (U.wX_full (regno.Regno n) hv) fun _ _ => ?_
     split
-    · exact U.lift (preservesRegs_xreg_write_callback _ _)
+    · exact U.liftStateEq (stateEq_xreg_write_callback _ _)
     · exact PreservesInv.pure trivial
 
 theorem wY_bits (U : UnprivCapInv) (r : regidx) {v : Capability} (hv : U.cap v) :
@@ -259,7 +263,7 @@ theorem wX_bits (U : UnprivCapInv) (r : regidx) (v : BitVec 64) :
     unfold LeanRV64D.Functions.wX_bits LeanRV64D.Functions.wX; dsimp only
     refine PreservesInv.bind (U.wX_full _ (U.untagged _ rfl)) fun _ _ => ?_
     split
-    · exact U.lift (preservesRegs_xreg_write_callback _ _)
+    · exact U.liftStateEq (stateEq_xreg_write_callback _ _)
     · exact PreservesInv.pure trivial
 
 theorem set_next_pc (U : UnprivCapInv) (pc : BitVec 64) :
@@ -272,12 +276,12 @@ theorem set_next_pcc (U : UnprivCapInv) {pcc : Capability} (hpcc : U.cap pcc) :
 
 theorem tick_pc (U : UnprivCapInv) : PreservesInv U.inv (LeanRV64D.Functions.tick_pc ()) :=
   PreservesInv.bind U.readNextPCC fun npcc hnpcc =>
-  PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
+  PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.nextPC)) fun npc _ =>
   PreservesInv.bind (U.liftPure (pureSail_setCapAddrChecked_full npcc npc false)) fun _ ⟨hwf, hle, _⟩ =>
   PreservesInv.bind (U.writePCC (U.downward hnpcc hwf hle)) fun _ _ =>
-  PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc2 _ =>
+  PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.nextPC)) fun npc2 _ =>
   PreservesInv.bind (U.writePC npc2) fun _ _ =>
-  PreservesInv.bind (U.lift (PreservesRegs.readReg Register.PC)) fun _ _ =>
+  PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.PC)) fun _ _ =>
   PreservesInv.pure trivial
 
 theorem force_pc (U : UnprivCapInv) (pc : BitVec 64) : PreservesInv U.inv (LeanRV64D.Functions.force_pc pc) :=
@@ -288,14 +292,14 @@ theorem force_pc (U : UnprivCapInv) (pc : BitVec 64) : PreservesInv U.inv (LeanR
 
 theorem get_cheri_mode_cap_addr (U : UnprivCapInv) (base_reg : regidx) (offset : BitVec 64) :
     PreservesInv U.inv (LeanRV64D.Functions.get_cheri_mode_cap_addr base_reg offset) (fun res => U.cap res.1) :=
-  PreservesInv.bind (U.lift preservesRegs_effective_cheri_mode) fun mode _ => by
+  PreservesInv.bind (U.liftStateEq stateEq_effective_cheri_mode) fun mode _ => by
     cases mode with
     | CapPtrMode =>
       exact PreservesInv.bind (U.rY_bits base_reg) fun _ hc1 =>
         PreservesInv.bind (U.rY_bits base_reg) fun _ _ => PreservesInv.pure hc1
     | IntPtrMode =>
       exact PreservesInv.bind U.readDDC fun _ hddc =>
-        PreservesInv.bind (U.lift (preservesRegs_rX_bits base_reg)) fun _ _ => PreservesInv.pure hddc
+        PreservesInv.bind (U.liftStateEq (stateEq_rX_bits base_reg)) fun _ _ => PreservesInv.pure hddc
 
 end UnprivCapInv
 

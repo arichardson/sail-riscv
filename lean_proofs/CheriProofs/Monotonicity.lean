@@ -123,35 +123,35 @@ theorem execute_YBASER_inv (U : UnprivCapInv) (rd rs1 : regidx) : PreservesInv U
     PreservesInv.bind (U.liftPure (PureSail.bind (pureSail_getCapBoundsBits c) fun b _ => by cases b <;> exact PureSail.pure (Q := fun _ => True) trivial))
       fun _ _ => PreservesInv.bind (U.wX_bits rd _) fun _ _ => PreservesInv.pure trivial
 theorem execute_YAMASK_inv (U : UnprivCapInv) (rd rs1 : regidx) : PreservesInv U.inv (execute_YAMASK rd rs1) :=
-  PreservesInv.bind (U.lift (preservesRegs_rX_bits rs1)) fun len _ =>
+  PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs1)) fun len _ =>
     PreservesInv.bind (U.liftPure (pureSail_getRepresentableAlignmentMask len))
       fun _ _ => PreservesInv.bind (U.wX_bits rd _) fun _ _ => PreservesInv.pure trivial
 theorem execute_YHIW_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : PreservesInv U.inv (execute_YHIW rd rs1 rs2) :=
-  PreservesInv.bind (U.lift (preservesRegs_rX_bits rs1)) fun _ _ =>
-    PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun _ _ =>
+  PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs1)) fun _ _ =>
+    PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun _ _ =>
       PreservesInv.bind (U.wY_bits rd (U.untagged _ rfl)) fun _ _ => PreservesInv.pure trivial
 
 theorem execute_YMV_inv (U : UnprivCapInv) (rd rs1 : regidx) : PreservesInv U.inv (execute_YMV rd rs1) :=
   PreservesInv.bind (U.rY_bits rs1) fun _ hc => PreservesInv.bind (U.wY_bits rd hc) fun _ _ => PreservesInv.pure trivial
 theorem execute_YADDRW_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : PreservesInv U.inv (execute_YADDRW rd rs1 rs2) :=
-  PreservesInv.bind (U.rY_bits rs1) fun c hc => PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun addr _ =>
+  PreservesInv.bind (U.rY_bits rs1) fun c hc => PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun addr _ =>
     PreservesInv.bind (U.liftPure (pureSail_setCapAddrChecked_full c addr false)) fun _ ⟨hwf, hle, _⟩ =>
       PreservesInv.bind (U.wY_bits rd (U.downward hc hwf hle)) fun _ _ => PreservesInv.pure trivial
 theorem execute_YADDI_inv (U : UnprivCapInv) (rd rs1 : regidx) (imm : BitVec 12) : PreservesInv U.inv (execute_YADDI rd rs1 imm) :=
   PreservesInv.bind (U.rY_bits rs1) fun c hc => PreservesInv.bind (U.liftPure (pureSail_incCapAddrChecked c _))
     fun _ ⟨hwf, hle⟩ => PreservesInv.bind (U.wY_bits rd (U.downward hc hwf hle)) fun _ _ => PreservesInv.pure trivial
 theorem execute_YADD_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : PreservesInv U.inv (execute_YADD rd rs1 rs2) :=
-  PreservesInv.bind (U.rY_bits rs1) fun c hc => PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun delta _ =>
+  PreservesInv.bind (U.rY_bits rs1) fun c hc => PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun delta _ =>
     PreservesInv.bind (U.liftPure (pureSail_incCapAddrChecked c delta)) fun _ ⟨hwf, hle⟩ =>
       PreservesInv.bind (U.wY_bits rd (U.downward hc hwf hle)) fun _ _ => PreservesInv.pure trivial
 theorem execute_ZBA_Y_RTYPE_inv (U : UnprivCapInv) (rs2 rs1 rd : regidx) (op : brop_zba_y) :
     PreservesInv U.inv (execute_ZBA_Y_RTYPE rs2 rs1 rd op) :=
-  PreservesInv.bind (U.lift (preservesRegs_rX_bits rs1)) fun _ _ => PreservesInv.bind (U.rY_bits rs2) fun c hc =>
+  PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs1)) fun _ _ => PreservesInv.bind (U.rY_bits rs2) fun c hc =>
     PreservesInv.bind (U.liftPure (pureSail_incCapAddrChecked c _)) fun _ ⟨hwf, hle⟩ =>
       PreservesInv.bind (U.wY_bits rd (U.downward hc hwf hle)) fun _ _ => PreservesInv.pure trivial
 theorem execute_ZBA_Y_RTYPEUW_inv (U : UnprivCapInv) (rs2 rs1 rd : regidx) (op : bropw_zba_y) :
     PreservesInv U.inv (execute_ZBA_Y_RTYPEUW rs2 rs1 rd op) :=
-  PreservesInv.bind (U.lift (preservesRegs_rX_bits rs1)) fun _ _ => PreservesInv.bind (U.rY_bits rs2) fun c hc =>
+  PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs1)) fun _ _ => PreservesInv.bind (U.rY_bits rs2) fun c hc =>
     PreservesInv.bind (U.liftPure (pureSail_incCapAddrChecked c _)) fun _ ⟨hwf, hle⟩ =>
       PreservesInv.bind (U.wY_bits rd (U.downward hc hwf hle)) fun _ _ => PreservesInv.pure trivial
 
@@ -192,7 +192,7 @@ theorem execute_YUNSEALS_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : Preserve
 theorem execute_YMODEW_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : PreservesInv U.inv (execute_YMODEW rd rs1 rs2) := by
   unfold execute_YMODEW
   refine PreservesInv.bind (U.rY_bits rs1) fun c1 hc1 =>
-    PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun _ _ => ?_
+    PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun _ _ => ?_
   simp only [pure_bind]
   refine PreservesInv.bind (U.liftPure (pureSail_canX _)) fun _ _ => ?_
   have hc1' := U.clearTagIf_cap hc1 (capIsSealed c1 || capIsMalformed c1)
@@ -214,7 +214,7 @@ theorem execute_YMODESW_inv (U : UnprivCapInv) (mode : PointerMode) : PreservesI
 theorem execute_YPERMC_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : PreservesInv U.inv (execute_YPERMC rd rs1 rs2) := by
   unfold execute_YPERMC
   refine PreservesInv.bind (U.rY_bits rs1) fun c1 hc1 =>
-    PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun mask _ =>
+    PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun mask _ =>
     PreservesInv.bind (U.liftPure (pureSail_getCapPermsLegalized_eq c1)) fun oldPerms holdPerms => ?_
   unfold setArchPerms; simp only [bind_assoc]
   refine PreservesInv.bind (U.liftPure (pureSail_getCapMode c1)) fun mode _ =>
@@ -312,7 +312,7 @@ private theorem inCapBoundsNoWrap_inv (U : UnprivCapInv) (c1 : Capability) (len 
     PreservesInv U.inv (inCapBoundsNoWrap c1 c1.address len)
       (fun inB => inB = true → ∃ s s', (inCapBoundsNoWrap c1 c1.address len).run s = EStateM.Result.ok true s') :=
   fun s a s' hinv hrun =>
-    ⟨U.regOnly s s' ((pureSail_inCapBoundsNoWrap c1 _ _).toPreservesRegs s a s' hrun).1.symm hinv,
+    ⟨(pureSail_inCapBoundsNoWrap c1 _ _).toStateEq s a s' hrun ▸ hinv,
      fun ha => ⟨s, s', ha ▸ hrun⟩⟩
 
 private theorem finish_ybnds_inv {U : UnprivCapInv} (hb : BoundsNarrowingClosed U)
@@ -337,8 +337,8 @@ theorem execute_YBNDSRW_inv (U : UnprivCapInv) (hb : BoundsNarrowingClosed U) (r
     PreservesInv U.inv (execute_YBNDSRW rd rs1 rs2) := by
   unfold execute_YBNDSRW
   refine PreservesInv.bind (U.rY_bits rs1) fun c1 hc1 =>
-    PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun len _ =>
-    PreservesInv.bind (PreservesInv.assert U.regOnly _ _) fun _ _ =>
+    PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun len _ =>
+    PreservesInv.bind (PreservesInv.assertAny _ _) fun _ _ =>
     PreservesInv.bind (inCapBoundsNoWrap_inv U c1 _) fun inB hinB =>
     PreservesInv.bind (U.wY_bits rd ?_) fun _ _ => PreservesInv.pure trivial
   exact finish_ybnds_inv hb hc1 (zero_extend (m := 65) len) inB (by simpa [toNatInt_zero_extend_65] using hinB)
@@ -348,8 +348,8 @@ theorem execute_YBNDSW_inv (U : UnprivCapInv) (hb : BoundsNarrowingClosed U) (rd
     PreservesInv U.inv (execute_YBNDSW rd rs1 rs2) := by
   unfold execute_YBNDSW
   refine PreservesInv.bind (U.rY_bits rs1) fun c1 hc1 =>
-    PreservesInv.bind (U.lift (preservesRegs_rX_bits rs2)) fun len _ =>
-    PreservesInv.bind (PreservesInv.assert U.regOnly _ _) fun _ _ =>
+    PreservesInv.bind (U.liftStateEq (stateEq_rX_bits rs2)) fun len _ =>
+    PreservesInv.bind (PreservesInv.assertAny _ _) fun _ _ =>
     PreservesInv.bind (inCapBoundsNoWrap_inv U c1 _) fun inB hinB =>
     PreservesInv.bind (U.wY_bits rd ?_) fun _ _ => PreservesInv.pure trivial
   exact finish_ybnds_inv hb hc1 (zero_extend (m := 65) len) inB (by simpa [toNatInt_zero_extend_65] using hinB)
@@ -368,30 +368,35 @@ theorem execute_YBNDSWI_inv (U : UnprivCapInv) (hb : BoundsNarrowingClosed U) (r
 
 /-! ### 5. Group F: Control-Flow, PC-Relative & Sentry Invocation Discipline (6 ops) -/
 
-theorem execute_AUIPC_capmode_wf (imm : BitVec 20) (rd : regidx) :
-    PreservesWF (execute_AUIPC_capmode imm rd) := by
+theorem execute_AUIPC_capmode_wf_inv (U : UnprivCapInv) (hwf_cap : ∀ c, capWellFormed c → U.cap c)
+    (imm : BitVec 20) (rd : regidx) :
+    PreservesInv U.inv (execute_AUIPC_capmode imm rd) := by
   unfold execute_AUIPC_capmode
-  refine PreservesInv.bind (PreservesWF.readReg Register.PCC) fun pcc _ =>
-    PreservesInv.bind (UnprivCapInv.wf.lift (PreservesRegs.readReg Register.PC)) fun _ _ =>
-    PreservesInv.bind (UnprivCapInv.wf.liftPure (pureSail_setCapAddr pcc _)) fun ⟨_, _⟩ ⟨_, hrep⟩ =>
-    PreservesInv.bind (UnprivCapInv.wf.wY_bits rd fun ht => ?_) fun _ _ => PreservesInv.pure trivial
+  refine PreservesInv.bind U.readPCC fun pcc _ =>
+    PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.PC)) fun _ _ =>
+    PreservesInv.bind (U.liftPure (pureSail_setCapAddr pcc _)) fun ⟨_, _⟩ ⟨_, hrep⟩ =>
+    PreservesInv.bind (U.wY_bits rd (hwf_cap _ fun ht => ?_)) fun _ _ => PreservesInv.pure trivial
   have h := (clearTagIf_tag_eq_true ht).2
   simp only [Functions.not, Bool.not_eq_false'] at h
   obtain ⟨_, _, _, _, _, hm2⟩ := hrep h; exact hm2
 
+theorem execute_AUIPC_capmode_wf (imm : BitVec 20) (rd : regidx) :
+    PreservesWF (execute_AUIPC_capmode imm rd) :=
+  execute_AUIPC_capmode_wf_inv UnprivCapInv.wf (fun _ h => h) imm rd
+
 theorem execute_JAL_capmode_inv (U : UnprivCapInv) (imm : BitVec 21) (rd : regidx) :
     PreservesInv U.inv (execute_JAL_capmode imm rd) := by
   unfold execute_JAL_capmode
-  refine PreservesInv.bind (U.lift (PreservesRegs.readReg Register.PC)) fun _ _ => ?_
+  refine PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.PC)) fun _ _ => ?_
   simp only [pure_bind]
-  refine PreservesInv.bind (U.lift (PreservesRegs.andM (PreservesRegs.pure trivial)
-    (PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
+  refine PreservesInv.bind (U.liftStateEq (StateEq.andM (StateEq.pure _)
+    (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun _ => StateEq.pure _))) fun misalign _ => ?_
   cases misalign
   · exact PreservesInv.bind U.readPCC fun pcc hpcc =>
-      PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
+      PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.nextPC)) fun npc _ =>
       PreservesInv.bind (U.liftPure (pureSail_setCapAddr pcc npc)) fun ⟨success, _⟩ ⟨hnew, hrep⟩ =>
-      PreservesInv.bind (PreservesInv.assert U.regOnly success _) fun _ hsucc =>
-      PreservesInv.bind (PreservesInv.assert U.regOnly _ _) fun _ huns =>
+      PreservesInv.bind (PreservesInv.assertAny success _) fun _ hsucc =>
+      PreservesInv.bind (PreservesInv.assertAny _ _) fun _ huns =>
       PreservesInv.bind (U.wY_bits rd (cap_sealCap_linkCap U hpcc hnew (hrep hsucc) huns)) fun _ _ =>
       PreservesInv.bind (U.set_next_pc _) fun _ _ => PreservesInv.pure trivial
   · exact PreservesInv.pure trivial
@@ -400,14 +405,14 @@ theorem execute_JALR_capmode_inv (U : UnprivCapInv) (hunseal : ∀ c, U.cap c �
     (imm : BitVec 12) (rs1 rd : regidx) : PreservesInv U.inv (execute_JALR_capmode imm rs1 rd) := by
   unfold execute_JALR_capmode
   refine PreservesInv.bind (U.rY_bits rs1) fun c1 hc1 =>
-    PreservesInv.bind (U.lift (PreservesRegs.andM (PreservesRegs.pure trivial)
-      (PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
+    PreservesInv.bind (U.liftStateEq (StateEq.andM (StateEq.pure _)
+      (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun _ => StateEq.pure _))) fun misalign _ => ?_
   cases misalign
   · refine PreservesInv.bind U.readPCC fun pcc hpcc =>
-      PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
+      PreservesInv.bind (U.liftStateEq (StateEq.readReg Register.nextPC)) fun npc _ =>
       PreservesInv.bind (U.liftPure (pureSail_setCapAddr pcc npc)) fun ⟨success, _⟩ ⟨hnew, hrep⟩ =>
-      PreservesInv.bind (PreservesInv.assert U.regOnly success _) fun _ hsucc =>
-      PreservesInv.bind (PreservesInv.assert U.regOnly _ _) fun _ huns =>
+      PreservesInv.bind (PreservesInv.assertAny success _) fun _ hsucc =>
+      PreservesInv.bind (PreservesInv.assertAny _ _) fun _ huns =>
       PreservesInv.bind (U.wY_bits rd (cap_sealCap_linkCap U hpcc hnew (hrep hsucc) huns)) fun _ _ =>
       PreservesInv.bind (U.set_next_pc _) fun _ _ =>
       PreservesInv.bind (U.liftPure (pureSail_setCapAddrChecked_full _ _ false)) fun _ ⟨hwf, hle, _⟩ =>
@@ -484,14 +489,14 @@ theorem execute_JALR_capmode_sentry_discipline (Auth : AuthoritySet) (s0 : State
   let U := UnprivCapInv.unpriv Auth s0
   unfold execute_JALR_capmode
   refine hoare_bind_inv (U.rY_bits rs1) fun c1 hc1 =>
-    hoare_bind_inv (U.lift (PreservesRegs.andM (PreservesRegs.pure trivial)
-      (PreservesRegs.bind (preservesRegs_currentlyEnabled .Ext_Zca) fun _ _ => PreservesRegs.pure trivial))) fun misalign _ => ?_
+    hoare_bind_inv (U.liftStateEq (StateEq.andM (StateEq.pure _)
+      (StateEq.bind (stateEq_currentlyEnabled .Ext_Zca) fun _ => StateEq.pure _))) fun misalign _ => ?_
   cases misalign
   · refine hoare_bind_inv U.readPCC fun pcc hpcc =>
-      hoare_bind_inv (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
+      hoare_bind_inv (U.liftStateEq (StateEq.readReg Register.nextPC)) fun npc _ =>
       hoare_bind_inv (U.liftPure (pureSail_setCapAddr pcc npc)) fun ⟨success, _⟩ ⟨hnew, hrep⟩ =>
-      hoare_bind_inv (PreservesInv.assert U.regOnly success _) fun _ hsucc =>
-      hoare_bind_inv (PreservesInv.assert U.regOnly _ _) fun _ huns =>
+      hoare_bind_inv (PreservesInv.assertAny success _) fun _ hsucc =>
+      hoare_bind_inv (PreservesInv.assertAny _ _) fun _ huns =>
       hoare_bind_inv (U.wY_bits rd (cap_sealCap_linkCap U hpcc hnew (hrep hsucc) huns)) fun _ _ =>
       hoare_bind_inv (U.set_next_pc _) fun _ _ =>
       hoare_bind_inv (U.liftPure (pureSail_setCapAddrChecked_full _ _ false)) fun finalPcc ⟨_, hle_pcc, haddr_pcc, _⟩ =>
