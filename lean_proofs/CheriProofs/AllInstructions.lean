@@ -126,12 +126,18 @@ private def cheriUnprivTable : Std.HashMap Name (Name × Nat) :=
     (``LeanRV64D.Functions.execute_C_JALR_capmode, (``execute_C_JALR_capmode_inv, 3))
   ]
 
+/-- Hypotheses needed to dispatch all 31 non-sentry-jump capability-modifying
+    unprivileged CHERI instructions (no `hsentry` unseal-closure assumption). -/
+structure UnprivNoSentryCtx (U : UnprivCapInv) : Prop where
+  memInv : UnprivMemInv U
+  bounds : BoundsNarrowingClosed U
+
 /-- O(1) per-branch dispatcher for `PreservesInv FullWellFormed (execute ...)` and
     `PreservesInv (FullUnprivInv Auth s0) (execute ...)`. Dispatches all 12 pure-return
     instructions, all 335 `nonCapExt` instructions, and all 34 unprivileged CHERI
     instructions in O(1) with zero backtracking, leaving ONLY the 4 privileged
     instructions (`MRET`, `SRET`, `CSRReg`, `CSRImm`) open. -/
-elab "dispatch_execute_o1 " uTerm:term ", " ctxTerm:term : tactic => do
+private def dispatchExecuteImpl (uTerm ctxTerm : Syntax) (skipSentry : Bool) : TacticM Unit := do
   let goal ← getMainGoal
   goal.withContext do
     let target ← instantiateMVars (← goal.getType)
@@ -167,16 +173,28 @@ elab "dispatch_execute_o1 " uTerm:term ", " ctxTerm:term : tactic => do
         goal.assign prf
         return
     if let some (thmName, kind) := cheriUnprivTable[c]? then
+      if skipSentry && kind == 3 then
+        return
       let uExpr ← Term.elabTerm uTerm none
       let ctxExpr ← Term.elabTerm ctxTerm none
       let leadArgs ← match kind with
         | 0 => pure #[uExpr]
-        | 1 => pure #[uExpr, ← mkAppM ``UnprivStepCtx.memInv #[ctxExpr]]
-        | 2 => pure #[uExpr, ← mkAppM ``UnprivStepCtx.bounds #[ctxExpr]]
+        | 1 =>
+          let proj := if skipSentry then ``UnprivNoSentryCtx.memInv else ``UnprivStepCtx.memInv
+          pure #[uExpr, ← mkAppM proj #[ctxExpr]]
+        | 2 =>
+          let proj := if skipSentry then ``UnprivNoSentryCtx.bounds else ``UnprivStepCtx.bounds
+          pure #[uExpr, ← mkAppM proj #[ctxExpr]]
         | _ => pure #[uExpr, ← mkAppM ``UnprivStepCtx.unsealOk #[ctxExpr]]
       let prf ← mkAppM thmName (leadArgs ++ mArgs)
       goal.assign prf
       return
+
+elab "dispatch_execute_o1 " uTerm:term ", " ctxTerm:term : tactic =>
+  dispatchExecuteImpl uTerm ctxTerm false
+
+elab "dispatch_execute_no_sentry_o1 " uTerm:term ", " ctxTerm:term : tactic =>
+  dispatchExecuteImpl uTerm ctxTerm true
 
 end ExecuteDispatch
 

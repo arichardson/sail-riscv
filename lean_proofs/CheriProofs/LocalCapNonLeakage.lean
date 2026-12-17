@@ -903,28 +903,25 @@ private theorem priv_instr_preserves_ramGlobalOn
 
 /-! ### 6. Headline Full-ISA & Trace Local-Capability Non-Leakage Theorems -/
 
-/-- **Full-ISA Single-Step Local-Capability Non-Leakage (ALL 386 Instructions)**:
-    Starting from a compartment state satisfying `FullUnprivInv Auth s0 s` and
-    `RamGlobalOn SharedPAddr s` (every tagged slot in `SharedPAddr` is global) with
-    `AuthHasNoASR Auth`, `AuthHasNoSLOn Auth SharedVAddr`, and `SharedAddrTranslation`,
-    EVERY instruction `instr : LeanRV64D.instruction` preserves BOTH `FullUnprivInv Auth s0`
-    and `RamGlobalOn SharedPAddr` — no local capability (`g = 0#1`) can ever be stored
-    with its tag set into `SharedPAddr`. -/
-theorem execute_all_local_cap_non_leakage
+/-- `tick_pc ()` preserves `RamGlobalOn SharedPAddr` (never writes RAM). -/
+theorem tick_pc_preserves_ramGlobalOn (SharedPAddr : BitVec 64 → Prop) (htag : TagRamContract) :
+    PreservesInv (RamGlobalOn SharedPAddr) (tick_pc ()) :=
+  (UnprivCapInv.ramGlobalOn SharedPAddr htag).tick_pc
+
+/-- Single-step `RamGlobalOn SharedPAddr` preservation for ALL 386 instructions
+    with ZERO `hsentry`, `AuthHasNoASR`, or `TidcReadableBounded` assumptions
+    (only requires `FullUnprivInv Auth s0 s` to bound cap-store authorizing caps). -/
+theorem execute_all_preserves_ramGlobalOn
     (Auth : AuthoritySet) (s0 : State)
     (SharedVAddr SharedPAddr : BitVec 64 → Prop)
     (htag : TagRamContract) (hplat : PlatformExterns)
-    (hno_asr : AuthHasNoASR Auth)
-    (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (htidc : TidcReadableBounded Auth s0)
     (hnoSL : AuthHasNoSLOn Auth SharedVAddr)
     (htrans : SharedAddrTranslation SharedVAddr SharedPAddr)
     (instr : instruction) (s : State) (res : ExecutionResult) (s' : State)
-    (hfull : FullUnprivInv Auth s0 s) (hpcc_tag : PccTagged s)
+    (hfull : FullUnprivInv Auth s0 s)
     (hram : RamGlobalOn SharedPAddr s)
     (hrun : (execute instr).run s = .ok res s') :
-    FullUnprivInv Auth s0 s' ∧ RamGlobalOn SharedPAddr s' := by
-  refine ⟨execute_all_monotonicity Auth s0 htag hplat hno_asr hsentry htidc instr s res s' hfull hpcc_tag hrun, ?_⟩
+    RamGlobalOn SharedPAddr s' := by
   cases hpriv : isPrivInstrLocal instr with
   | true =>
     exact (priv_instr_preserves_ramGlobalOn SharedPAddr htag hplat instr hpriv s res s' hram hrun).1
@@ -958,6 +955,30 @@ theorem execute_all_local_cap_non_leakage
           exact execute_StoreCapImm_local_non_leakage Auth s0 SharedVAddr SharedPAddr htag hplat hnoSL htrans _ _ _ s res s' hfull hram hrun
         | _ => simp [isCapStoreInstr] at hcs
       | _ => simp [isCapStoreInstr] at hcs
+
+/-- **Full-ISA Single-Step Local-Capability Non-Leakage (ALL 386 Instructions)**:
+    Starting from a compartment state satisfying `FullUnprivInv Auth s0 s` and
+    `RamGlobalOn SharedPAddr s` (every tagged slot in `SharedPAddr` is global) with
+    `AuthHasNoASR Auth`, `AuthHasNoSLOn Auth SharedVAddr`, and `SharedAddrTranslation`,
+    EVERY instruction `instr : LeanRV64D.instruction` preserves BOTH `FullUnprivInv Auth s0`
+    and `RamGlobalOn SharedPAddr` — no local capability (`g = 0#1`) can ever be stored
+    with its tag set into `SharedPAddr`. -/
+theorem execute_all_local_cap_non_leakage
+    (Auth : AuthoritySet) (s0 : State)
+    (SharedVAddr SharedPAddr : BitVec 64 → Prop)
+    (htag : TagRamContract) (hplat : PlatformExterns)
+    (hno_asr : AuthHasNoASR Auth)
+    (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
+    (htidc : TidcReadableBounded Auth s0)
+    (hnoSL : AuthHasNoSLOn Auth SharedVAddr)
+    (htrans : SharedAddrTranslation SharedVAddr SharedPAddr)
+    (instr : instruction) (s : State) (res : ExecutionResult) (s' : State)
+    (hfull : FullUnprivInv Auth s0 s) (hpcc_tag : PccTagged s)
+    (hram : RamGlobalOn SharedPAddr s)
+    (hrun : (execute instr).run s = .ok res s') :
+    FullUnprivInv Auth s0 s' ∧ RamGlobalOn SharedPAddr s' :=
+  ⟨execute_all_monotonicity Auth s0 htag hplat hno_asr hsentry htidc instr s res s' hfull hpcc_tag hrun,
+   execute_all_preserves_ramGlobalOn Auth s0 SharedVAddr SharedPAddr htag hplat hnoSL htrans instr s res s' hfull hram hrun⟩
 
 /-- **Multi-Step Trace Local-Capability Non-Leakage (ALL 386 Instructions)**:
     Across an arbitrary finite trace `execInstrTrace trace` of instructions, starting from
