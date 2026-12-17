@@ -40,6 +40,7 @@
        exact-bounds (`YBNDSW`) vs rounded-bounds (`YBNDSRW`).
 -/
 
+import CheriProofs.Compression
 import CheriProofs.StateTransitions
 import CheriProofs.IntegrityAndMemChecks
 import LeanRV64D.RiscvInstsEnd
@@ -659,4 +660,28 @@ theorem execute_YBNDSRW_spec (rd rs1 rs2 : regidx) (s s' : State)
   simp only [clearTagIf, Functions.not, Bool.and_eq_true, Bool.not_eq_true',
     Bool.or_eq_false_iff, Bool.not_eq_false']
 
+/-- **End-to-End `YAMASK` (`CRAM`) Instruction Specification**:
+    Executing `YAMASK rd, rs1` always succeeds, writes the alignment mask `m` for `len = rs1`
+    into `rd`, and guarantees that any `base` and `len` aligned to `m` (with `base + len ≤ 2^64`)
+    produce exact bounds in `setCapBounds`. -/
+theorem execute_YAMASK_spec (rd rs1 : regidx) (s s' : State)
+    (len : BitVec 64)
+    (h1 : (rX_bits rs1).run s = .ok len s)
+    (hrun : (execute_YAMASK rd rs1).run s = .ok RETIRE_SUCCESS s') :
+    let c := (setCapBounds root_cap (zeros (n := 64)) (0#1 +++ len)).2
+    let sft : Nat := if c.internal_exponent then c.E.toNat + 3 else 0
+    let m : BitVec 64 := Complement.complement (zero_extend (m := 64) (ones (n := sft)))
+    (wX_bits rd m).run s = .ok () s' ∧
+    (∀ (cap : Capability) (base : BitVec 64),
+      base &&& m = base → len &&& m = len → base.toNat + len.toNat ≤ 2 ^ 64 →
+      (setCapBounds cap base ((0#1 +++ base) + (0#1 +++ len))).1 = true) := by
+  obtain ⟨_, hmask_run, _, hexact⟩ := getRepresentableAlignmentMask_spec len s
+  unfold execute_YAMASK at hrun
+  rw [esm_bind_ok h1, esm_bind_ok hmask_run] at hrun
+  sail_step hrun => _, sw, hw
+  obtain ⟨_, hs'⟩ := pure_ok_iff.mp hrun
+  subst hs'
+  exact ⟨hw, hexact⟩
+
 end CheriProofs
+

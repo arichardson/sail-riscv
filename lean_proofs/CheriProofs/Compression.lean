@@ -1902,4 +1902,78 @@ theorem getRepresentableLength_spec (len : BitVec 64) (st : State) :
   · rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (len.toNat / 2 ^ s)]; omega
   · simp only [Nat.add_zero]; rw [Nat.mul_comm (len.toNat / 2 ^ s)]; omega
 
+/-- **Requested-Range Containment of `setCapBounds`**:
+    For every valid interval `base.toNat ≤ top.toNat`, whenever `setCapBounds` produces a
+    non-malformed capability `newCap`, its decoded bounds `(b', t')` always contain the
+    requested range: `b' ≤ base.toNat` and `top.toNat ≤ t'`. -/
+theorem setCapBounds_contains_requested_range (cap : Capability) (base : BitVec 64) (top : BitVec 65)
+    (hle : base.toNat ≤ top.toNat)
+    (hnm : capIsMalformed (setCapBounds cap base top).2 = false) :
+    ∃ b' t', capBounds (setCapBounds cap base top).2 = some (b', t') ∧
+      b' ≤ base.toNat ∧ top.toNat ≤ t' := by
+  have hspec := setCapBounds_spec cap base top hle
+  dsimp only at hspec
+  obtain ⟨_, _, _, _, _, hbounds_fn⟩ := hspec
+  obtain ⟨_, _, hbounds⟩ := hbounds_fn hnm
+  let newCap := (setCapBounds cap base top).2
+  let s : Nat := if newCap.internal_exponent then newCap.E.toNat + 3 else 0
+  refine ⟨(base.toNat / 2 ^ s) * 2 ^ s, ((top.toNat + 2 ^ s - 1) / 2 ^ s) * 2 ^ s, hbounds, ?_, ?_⟩
+  · exact Nat.div_mul_le_self base.toNat (2 ^ s)
+  · rw [← ceil_div_spec top.toNat (2 ^ s) (Nat.two_pow_pos s)]
+    have hdiv := Nat.div_add_mod top.toNat (2 ^ s)
+    have hrem := Nat.mod_lt top.toNat (Nat.two_pow_pos s)
+    split
+    · rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (top.toNat / 2 ^ s)]; omega
+    · simp only [Nat.add_zero]; rw [Nat.mul_comm (top.toNat / 2 ^ s)]; omega
+
+/-- **Exactness Characterization of `setCapBounds`**:
+    For every valid interval `base.toNat ≤ top.toNat`, whenever `setCapBounds` produces a
+    non-malformed capability `newCap` with decoded bounds `(b', t')`, the returned `exact`
+    flag is `true` if and only if the decoded bounds equal the requested `(base, top)`. -/
+theorem setCapBounds_exact_iff_bounds_eq (cap : Capability) (base : BitVec 64) (top : BitVec 65)
+    (hle : base.toNat ≤ top.toNat)
+    (hnm : capIsMalformed (setCapBounds cap base top).2 = false) :
+    ∀ b' t', capBounds (setCapBounds cap base top).2 = some (b', t') →
+      ((setCapBounds cap base top).1 = true ↔ (b' = base.toNat ∧ t' = top.toNat)) := by
+  intro b' t' hb
+  have hspec := setCapBounds_spec cap base top hle
+  dsimp only at hspec
+  obtain ⟨_, _, _, _, hnonneg, hbounds_fn⟩ := hspec
+  obtain ⟨hE_lo, _, hbounds⟩ := hbounds_fn hnm
+  obtain ⟨hexact_mod, _⟩ := hnonneg hE_lo
+  rw [hb] at hbounds
+  injection hbounds with hpair
+  injection hpair with hb_eq ht_eq
+  let s : Nat := if (setCapBounds cap base top).2.internal_exponent then (setCapBounds cap base top).2.E.toNat + 3 else 0
+  have hpos := Nat.two_pow_pos s
+  change (setCapBounds cap base top).1 = true ↔ (base.toNat % 2 ^ s = 0 ∧ top.toNat % 2 ^ s = 0) at hexact_mod
+  change b' = (base.toNat / 2 ^ s) * 2 ^ s at hb_eq
+  change t' = ((top.toNat + 2 ^ s - 1) / 2 ^ s) * 2 ^ s at ht_eq
+  subst hb_eq; subst ht_eq
+  rw [hexact_mod]
+  constructor
+  · rintro ⟨hb_mod, ht_mod⟩
+    constructor
+    · have hdiv := Nat.div_add_mod base.toNat (2 ^ s)
+      rw [Nat.mul_comm]; omega
+    · rw [← ceil_div_spec top.toNat (2 ^ s) hpos, ht_mod]
+      simp only [ne_eq, not_true_eq_false, ↓reduceIte, Nat.add_zero]
+      have hdiv := Nat.div_add_mod top.toNat (2 ^ s)
+      rw [Nat.mul_comm]; omega
+  · rintro ⟨hb_eq', ht_eq'⟩
+    constructor
+    · have hdiv := Nat.div_add_mod base.toNat (2 ^ s)
+      rw [Nat.mul_comm] at hb_eq'; omega
+    · rw [← ceil_div_spec top.toNat (2 ^ s) hpos] at ht_eq'
+      have hdiv := Nat.div_add_mod top.toNat (2 ^ s)
+      have hrem := Nat.mod_lt top.toNat hpos
+      split at ht_eq'
+      · rename_i hne
+        rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (top.toNat / 2 ^ s)] at ht_eq'
+        omega
+      · rename_i heq
+        exact Classical.byContradiction (fun h => heq h)
+
 end CheriProofs
+
+
