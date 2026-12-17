@@ -17,29 +17,7 @@ open LeanRV64D.Functions
 
 namespace CheriProofs
 
-/-! ### 1. Pure CHERI Concentrate Bounds-Compression Assumption
-
-Following Bauereiss et al. (Morello ESOP 2022), we separate the single pure 64-bit
-CHERI Concentrate floating-point bounds-compression monotonicity fact from the ISA-level
-control-flow and authority proofs. Every other property (tags, reserved bits, permissions,
-sealing, `setCapAddr`, `capIsSubset`, register/CSR/memory rules) is proved directly. -/
-
-structure CheriCompressionProps : Prop where
-  /-- Tightening bounds to a sub-interval `[newBase, newBase + len]` inside `c`
-      never widens `c`'s decoded `[base, top]` when `newCap` is not malformed. -/
-  setCapBounds_monotonic :
-    ∀ (c newCap : Capability) (newBase : BitVec 64) (len : CapLenBits)
-      (exact : Bool) (s s' : State),
-      capWellFormed c → c.tag = true →
-      (inCapBoundsNoWrap c newBase (BitVec.toNatInt len)).run s = EStateM.Result.ok true s' →
-      setCapBounds c newBase ((zero_extend (m := 65) newBase) + len) = (exact, newCap) →
-      capIsMalformed newCap = false →
-      ∃ b1 t1 b2 t2,
-        capBounds newCap = some (b1, t1) ∧
-        capBounds c = some (b2, t2) ∧
-        b2 ≤ b1 ∧ t1 ≤ t2
-
-/-! ### 2. Basic Well-Formedness & Monotonicity Helpers -/
+/-! ### 1. Basic Well-Formedness & Monotonicity Helpers -/
 
 /-- Shorthand: `c'` preserves well-formedness and never exceeds `c`'s authority. -/
 abbrev CapMonotone (c c' : Capability) : Prop :=

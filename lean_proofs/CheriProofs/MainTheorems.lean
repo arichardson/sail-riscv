@@ -228,25 +228,29 @@ theorem cheri_mem_access_authorised (auth_val : Capability) (vaddr : virtaddr)
 
 /-- **Theorem 3a (Single-Step Authority Monotonicity & Privileged CSR Isolation)**:
     Every unprivileged CHERI operation preserves `StateBoundedBy Auth` (no new authority can be
-    forged beyond `Auth`) and leaves all privileged CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, ...) equal to `s0`. -/
+    forged beyond `Auth`) and leaves all privileged CSRs (`mtvec_y`, `stvec_y`, `mepc_y`, ...) equal to `s0`.
+    CHERI Concentrate bounds compression monotonicity is proved directly in `CheriProofs.Compression`
+    for all 129-bit hardware-representable (`CapCanonical`) capabilities — zero compression assumptions! -/
 theorem cheri_unpriv_step_monotonicity (Auth : AuthoritySet) (s0 : State)
     (hmem : MemoryAuthorityBounded Auth) (hplat : PlatformExternsPreserveRegs)
-    (hcomp : CheriCompressionProps) (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
+    (hcan : ∀ c, Auth.holds c → c.tag = true → CapCanonical c)
+    (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
     (op : CheriUnprivOp) : PreservesInv (UnprivInv Auth s0) (execCheriUnprivOp op) (fun _ => True) :=
   cheri_unpriv_step_inv (.unpriv Auth s0)
     ⟨hmem.toMemorySubsystemNoFault, hplat, hmem.mem_read_cap_auth,
-     boundsNarrowingClosed_unpriv Auth s0 hcomp, hsentry⟩ op
+     boundsNarrowingClosed_unpriv Auth s0 hcan, hsentry⟩ op
 
 /-- **Theorem 3b (Trace Authority Monotonicity & Privileged CSR Isolation)**:
     Any finite trace of unprivileged CHERI operations starting in a state bounded by `Auth`
     ends in a state bounded by `Auth` with all privileged CSRs unchanged. -/
 theorem cheri_unpriv_trace_monotonicity (Auth : AuthoritySet) (s0 : State)
     (hmem : MemoryAuthorityBounded Auth) (hplat : PlatformExternsPreserveRegs)
-    (hcomp : CheriCompressionProps) (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
+    (hcan : ∀ c, Auth.holds c → c.tag = true → CapCanonical c)
+    (hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
     (trace : List CheriUnprivOp) (hinit : StateBoundedBy Auth s0) (s' : State)
     (hrun : (execTrace trace).run s0 = EStateM.Result.ok () s') :
     StateBoundedBy Auth s' ∧ PrivCsrsEq s0 s' :=
-  (execTrace_inv (cheri_unpriv_step_monotonicity Auth s0 hmem hplat hcomp hsentry) trace
+  (execTrace_inv (cheri_unpriv_step_monotonicity Auth s0 hmem hplat hcan hsentry) trace
     s0 () s' ⟨hinit, fun _ _ => rfl⟩ hrun).1
 
 /-- **Theorem 4 (JALR Sentry Invocation Discipline, no `hsentry` assumption)**:

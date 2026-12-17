@@ -8,6 +8,7 @@
 -/
 
 import CheriProofs.MemorySafety
+import CheriProofs.Compression
 
 namespace CheriProofs
 
@@ -263,7 +264,8 @@ theorem execute_YPERMC_inv (U : UnprivCapInv) (rd rs1 rs2 : regidx) : PreservesI
 /-! ### 4. Group E: Bounds Narrowing (`YBNDSWI`, `YBNDSW`, `YBNDSRW`) -/
 
 /-- Bounds-narrowing closure property needed by `YBNDS*` for any `UnprivCapInv`:
-    trivially holds for `.wf`, and follows from `CheriCompressionProps` for `.unpriv Auth s0`. -/
+    trivially holds for `.wf`, and follows directly from `setCapBounds_monotonic_canonical`
+    for `.unpriv Auth s0` on all canonical (`CapCanonical`) capabilities. -/
 def BoundsNarrowingClosed (U : UnprivCapInv) : Prop :=
   ∀ (c newCap : Capability) (len : CapLenBits) (exact : Bool) (s s' : State) (extra : Bool),
     U.cap c →
@@ -274,7 +276,8 @@ def BoundsNarrowingClosed (U : UnprivCapInv) : Prop :=
 theorem boundsNarrowingClosed_wf : BoundsNarrowingClosed UnprivCapInv.wf :=
   fun _ _ _ _ _ _ _ _ _ _ => capWellFormed_clearTagIf_malformed_mid _ _ _
 
-theorem boundsNarrowingClosed_unpriv (Auth : AuthoritySet) (s0 : State) (hcomp : CheriCompressionProps) :
+theorem boundsNarrowingClosed_unpriv (Auth : AuthoritySet) (s0 : State)
+    (hcan : ∀ c, Auth.holds c → c.tag = true → CapCanonical c) :
     BoundsNarrowingClosed (UnprivCapInv.unpriv Auth s0) := by
   intro c newCap len exact s s' extra hc hin hset
   refine Auth.downward _ c hc fun ht' => ?_
@@ -287,7 +290,8 @@ theorem boundsNarrowingClosed_unpriv (Auth : AuthoritySet) (s0 : State) (hcomp :
     rw [heq]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   have ht_c : c.tag = true := hfields.1 ▸ ht_new
   have hwf_c := Auth.wellFormed c hc
-  obtain ⟨b1, t1, b2, t2, hb1, hb2, hbl, htu⟩ := hcomp.setCapBounds_monotonic c newCap c.address len exact s s' hwf_c ht_c hin hset hm_new
+  obtain ⟨b1, t1, b2, t2, hb1, hb2, hbl, htu⟩ :=
+    setCapBounds_monotonic_canonical c newCap c.address len exact s s' (hcan c hc ht_c) hwf_c ht_c hin hset hm_new
   obtain ⟨p, hp, hget⟩ := capPackedPerms_some_of_wf hwf_c ht_c
   have hp_new : capPackedPerms (clearTagIf newCap (extra || (capIsMalformed newCap || capIsSealed newCap))) =
       some (packPerms p c.g c.sd_perms) := by
