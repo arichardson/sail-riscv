@@ -7,4 +7,5 @@ import CheriProofs.Monotonicity
 import CheriProofs.MainTheorems
 import CheriProofs.CsrAndTraps
 import CheriProofs.IntegrityAndMemChecks
+import CheriProofs.LoadStoreAndPte
 import CheriProofs.RegressionTests
