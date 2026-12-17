@@ -1,20 +1,11 @@
-import CheriProofs.CapOps
-
-/-!
-# State Transitions: Register, PC/PCC, and Privilege Helpers
-
-This module proves that the basic register-file and program-counter operations
-of the CHERI-Alliance Sail RISC-V model preserve **both** core security
-invariants:
-
-1. **Capability Well-Formedness (`StateWellFormed`)**
-2. **Unprivileged Monotonicity & System Register Isolation (`UnprivInv Auth s0`)**
-
-To avoid duplicating every instruction proof across both invariants, Section 2
-bundles their shared interface into `UnprivCapInv` with two instances
-(`UnprivCapInv.wf` and `UnprivCapInv.unpriv Auth s0`). All concrete `*_wf` and
-`*_unpriv` theorems follow as one-line corollaries.
+/-
+  CheriProofs.StateTransitions
+  ============================
+  Register-file, PC/PCC, and privilege helpers unified under `UnprivCapInv`
+  (with `.wf` for `StateWellFormed` and `.unpriv Auth s0` for `UnprivInv Auth s0`).
 -/
+
+import CheriProofs.CapOps
 
 namespace CheriProofs
 
@@ -25,50 +16,56 @@ open LeanRV64D.Functions
 
 /-! ### 1. Read-Only Queries & Callbacks (`PreservesRegs`) -/
 
-theorem preservesRegs_reg_name_forwards (reg : regidx) :
-    PreservesRegs (reg_name_forwards reg) (fun _ => True) := by
-  cases reg with
-  | Regidx i =>
-    unfold reg_name_forwards; dsimp only
-    split
+theorem preservesRegs_reg_name_forwards (reg : regidx) : PreservesRegs (reg_name_forwards reg) := by
+  cases reg; unfold reg_name_forwards; dsimp only
+  split
+  · exact PreservesRegs.pure trivial
+  · split
     · exact PreservesRegs.pure trivial
-    · split
-      · exact PreservesRegs.pure trivial
-      · intro s a s' hrun
-        simp [Bind.bind, EStateM.run, EStateM.bind, LeanRV64D.sail_assert, PreSail.sail_assert,
-              MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at hrun
+    · intro s a s' hrun; simp [Bind.bind, EStateM.run, EStateM.bind, LeanRV64D.sail_assert,
+        PreSail.sail_assert, MonadExcept.throw, throwThe, MonadExceptOf.throw, EStateM.throw] at hrun
 
 theorem preservesRegs_xreg_write_callback (reg : regidx) (value : BitVec 64) :
-    PreservesRegs (xreg_write_callback reg value) (fun _ => True) := by
-  unfold xreg_write_callback
-  exact PreservesRegs.bind (preservesRegs_reg_name_forwards reg) (fun _ _ => PreservesRegs.pure trivial)
+    PreservesRegs (xreg_write_callback reg value) :=
+  PreservesRegs.bind (preservesRegs_reg_name_forwards reg) fun _ _ => PreservesRegs.pure trivial
 
-theorem preservesRegs_cur_privilege : PreservesRegs (cur_privilege ()) (fun _ => True) := by
-  unfold cur_privilege
-  refine PreservesRegs.bind (PreservesRegs.readReg _) fun dbg _ => ?_
-  cases dbg
-  · exact PreservesRegs.readReg _
-  · exact PreservesRegs.pure trivial
+theorem preservesRegs_cur_privilege : PreservesRegs (cur_privilege ()) :=
+  PreservesRegs.bind (PreservesRegs.readReg _) fun dbg _ => by
+    cases dbg; exact PreservesRegs.readReg _; exact PreservesRegs.pure trivial
 
-theorem preservesRegs_currentlyEnabled_Zicsr :
-    PreservesRegs (currentlyEnabled extension.Ext_Zicsr) (fun _ => True) := by
+theorem preservesRegs_currentlyEnabled_Zicsr : PreservesRegs (currentlyEnabled extension.Ext_Zicsr) := by
   rw [currentlyEnabled.eq_def]; exact PreservesRegs.pure trivial
 
-theorem preservesRegs_currentlyEnabled_S :
-    PreservesRegs (currentlyEnabled extension.Ext_S) (fun _ => True) := by
+theorem preservesRegs_currentlyEnabled_S : PreservesRegs (currentlyEnabled extension.Ext_S) := by
   rw [currentlyEnabled.eq_def]
   exact PreservesRegs.andM (PreservesRegs.pure trivial)
     (PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
       PreservesRegs.andM (PreservesRegs.pure trivial) preservesRegs_currentlyEnabled_Zicsr)
 
-theorem preservesRegs_currentlyEnabled_Y :
-    PreservesRegs (currentlyEnabled extension.Ext_Y) (fun _ => True) := by
+theorem preservesRegs_currentlyEnabled_Y : PreservesRegs (currentlyEnabled extension.Ext_Y) := by
   rw [currentlyEnabled.eq_def]
   exact PreservesRegs.andM (PreservesRegs.pure trivial)
     (PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ => PreservesRegs.pure trivial)
 
+theorem preservesRegs_currentlyEnabled_C : PreservesRegs (currentlyEnabled extension.Ext_C) := by
+  rw [currentlyEnabled.eq_def]
+  exact PreservesRegs.andM (PreservesRegs.pure trivial)
+    (PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ => PreservesRegs.pure trivial)
+
+theorem preservesRegs_currentlyEnabled_Zca : PreservesRegs (currentlyEnabled extension.Ext_Zca) := by
+  rw [currentlyEnabled.eq_def]
+  exact PreservesRegs.andM (PreservesRegs.pure trivial)
+    (PreservesRegs.bind preservesRegs_currentlyEnabled_C fun _ _ => PreservesRegs.pure trivial)
+
+theorem preservesRegs_currentlyEnabled_Sscofpmf : PreservesRegs (currentlyEnabled extension.Ext_Sscofpmf) := by
+  have hzihpm : PreservesRegs (currentlyEnabled extension.Ext_Zihpm) := by
+    rw [currentlyEnabled.eq_def]
+    exact PreservesRegs.andM (PreservesRegs.pure trivial) preservesRegs_currentlyEnabled_Zicsr
+  rw [currentlyEnabled.eq_def]
+  exact PreservesRegs.andM (PreservesRegs.pure trivial) hzihpm
+
 theorem preservesRegs_feature_enabled_for_priv (p : Privilege) (m s : BitVec 1) :
-    PreservesRegs (feature_enabled_for_priv p m s) (fun _ => True) := by
+    PreservesRegs (feature_enabled_for_priv p m s) := by
   cases p with
   | Machine | Supervisor => exact PreservesRegs.pure trivial
   | User =>
@@ -76,105 +73,72 @@ theorem preservesRegs_feature_enabled_for_priv (p : Privilege) (m s : BitVec 1) 
     exact PreservesRegs.andM (PreservesRegs.pure trivial)
       (PreservesRegs.bind preservesRegs_currentlyEnabled_S fun _ _ => PreservesRegs.pure trivial)
 
-theorem preservesRegs_cheri_registers_enabled :
-    PreservesRegs (cheri_registers_enabled ()) (fun _ => True) := by
-  unfold cheri_registers_enabled
-  refine PreservesRegs.bind (PreservesRegs.readReg _) fun dbg _ => ?_
-  cases dbg
-  · exact PreservesRegs.andM preservesRegs_currentlyEnabled_Y
-      (PreservesRegs.bind preservesRegs_cur_privilege fun p _ =>
-        PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
+theorem preservesRegs_cheri_registers_enabled : PreservesRegs (cheri_registers_enabled ()) :=
+  PreservesRegs.bind (PreservesRegs.readReg _) fun dbg _ => by
+    cases dbg
+    · exact PreservesRegs.andM preservesRegs_currentlyEnabled_Y
+        (PreservesRegs.bind preservesRegs_cur_privilege fun p _ =>
           PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
-            preservesRegs_feature_enabled_for_priv p _ _)
-  · exact PreservesRegs.pure trivial
-
-theorem preservesRegs_effective_cheri_mode :
-    PreservesRegs (effective_cheri_mode ()) (fun _ => True) := by
-  unfold effective_cheri_mode
-  refine PreservesRegs.bind preservesRegs_cheri_registers_enabled fun en _ => ?_
-  cases en
-  · exact PreservesRegs.pure trivial
-  · exact PreservesRegs.bind (PreservesRegs.readReg _) fun pcc _ => preservesRegs_getCapMode pcc
-
-theorem preservesRegs_rX_full (r : regno) : PreservesRegs (rX_full r) (fun _ => True) := by
-  cases r with
-  | Regno _ =>
-    unfold rX_full; dsimp only; split
+            PreservesRegs.bind (PreservesRegs.readReg _) fun _ _ =>
+              preservesRegs_feature_enabled_for_priv p _ _)
     · exact PreservesRegs.pure trivial
-    all_goals exact PreservesRegs.readReg _
 
-theorem preservesRegs_rX (r : regno) : PreservesRegs (rX r) (fun _ => True) := by
-  unfold rX
-  exact PreservesRegs.bind (preservesRegs_rX_full r) (fun _ _ => PreservesRegs.pure trivial)
+theorem preservesRegs_effective_cheri_mode : PreservesRegs (effective_cheri_mode ()) :=
+  PreservesRegs.bind preservesRegs_cheri_registers_enabled fun en _ => by
+    cases en
+    · exact PreservesRegs.pure trivial
+    · exact PreservesRegs.bind (PreservesRegs.readReg _) fun pcc _ => (pureSail_getCapMode pcc).toPreservesRegs
 
-theorem preservesRegs_rX_bits (r : regidx) : PreservesRegs (rX_bits r) (fun _ => True) := by
-  cases r; exact preservesRegs_rX _
+theorem preservesRegs_rX_full (r : regno) : PreservesRegs (rX_full r) := by
+  cases r; unfold rX_full; dsimp only; split
+  · exact PreservesRegs.pure trivial
+  all_goals exact PreservesRegs.readReg _
+
+theorem preservesRegs_rX_bits (r : regidx) : PreservesRegs (rX_bits r) := by
+  cases r; exact PreservesRegs.bind (preservesRegs_rX_full _) fun _ _ => PreservesRegs.pure trivial
 
 /-! ### 2. Unified Unprivileged Invariant Interface (`UnprivCapInv`) -/
 
-theorem capWellFormed_zero_reg : capWellFormed zero_reg := capWellFormed_null_cap
-theorem auth_zero_reg (Auth : AuthoritySet) : Auth.holds zero_reg := Auth.untagged zero_reg rfl
-theorem auth_regval_into_reg (Auth : AuthoritySet) (v : BitVec 64) :
-    Auth.holds (regval_into_reg v) := Auth.untagged (regval_into_reg v) rfl
-
-/-- Reading any GPR via `rX_full` preserves `StateWellFormed` and returns a well-formed cap. -/
-theorem rX_full_wf (r : regno) : PreservesWF (rX_full r) capWellFormed := by
-  cases r with
-  | Regno _ =>
-    unfold rX_full; dsimp only; split
-    · exact PreservesInv.pure capWellFormed_zero_reg
-    all_goals exact PreservesWF.readReg _
-
-/-- Reading any GPR via `rX_full` under `UnprivInv Auth s0` returns a capability in `Auth.holds`. -/
-theorem rX_full_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno) :
-    PreservesInv (UnprivInv Auth s0) (rX_full r) Auth.holds := by
-  cases r with
-  | Regno _ =>
-    unfold rX_full; dsimp only; split
-    · exact PreservesInv.pure (auth_zero_reg Auth)
-    all_goals exact PreservesInv.readReg_unpriv Auth s0 _
-
-/-- Writing a well-formed capability to a GPR via `wX_full` preserves `StateWellFormed`. -/
-theorem wX_full_wf (r : regno) {v : Capability} (hv : capWellFormed v) :
-    PreservesWF (wX_full r v) (fun _ => True) := by
-  cases r with
-  | Regno _ =>
-    unfold wX_full; dsimp only; split
-    · exact PreservesInv.pure trivial
-    all_goals exact (by apply PreservesWF.writeReg; exact hv)
-
-/-- Writing a capability in `Auth.holds` to a GPR via `wX_full` preserves
-    `UnprivInv Auth s0` (both authority monotonicity AND privileged CSR isolation). -/
-theorem wX_full_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno)
-    {v : Capability} (hv : Auth.holds v) :
-    PreservesInv (UnprivInv Auth s0) (wX_full r v) (fun _ => True) := by
-  cases r with
-  | Regno _ =>
-    unfold wX_full; dsimp only; split
-    · exact PreservesInv.pure trivial
-    all_goals exact (by apply PreservesInv.writeReg_unpriv Auth s0 _ (by decide); exact hv)
-
 /-- Bundled interface shared by `StateWellFormed` (`UnprivCapInv.wf`) and
-    `UnprivInv Auth s0` (`UnprivCapInv.unpriv Auth s0`) so every unprivileged
-    instruction proof is written once instead of duplicated. -/
+    `UnprivInv Auth s0` (`UnprivCapInv.unpriv Auth s0`). -/
 structure UnprivCapInv where
   inv : State → Prop
   cap : Capability → Prop
   regOnly : RegOnlyInv inv
   untagged : ∀ c, c.tag = false → cap c
-  downwardOf : ∀ c1 c2, cap c2 →
-    (capWellFormed c2 → capWellFormed c1) →
-    (capWellFormed c2 → (c2.tag = true → ∃ b t, capBounds c2 = some (b, t)) → capLeq c1 c2) →
-    cap c1
+  downwardOf : ∀ c1 c2, cap c2 → CapMonotone c2 c1 → cap c1
   rX_full : ∀ r, PreservesInv inv (LeanRV64D.Functions.rX_full r) cap
-  wX_full : ∀ r {v}, cap v → PreservesInv inv (LeanRV64D.Functions.wX_full r v) (fun _ => True)
+  wX_full : ∀ r {v}, cap v → PreservesInv inv (LeanRV64D.Functions.wX_full r v)
   readPCC : PreservesInv inv (LeanRV64D.readReg Register.PCC) cap
   readNextPCC : PreservesInv inv (LeanRV64D.readReg Register.nextPCC) cap
   readDDC : PreservesInv inv (LeanRV64D.readReg Register.ddc) cap
-  writePC : ∀ v, PreservesInv inv (LeanRV64D.writeReg Register.PC v) (fun _ => True)
-  writeNextPC : ∀ v, PreservesInv inv (LeanRV64D.writeReg Register.nextPC v) (fun _ => True)
-  writePCC : ∀ {v}, cap v → PreservesInv inv (LeanRV64D.writeReg Register.PCC v) (fun _ => True)
-  writeNextPCC : ∀ {v}, cap v → PreservesInv inv (LeanRV64D.writeReg Register.nextPCC v) (fun _ => True)
+  writePC : ∀ v, PreservesInv inv (LeanRV64D.writeReg Register.PC v)
+  writeNextPC : ∀ v, PreservesInv inv (LeanRV64D.writeReg Register.nextPC v)
+  writePCC : ∀ {v}, cap v → PreservesInv inv (LeanRV64D.writeReg Register.PCC v)
+  writeNextPCC : ∀ {v}, cap v → PreservesInv inv (LeanRV64D.writeReg Register.nextPCC v)
+
+private theorem rX_full_wf (r : regno) : PreservesWF (rX_full r) capWellFormed := by
+  cases r; unfold rX_full; dsimp only; split
+  · exact PreservesInv.pure capWellFormed_null_cap
+  all_goals exact PreservesWF.readReg _
+
+private theorem rX_full_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno) :
+    PreservesInv (UnprivInv Auth s0) (rX_full r) Auth.holds := by
+  cases r; unfold rX_full; dsimp only; split
+  · exact PreservesInv.pure (Auth.untagged zero_reg rfl)
+  all_goals exact PreservesInv.readReg_unpriv Auth s0 _
+
+private theorem wX_full_wf (r : regno) {v : Capability} (hv : capWellFormed v) :
+    PreservesWF (wX_full r v) := by
+  cases r; unfold wX_full; dsimp only; split
+  · exact PreservesInv.pure trivial
+  all_goals exact (by apply PreservesWF.writeReg; exact hv)
+
+private theorem wX_full_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno)
+    {v : Capability} (hv : Auth.holds v) : PreservesInv (UnprivInv Auth s0) (wX_full r v) := by
+  cases r; unfold wX_full; dsimp only; split
+  · exact PreservesInv.pure trivial
+  all_goals exact (by apply PreservesInv.writeReg_unpriv Auth s0 _ (by decide); exact hv)
 
 namespace UnprivCapInv
 
@@ -182,8 +146,8 @@ def wf : UnprivCapInv where
   inv := StateWellFormed
   cap := capWellFormed
   regOnly := regOnly_stateWellFormed
-  untagged _ h := capWellFormed_of_tag_false h
-  downwardOf _ _ hc2 hwf _ := hwf hc2
+  untagged _ := capWellFormed_of_tag_false
+  downwardOf _ _ hc2 hm := hm.1 hc2
   rX_full := rX_full_wf
   wX_full r {_} hv := wX_full_wf r hv
   readPCC := PreservesWF.readReg Register.PCC
@@ -199,8 +163,8 @@ def unpriv (Auth : AuthoritySet) (s0 : State) : UnprivCapInv where
   cap := Auth.holds
   regOnly := regOnly_unprivInv Auth s0
   untagged := Auth.untagged
-  downwardOf c1 c2 hc2 _ hle :=
-    Auth.downward c1 c2 hc2 (hle (Auth.wellFormed c2 hc2) (Auth.hasBounds c2 hc2))
+  downwardOf c1 c2 hc2 hm :=
+    Auth.downward c1 c2 hc2 (hm.2 (Auth.wellFormed c2 hc2) (Auth.hasBounds c2 hc2))
   rX_full := rX_full_unpriv Auth s0
   wX_full r {_} hv := wX_full_unpriv Auth s0 r hv
   readPCC := PreservesInv.readReg_unpriv Auth s0 Register.PCC
@@ -212,12 +176,14 @@ def unpriv (Auth : AuthoritySet) (s0 : State) : UnprivCapInv where
   writeNextPCC {_} hv := PreservesInv.writeReg_unpriv Auth s0 Register.nextPCC (by decide) _ hv
 
 theorem lift (U : UnprivCapInv) {α : Type} {m : SailM α} {P : α → Prop}
-    (h : PreservesRegs m P) : PreservesInv U.inv m P :=
-  h.toPreservesInv U.regOnly
+    (h : PreservesRegs m P) : PreservesInv U.inv m P := h.toPreservesInv U.regOnly
+
+theorem liftPure (U : UnprivCapInv) {α : Type} {m : SailM α} {P : α → Prop}
+    (h : PureSail m P) : PreservesInv U.inv m P := h.toPreservesInv U.regOnly
 
 theorem downward (U : UnprivCapInv) {c1 c2 : Capability} (hc2 : U.cap c2)
     (hwf : capWellFormed c1) (hle : capLeq c1 c2) : U.cap c1 :=
-  U.downwardOf c1 c2 hc2 (fun _ => hwf) (fun _ _ => hle)
+  U.downwardOf c1 c2 hc2 ⟨fun _ => hwf, fun _ _ => hle⟩
 
 theorem clearTagIf_cap (U : UnprivCapInv) {c : Capability} (hc : U.cap c) (b : Bool) :
     U.cap (clearTagIf c b) := by
@@ -225,14 +191,12 @@ theorem clearTagIf_cap (U : UnprivCapInv) {c : Capability} (hc : U.cap c) (b : B
   · simpa [clearTagIf, Functions.not] using hc
   · exact U.untagged _ (by simp [clearTagIf, Functions.not])
 
-theorem rY (U : UnprivCapInv) (r : regno) : PreservesInv U.inv (LeanRV64D.Functions.rY r) U.cap :=
-  U.rX_full r
-
+theorem rY (U : UnprivCapInv) (r : regno) : PreservesInv U.inv (LeanRV64D.Functions.rY r) U.cap := U.rX_full r
 theorem rY_bits (U : UnprivCapInv) (r : regidx) : PreservesInv U.inv (LeanRV64D.Functions.rY_bits r) U.cap := by
   cases r; exact U.rY _
 
 theorem wY (U : UnprivCapInv) (r : regno) {v : Capability} (hv : U.cap v) :
-    PreservesInv U.inv (LeanRV64D.Functions.wY r v) (fun _ => True) := by
+    PreservesInv U.inv (LeanRV64D.Functions.wY r v) := by
   cases r with
   | Regno n =>
     unfold LeanRV64D.Functions.wY; dsimp only
@@ -242,137 +206,98 @@ theorem wY (U : UnprivCapInv) (r : regno) {v : Capability} (hv : U.cap v) :
     · exact PreservesInv.pure trivial
 
 theorem wY_bits (U : UnprivCapInv) (r : regidx) {v : Capability} (hv : U.cap v) :
-    PreservesInv U.inv (LeanRV64D.Functions.wY_bits r v) (fun _ => True) := by
+    PreservesInv U.inv (LeanRV64D.Functions.wY_bits r v) := by
   cases r; exact U.wY _ hv
 
-theorem wX (U : UnprivCapInv) (r : regno) (v : BitVec 64) :
-    PreservesInv U.inv (LeanRV64D.Functions.wX r v) (fun _ => True) := by
+theorem wX_bits (U : UnprivCapInv) (r : regidx) (v : BitVec 64) :
+    PreservesInv U.inv (LeanRV64D.Functions.wX_bits r v) := by
   cases r with
-  | Regno n =>
-    unfold LeanRV64D.Functions.wX; dsimp only
-    refine PreservesInv.bind (U.wX_full (regno.Regno n) (U.untagged _ rfl)) fun _ _ => ?_
+  | Regidx idx =>
+    unfold LeanRV64D.Functions.wX_bits LeanRV64D.Functions.wX; dsimp only
+    refine PreservesInv.bind (U.wX_full _ (U.untagged _ rfl)) fun _ _ => ?_
     split
     · exact U.lift (preservesRegs_xreg_write_callback _ _)
     · exact PreservesInv.pure trivial
 
-theorem wX_bits (U : UnprivCapInv) (r : regidx) (v : BitVec 64) :
-    PreservesInv U.inv (LeanRV64D.Functions.wX_bits r v) (fun _ => True) := by
-  cases r; exact U.wX _ v
-
 theorem set_next_pc (U : UnprivCapInv) (pc : BitVec 64) :
-    PreservesInv U.inv (LeanRV64D.Functions.set_next_pc pc) (fun _ => True) := by
-  unfold LeanRV64D.Functions.set_next_pc; dsimp only; exact U.writeNextPC _
+    PreservesInv U.inv (LeanRV64D.Functions.set_next_pc pc) := U.writeNextPC _
 
 theorem set_next_pcc (U : UnprivCapInv) {pcc : Capability} (hpcc : U.cap pcc) :
-    PreservesInv U.inv (LeanRV64D.Functions.set_next_pcc pcc) (fun _ => True) := by
-  unfold LeanRV64D.Functions.set_next_pcc
-  refine PreservesInv.bind (U.lift (preservesRegs_convertInvalidAddrCap pcc)) fun _ heq => ?_
-  rw [heq]; exact U.writeNextPCC hpcc
+    PreservesInv U.inv (LeanRV64D.Functions.set_next_pcc pcc) :=
+  PreservesInv.bind (U.liftPure (pureSail_convertInvalidAddrCap pcc)) fun _ heq =>
+    heq ▸ U.writeNextPCC hpcc
 
-theorem tick_pc (U : UnprivCapInv) :
-    PreservesInv U.inv (LeanRV64D.Functions.tick_pc ()) (fun _ => True) := by
-  unfold LeanRV64D.Functions.tick_pc
-  refine PreservesInv.bind U.readNextPCC fun npcc hnpcc => ?_
-  refine PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ => ?_
-  refine PreservesInv.bind (U.lift (preservesRegs_setCapAddrChecked npcc npc false)) fun newPcc ⟨hwf, hle⟩ => ?_
-  refine PreservesInv.bind (U.writePCC (U.downward hnpcc hwf hle)) fun _ _ => ?_
-  refine PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc2 _ => ?_
-  refine PreservesInv.bind (U.writePC npc2) fun _ _ => ?_
-  refine PreservesInv.bind (U.lift (PreservesRegs.readReg Register.PC)) fun _ _ => ?_
-  exact PreservesInv.pure trivial
+theorem tick_pc (U : UnprivCapInv) : PreservesInv U.inv (LeanRV64D.Functions.tick_pc ()) :=
+  PreservesInv.bind U.readNextPCC fun npcc hnpcc =>
+  PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc _ =>
+  PreservesInv.bind (U.liftPure (pureSail_setCapAddrChecked_full npcc npc false)) fun _ ⟨hwf, hle, _⟩ =>
+  PreservesInv.bind (U.writePCC (U.downward hnpcc hwf hle)) fun _ _ =>
+  PreservesInv.bind (U.lift (PreservesRegs.readReg Register.nextPC)) fun npc2 _ =>
+  PreservesInv.bind (U.writePC npc2) fun _ _ =>
+  PreservesInv.bind (U.lift (PreservesRegs.readReg Register.PC)) fun _ _ =>
+  PreservesInv.pure trivial
 
-theorem force_pc (U : UnprivCapInv) (pc : BitVec 64) :
-    PreservesInv U.inv (LeanRV64D.Functions.force_pc pc) (fun _ => True) := by
-  unfold LeanRV64D.Functions.force_pc; dsimp only
-  refine PreservesInv.bind (U.writePC _) fun _ _ => ?_
-  refine PreservesInv.bind U.readPCC fun pcc hpcc => ?_
-  refine PreservesInv.bind (U.lift (preservesRegs_setCapAddrChecked pcc _ false)) fun newPcc ⟨hwf, hle⟩ => ?_
-  exact U.writePCC (U.downward hpcc hwf hle)
+theorem force_pc (U : UnprivCapInv) (pc : BitVec 64) : PreservesInv U.inv (LeanRV64D.Functions.force_pc pc) :=
+  PreservesInv.bind (U.writePC _) fun _ _ =>
+  PreservesInv.bind U.readPCC fun pcc hpcc =>
+  PreservesInv.bind (U.liftPure (pureSail_setCapAddrChecked_full pcc _ false)) fun _ ⟨hwf, hle, _⟩ =>
+  U.writePCC (U.downward hpcc hwf hle)
 
 theorem get_cheri_mode_cap_addr (U : UnprivCapInv) (base_reg : regidx) (offset : BitVec 64) :
-    PreservesInv U.inv (LeanRV64D.Functions.get_cheri_mode_cap_addr base_reg offset)
-      (fun res => U.cap res.1) := by
-  unfold LeanRV64D.Functions.get_cheri_mode_cap_addr
-  refine PreservesInv.bind (U.lift preservesRegs_effective_cheri_mode) fun mode _ => ?_
-  cases mode with
-  | CapPtrMode =>
-    exact PreservesInv.bind (U.rY_bits base_reg) fun _ hc1 =>
-      PreservesInv.bind (U.rY_bits base_reg) fun _ _ => PreservesInv.pure hc1
-  | IntPtrMode =>
-    exact PreservesInv.bind U.readDDC fun _ hddc =>
-      PreservesInv.bind (U.lift (preservesRegs_rX_bits base_reg)) fun _ _ => PreservesInv.pure hddc
+    PreservesInv U.inv (LeanRV64D.Functions.get_cheri_mode_cap_addr base_reg offset) (fun res => U.cap res.1) :=
+  PreservesInv.bind (U.lift preservesRegs_effective_cheri_mode) fun mode _ => by
+    cases mode with
+    | CapPtrMode =>
+      exact PreservesInv.bind (U.rY_bits base_reg) fun _ hc1 =>
+        PreservesInv.bind (U.rY_bits base_reg) fun _ _ => PreservesInv.pure hc1
+    | IntPtrMode =>
+      exact PreservesInv.bind U.readDDC fun _ hddc =>
+        PreservesInv.bind (U.lift (preservesRegs_rX_bits base_reg)) fun _ _ => PreservesInv.pure hddc
 
 end UnprivCapInv
 
-/-! ### 3. Concrete Corollaries (`StateWellFormed` & `UnprivInv Auth s0`) -/
+/-! ### 3. Read-After-Write Register Law (`wY_bits_read_eq`) & Corollaries -/
 
-theorem rY_wf (r : regno) : PreservesWF (rY r) capWellFormed := UnprivCapInv.wf.rY r
-theorem rY_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno) :
-    PreservesInv (UnprivInv Auth s0) (rY r) Auth.holds := (UnprivCapInv.unpriv Auth s0).rY r
+theorem writeReg_readReg_eq (r : Register) (c : RegisterType r) {s s' s'' : State} {v : RegisterType r}
+    (hw : (LeanRV64D.writeReg r c).run s = EStateM.Result.ok () s')
+    (hr : (LeanRV64D.readReg r).run s' = EStateM.Result.ok v s'') : v = c := by
+  have hget := (readReg_ok_elim hr).1
+  rw [writeReg_ok_elim hw] at hget
+  simpa [Std.ExtDHashMap.get?_insert] using hget.symm
 
-theorem rY_bits_wf (r : regidx) : PreservesWF (rY_bits r) capWellFormed := UnprivCapInv.wf.rY_bits r
+/-- Reading register `rd` immediately after `wY_bits rd c` returns either `null_cap` (when `rd = x0`)
+    or `c` (when `rd = x1..x31`). -/
+theorem wY_bits_read_eq (rd : regidx) (c : Capability) {s s' s'' : State} {v : Capability}
+    (hw : (wY_bits rd c).run s = EStateM.Result.ok () s')
+    (hr : (rY_bits rd).run s' = EStateM.Result.ok v s'') : v = null_cap ∨ v = c := by
+  cases rd with
+  | Regidx idx =>
+    unfold wY_bits wY wX_full at hw; unfold rY_bits rY rX_full at hr; dsimp only at hw hr
+    sail_step hw => _, s1, hwr
+    have hregs : s'.regs = s1.regs := by
+      split at hw
+      · exact (preservesRegs_xreg_write_callback _ _ s1 () s' hw).1
+      · exact congrArg SequentialState.regs (pure_ok_iff.mp hw).2.symm
+    have hlt : idx.toNat < 32 := idx.isLt
+    generalize h : idx.toNat = n at hlt
+    have h1 : (BitVec.toNatInt idx).toNat = n := by simpa [BitVec.toNatInt] using h
+    rw [h1] at hwr hr
+    match n with
+    | 0 => exact Or.inl (pure_ok_iff.mp hr).1.symm
+    | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
+    | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 =>
+      have hget := (readReg_ok_elim hr).1
+      rw [hregs, writeReg_ok_elim hwr] at hget
+      exact Or.inr (by simpa [Std.ExtDHashMap.get?_insert] using hget.symm)
+    | n + 32 => omega
+
 theorem rY_bits_unpriv (Auth : AuthoritySet) (s0 : State) (r : regidx) :
     PreservesInv (UnprivInv Auth s0) (rY_bits r) Auth.holds := (UnprivCapInv.unpriv Auth s0).rY_bits r
 
-theorem wY_wf (r : regno) {v : Capability} (hv : capWellFormed v) :
-    PreservesWF (wY r v) (fun _ => True) := UnprivCapInv.wf.wY r hv
-theorem wY_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno) {v : Capability} (hv : Auth.holds v) :
-    PreservesInv (UnprivInv Auth s0) (wY r v) (fun _ => True) := (UnprivCapInv.unpriv Auth s0).wY r hv
-
-theorem wY_bits_wf (r : regidx) {v : Capability} (hv : capWellFormed v) :
-    PreservesWF (wY_bits r v) (fun _ => True) := UnprivCapInv.wf.wY_bits r hv
 theorem wY_bits_unpriv (Auth : AuthoritySet) (s0 : State) (r : regidx) {v : Capability} (hv : Auth.holds v) :
-    PreservesInv (UnprivInv Auth s0) (wY_bits r v) (fun _ => True) := (UnprivCapInv.unpriv Auth s0).wY_bits r hv
+    PreservesInv (UnprivInv Auth s0) (wY_bits r v) := (UnprivCapInv.unpriv Auth s0).wY_bits r hv
 
-theorem wX_wf (r : regno) (v : BitVec 64) : PreservesWF (wX r v) (fun _ => True) := UnprivCapInv.wf.wX r v
-theorem wX_unpriv (Auth : AuthoritySet) (s0 : State) (r : regno) (v : BitVec 64) :
-    PreservesInv (UnprivInv Auth s0) (wX r v) (fun _ => True) := (UnprivCapInv.unpriv Auth s0).wX r v
-
-theorem wX_bits_wf (r : regidx) (v : BitVec 64) : PreservesWF (wX_bits r v) (fun _ => True) :=
-  UnprivCapInv.wf.wX_bits r v
-theorem wX_bits_unpriv (Auth : AuthoritySet) (s0 : State) (r : regidx) (v : BitVec 64) :
-    PreservesInv (UnprivInv Auth s0) (wX_bits r v) (fun _ => True) := (UnprivCapInv.unpriv Auth s0).wX_bits r v
-
-theorem set_next_pc_wf (pc : BitVec 64) : PreservesWF (set_next_pc pc) (fun _ => True) :=
-  UnprivCapInv.wf.set_next_pc pc
 theorem set_next_pc_unpriv (Auth : AuthoritySet) (s0 : State) (pc : BitVec 64) :
-    PreservesInv (UnprivInv Auth s0) (set_next_pc pc) (fun _ => True) :=
-  (UnprivCapInv.unpriv Auth s0).set_next_pc pc
-
-theorem set_next_pcc_wf {pcc : Capability} (hpcc : capWellFormed pcc) :
-    PreservesWF (set_next_pcc pcc) (fun _ => True) := UnprivCapInv.wf.set_next_pcc hpcc
-theorem set_next_pcc_unpriv (Auth : AuthoritySet) (s0 : State) {pcc : Capability} (hpcc : Auth.holds pcc) :
-    PreservesInv (UnprivInv Auth s0) (set_next_pcc pcc) (fun _ => True) :=
-  (UnprivCapInv.unpriv Auth s0).set_next_pcc hpcc
-
-theorem tick_pc_wf : PreservesWF (tick_pc ()) (fun _ => True) := UnprivCapInv.wf.tick_pc
-theorem tick_pc_unpriv (Auth : AuthoritySet) (s0 : State) :
-    PreservesInv (UnprivInv Auth s0) (tick_pc ()) (fun _ => True) :=
-  (UnprivCapInv.unpriv Auth s0).tick_pc
-
-theorem force_pc_wf (pc : BitVec 64) : PreservesWF (force_pc pc) (fun _ => True) :=
-  UnprivCapInv.wf.force_pc pc
-theorem force_pc_unpriv (Auth : AuthoritySet) (s0 : State) (pc : BitVec 64) :
-    PreservesInv (UnprivInv Auth s0) (force_pc pc) (fun _ => True) :=
-  (UnprivCapInv.unpriv Auth s0).force_pc pc
-
-theorem get_cheri_mode_cap_addr_wf (base_reg : regidx) (offset : BitVec 64) :
-    PreservesWF (get_cheri_mode_cap_addr base_reg offset) (fun res => capWellFormed res.1) :=
-  UnprivCapInv.wf.get_cheri_mode_cap_addr base_reg offset
-
-theorem get_cheri_mode_cap_addr_unpriv (Auth : AuthoritySet) (s0 : State)
-    (base_reg : regidx) (offset : BitVec 64) :
-    PreservesInv (UnprivInv Auth s0) (get_cheri_mode_cap_addr base_reg offset)
-      (fun res => Auth.holds res.1) :=
-  (UnprivCapInv.unpriv Auth s0).get_cheri_mode_cap_addr base_reg offset
-
-/-! ### 4. CHERI CSR Legalizers -/
-
-/-- `legalize_epc_y` uses `setCapAddrChecked`, so it always produces a well-formed capability
-    bounded by the input capability. -/
-theorem preservesRegs_legalize_epc_y (v : Capability) :
-    PreservesRegs (legalize_epc_y v) (fun c' => capWellFormed c' ∧ capLeq c' v) := by
-  unfold legalize_epc_y
-  exact preservesRegs_setCapAddrChecked v _ true
+    PreservesInv (UnprivInv Auth s0) (set_next_pc pc) := (UnprivCapInv.unpriv Auth s0).set_next_pc pc
 
 end CheriProofs
