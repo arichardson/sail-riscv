@@ -12,4 +12,5 @@ import CheriProofs.VmemAndPte
 import CheriProofs.Compression
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
+import CheriProofs.MemAndFetchSafety
 import CheriProofs.RegressionTests
