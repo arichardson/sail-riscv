@@ -607,4 +607,288 @@ theorem corrupted_ram_slot_exposes_reserved_bits_tag :
   have hzero := ((capWellFormed_iff (bitsToCap true v_bad)).mp hwf rfl).1
   exact (by decide : (bitsToCap true v_bad).reserved_0 ≠ 0#15) hzero
 
+/-! ### 7. Non-Vacuity & Hardware-Contract Consistency Witnesses -/
+
+/-- Parameterized version of `TagRamContract` over arbitrary tag-RAM read/write
+    implementations `(rd, wr)`, used to prove the 5 tag-RAM laws are mutually
+    consistent (satisfiable on `State`). -/
+def TagRamLaws (rd : BitVec 64 → SailM Bool) (wr : BitVec 64 → Bool → SailM Unit) : Prop :=
+  (∀ ta, StateEq (rd ta)) ∧
+  (∀ ta t s u s', (wr ta t).run s = .ok u s' → s'.regs = s.regs ∧ s'.mem = s.mem) ∧
+  (∀ ta t s u s', (wr ta t).run s = .ok u s' → (rd ta).run s' = .ok t s') ∧
+  (∀ ta ta' t s u s', ta' ≠ ta → (wr ta t).run s = .ok u s' →
+    ∀ b, (rd ta').run s' = .ok b s' → (rd ta').run s = .ok b s) ∧
+  (∀ ta s regs mem b,
+    (rd ta).run { s with regs := regs, mem := mem } = .ok b { s with regs := regs, mem := mem } →
+    (rd ta).run s = .ok b s)
+
+/-- Parameterized version of `PlatformExterns` over arbitrary `(lr, cr, ptw)` hooks
+    and a tag-RAM reader `rd`. -/
+def PlatformExternsLaws (rd : BitVec 64 → SailM Bool)
+    (lr : BitVec 64 → SailM Unit) (cr : Unit → SailM Unit) (ptw : BitVec 8 → SailM Unit) : Prop :=
+  let pres {α : Type} (m : SailM α) : Prop :=
+    ∀ s a s', m.run s = .ok a s' →
+      CapRegsEq s s' ∧ s'.mem = s.mem ∧
+      ∀ ta b, (rd ta).run s' = .ok b s' → (rd ta).run s = .ok b s
+  (∀ addr, pres (lr addr)) ∧ pres (cr ()) ∧ (∀ byte, pres (ptw byte))
+
+private def natToBits : Nat → Nat → List Char
+  | 0, _ => []
+  | k + 1, n => (if n % 2 = 1 then '1' else '0') :: natToBits k (n / 2)
+
+private def bitsToNat : List Char → Nat
+  | [] => 0
+  | c :: rest => (if c == '1' then 1 else 0) + 2 * bitsToNat rest
+
+private theorem bitsToNat_natToBits (k n : Nat) (hn : n < 2 ^ k) :
+    bitsToNat (natToBits k n) = n := by
+  induction k generalizing n with
+  | zero => simp [natToBits, bitsToNat]; omega
+  | succ k ih =>
+    simp only [natToBits, bitsToNat]
+    have ih' := ih (n / 2) (by omega)
+    split <;> simp <;> omega
+
+private def encodeTagEntry (ta : BitVec 64) (t : Bool) : String :=
+  String.ofList ((if t then 'T' else 'F') :: natToBits 64 ta.toNat)
+
+private def decodeTagEntry (s : String) : Option (Nat × Bool) :=
+  match s.toList with
+  | 'T' :: rest => some (bitsToNat rest, true)
+  | 'F' :: rest => some (bitsToNat rest, false)
+  | _ => none
+
+private theorem decodeTagEntry_encode (ta : BitVec 64) (t : Bool) :
+    decodeTagEntry (encodeTagEntry ta t) = some (ta.toNat, t) := by
+  unfold decodeTagEntry encodeTagEntry
+  rw [String.toList_ofList]
+  cases t <;> simp [bitsToNat_natToBits 64 ta.toNat ta.isLt]
+
+private theorem encodeTagEntry_inj {ta1 ta2 : BitVec 64} {t1 t2 : Bool}
+    (h : encodeTagEntry ta1 t1 = encodeTagEntry ta2 t2) : ta1 = ta2 ∧ t1 = t2 := by
+  have hdec := congrArg decodeTagEntry h
+  rw [decodeTagEntry_encode, decodeTagEntry_encode] at hdec
+  injection hdec with hpair
+  injection hpair with hnat ht
+  exact ⟨BitVec.eq_of_toNat_eq hnat, ht⟩
+
+private def lookupTagLog (ta : BitVec 64) : List String → Bool
+  | [] => false
+  | entry :: rest =>
+    if entry == encodeTagEntry ta true then true
+    else if entry == encodeTagEntry ta false then false
+    else lookupTagLog ta rest
+
+private def mockReadTag (ta : BitVec 64) : SailM Bool := do
+  let s ← get
+  pure (lookupTagLog ta s.sailOutput.toList.reverse)
+
+private def mockWriteTag (ta : BitVec 64) (t : Bool) : SailM Unit :=
+  modify fun s => { s with sailOutput := s.sailOutput.push (encodeTagEntry ta t) }
+
+/-- **Hardware-Contract Consistency Witness**:
+    The 5 laws of `TagRamContract` and the 3 laws of `PlatformExterns` are jointly
+    satisfiable on `State` (witnessed by a concrete tag-log stored in `s.sailOutput`,
+    independent of `s.regs` and `s.mem`, together with no-op platform hooks).
+    Therefore our headline theorems cannot hold vacuously from contradictory contracts. -/
+theorem tagRamContract_consistent :
+    ∃ rd wr lr cr ptw,
+      TagRamLaws rd wr ∧ PlatformExternsLaws rd lr cr ptw := by
+  refine ⟨mockReadTag, mockWriteTag, fun _ => pure (), fun _ => pure (), fun _ => pure (), ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · intro ta s b s' h
+      simp only [mockReadTag, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
+        get, MonadState.get, getThe, MonadStateOf.get, EStateM.get] at h
+      exact (EStateM.Result.ok.inj h).2.symm
+    · intro ta t s u s' h
+      simp only [mockWriteTag, EStateM.run, modify, modifyGet, MonadState.modifyGet,
+        MonadStateOf.modifyGet, EStateM.modifyGet] at h
+      cases h; exact ⟨rfl, rfl⟩
+    · intro ta t s u s' h
+      simp only [mockWriteTag, EStateM.run, modify, modifyGet, MonadState.modifyGet,
+        MonadStateOf.modifyGet, EStateM.modifyGet] at h
+      cases h
+      simp only [mockReadTag, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
+        get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, Array.toList_push,
+        List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append,
+        List.singleton_append, lookupTagLog]
+      cases t
+      · have hne : (encodeTagEntry ta false == encodeTagEntry ta true) = false :=
+          beq_false_of_ne fun heq => by cases (encodeTagEntry_inj heq).2
+        simp [hne]
+      · simp
+    · intro ta ta' t s u s' hne h b hrb
+      simp only [mockWriteTag, EStateM.run, modify, modifyGet, MonadState.modifyGet,
+        MonadStateOf.modifyGet, EStateM.modifyGet] at h
+      cases h
+      simp only [mockReadTag, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
+        get, MonadState.get, getThe, MonadStateOf.get, EStateM.get, Array.toList_push,
+        List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append,
+        List.singleton_append, lookupTagLog] at hrb ⊢
+      have hne1 : (encodeTagEntry ta t == encodeTagEntry ta' true) = false :=
+        beq_false_of_ne fun heq => hne (encodeTagEntry_inj heq).1.symm
+      have hne2 : (encodeTagEntry ta t == encodeTagEntry ta' false) = false :=
+        beq_false_of_ne fun heq => hne (encodeTagEntry_inj heq).1.symm
+      simp only [hne1, hne2, Bool.false_eq_true, ↓reduceIte] at hrb
+      exact (EStateM.Result.ok.inj hrb).1 ▸ rfl
+    · intro ta s regs mem b h
+      simp only [mockReadTag, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
+        get, MonadState.get, getThe, MonadStateOf.get, EStateM.get] at h ⊢
+      exact (EStateM.Result.ok.inj h).1 ▸ rfl
+  · refine ⟨fun _ => ?_, ?_, fun _ => ?_⟩
+    all_goals
+      intro s a s' h
+      obtain ⟨_, rfl⟩ := pure_ok_iff.mp h
+      exact ⟨fun _ _ => rfl, rfl, fun _ _ hb => hb⟩
+
+/-- Concrete 128-bit memory encoding of `root_cap`. -/
+private def rootCapBits : BitVec 128 :=
+  capToMetadataBits root_cap +++ root_cap.address
+
+/-- Concrete byte map storing the first `k` bytes of `rootCapBits` at `0x80000000`. -/
+private def mkWitnessMem : Nat → Std.ExtHashMap Nat (BitVec 8)
+  | 0 => ∅
+  | k + 1 => (mkWitnessMem k).insert (0x80000000 + k) (rootCapBits.extractLsb' (8 * k) 8)
+
+private def witnessRamMem : Std.ExtHashMap Nat (BitVec 8) := mkWitnessMem 16
+
+private theorem mkWitnessMem_byte (k i : Nat) (hi : i < k) :
+    (mkWitnessMem k)[0x80000000 + i]? = some (rootCapBits.extractLsb' (8 * i) 8) := by
+  induction k with
+  | zero => omega
+  | succ k ih =>
+    unfold mkWitnessMem
+    by_cases h : i = k
+    · subst h; exact Std.ExtHashMap.getElem?_insert_self
+    · rw [Std.ExtHashMap.getElem?_insert]
+      have hne : (0x80000000 + k == 0x80000000 + i) = false := beq_false_of_ne (by omega)
+      simp [hne, ih (by omega)]
+
+private theorem mkWitnessMem_none_outside (k a : Nat)
+    (hout : a < 0x80000000 ∨ 0x80000000 + k ≤ a) :
+    (mkWitnessMem k)[a]? = none := by
+  induction k with
+  | zero => simp [mkWitnessMem]
+  | succ k ih =>
+    unfold mkWitnessMem
+    rw [Std.ExtHashMap.getElem?_insert]
+    have hne : (0x80000000 + k == a) = false := beq_false_of_ne (by omega)
+    simp [hne, ih (by omega)]
+
+/-- Concrete initial machine state with tagged `PCC = root_cap`, tagged `x1 = root_cap`,
+    tagged sealed sentry `x2 = sentryAt 0x1000#64`, and populated 16-byte capability RAM
+    at `0x80000000`. -/
+private def witnessInitState : State :=
+  let regs : Std.ExtDHashMap Register RegisterType :=
+    (((∅ : Std.ExtDHashMap Register RegisterType).insert Register.PCC root_cap).insert
+      Register.x1 root_cap).insert Register.x2 (sentryAt 0x1000#64)
+  { (default : State) with regs := regs, mem := witnessRamMem }
+
+/-- **Non-Vacuity Witness for Headline Theorems**:
+    There exists a concrete downward-closed authority set `Auth = derivableFrom (· = root_cap)`
+    and a concrete initial state `s0 = witnessInitState` containing tagged capabilities in
+    `PCC`, `x1`, `x2`, and 16-byte aligned RAM at `0x80000000`, such that:
+    1. `FullWellFormed s0` (registers + RAM),
+    2. `FullUnprivInv Auth s0 s0` (`StateBoundedBy Auth`, `StateCanonical`, `PrivCsrsEq s0`, `RamCapsBounded Auth`),
+    3. `hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c)` holds for `Auth`,
+    4. The RAM slot at `0x80000000` genuinely reads back as `rootCapBits` and decodes via
+       `bitsToCap true` to the tagged `root_cap`, and
+    5. Executing a concrete non-empty trace (`[YADDI x3, x1, 16]`) from `s0` succeeds and
+       installs the tagged capability `{ root_cap with address := 16#64 }` into `x3`. -/
+theorem headline_theorems_non_vacuous :
+    let Auth : AuthoritySet := derivableFrom (fun c => c = root_cap)
+    let s0 : State := witnessInitState
+    FullWellFormed s0 ∧
+    FullUnprivInv Auth s0 s0 ∧
+    (∀ c, Auth.holds c → Auth.holds (unsealCap c)) ∧
+    ((PreSail.readBytes 16 (0x80000000#64).toNat : SailM (BitVec 128 × Option Bool)).run s0 =
+      .ok (rootCapBits, none) s0 ∧ bitsToCap true rootCapBits = root_cap) ∧
+    (∃ s', (execTrace [.YADDI (regidx.Regidx 3#5) (regidx.Regidx 1#5) 16#12]).run s0 = .ok () s' ∧
+      s'.regs.get? Register.x3 = some { root_cap with address := 16#64 }) := by
+  intro Auth s0
+  have hwf_root : capWellFormed root_cap := fun _ => by decide
+  have hcb_root : capBounds root_cap = some (0, 2 ^ 64) := rfl
+  have hroot_in_auth : Auth.holds root_cap :=
+    Or.inr ⟨root_cap, rfl, capLeq_refl_of_bounds hwf_root (fun _ => ⟨0, 2 ^ 64, hcb_root⟩)⟩
+  obtain ⟨p_root, hp_root, _⟩ := capPackedPerms_some_of_wf hwf_root rfl
+  have hsentry_in_auth : Auth.holds (sentryAt 0x1000#64) := by
+    refine Or.inr ⟨root_cap, rfl, fun _ => ?_⟩
+    refine ⟨rfl, capWellFormed_sentryAt 0x1000#64, hwf_root,
+            ⟨0, 2 ^ 64, 0, 2 ^ 64, rfl, hcb_root, Nat.le_refl _, Nat.le_refl _⟩,
+            ⟨packPerms p_root root_cap.g root_cap.sd_perms,
+             packPerms p_root root_cap.g root_cap.sd_perms,
+             by rw [← hp_root]; rfl, hp_root, permsLeq_refl _⟩,
+            Nat.le_refl _, fun hs => by cases hs⟩
+  have hrb_root : (PreSail.readBytes 16 (0x80000000#64).toNat : SailM (BitVec 128 × Option Bool)).run s0 =
+      .ok (rootCapBits, none) s0 :=
+    readBytes_of_mem_bytes (by omega) 0x80000000 rootCapBits s0 (fun i => mkWitnessMem_byte 16 i.val i.isLt)
+  have hdec_root : bitsToCap true rootCapBits = root_cap := rfl
+  have hram_root : ∀ (P : Capability → Prop), P root_cap → RamCapsPred P s0 := by
+    intro P hP addr v o halign _ hrb
+    by_cases haddr : addr = 0x80000000#64
+    · subst haddr
+      rw [hrb_root] at hrb
+      cases hrb
+      rw [hdec_root]; exact hP
+    · have hmod : addr.toNat % 16 = 0 := by
+        have h1 := congrArg BitVec.toNat halign
+        simpa [Sail.BitVec.extractLsb, BitVec.extractLsb'] using h1
+      have hne_nat : addr.toNat ≠ 0x80000000 := fun heq => haddr (BitVec.eq_of_toNat_eq heq)
+      have hout : addr.toNat < 0x80000000 ∨ 0x80000000 + 16 ≤ addr.toNat := by omega
+      have hnone : s0.mem[addr.toNat]? = none := mkWitnessMem_none_outside 16 addr.toNat hout
+      change (do
+        let b ← PreSail.readByte addr.toNat
+        let (bytes, bool) ← PreSail.readBytes 15 (addr.toNat + 1)
+        have h : 8 * 15 + 8 = 8 * 16 := by omega
+        pure (h ▸ bytes.append b, bool)).run s0 = _ at hrb
+      sail_step hrb => b, s1, hb
+      unfold PreSail.readByte at hb
+      have hget : (get : SailM State).run s0 = .ok s0 s0 := rfl
+      rw [esm_bind_ok hget, Std.ExtHashMap.get?_eq_getElem?, hnone] at hb
+      simp [throw, throwThe, MonadExceptOf.throw, EStateM.run, EStateM.throw] at hb
+  have hbdd : StateBoundedBy Auth s0 := fun r v hget => by
+    unfold s0 witnessInitState at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i h; have hr : Register.x2 = r := eq_of_beq h; subst hr; cases hget; exact hsentry_in_auth
+    · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+      · rename_i h; have hr : Register.x1 = r := eq_of_beq h; subst hr; cases hget; exact hroot_in_auth
+      · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+        · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget
+          exact ⟨hroot_in_auth, fun _ => rfl⟩
+        · simp at hget
+  have hcan : StateCanonical s0 := fun r v hget => by
+    unfold s0 witnessInitState at hget
+    rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+    · rename_i h; have hr : Register.x2 = r := eq_of_beq h; subst hr; cases hget; exact capCanonical_root_cap
+    · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+      · rename_i h; have hr : Register.x1 = r := eq_of_beq h; subst hr; cases hget; exact capCanonical_root_cap
+      · rw [Std.ExtDHashMap.get?_insert] at hget; split at hget
+        · rename_i h; have hr : Register.PCC = r := eq_of_beq h; subst hr; cases hget; exact capCanonical_root_cap
+        · simp at hget
+  have hsentry_closed : ∀ c, Auth.holds c → Auth.holds (unsealCap c) := by
+    intro c hc
+    rcases hc with h0 | ⟨src, rfl, hle⟩
+    · exact Or.inl h0
+    · by_cases ht : c.tag = true
+      · obtain ⟨_, hwf_c, _, hb, hp, hg, _⟩ := hle ht
+        refine Or.inr ⟨root_cap, rfl, fun _ =>
+          ⟨rfl, capWellFormed_unsealCap hwf_c, hwf_root, hb, hp, hg, fun hs => by cases hs⟩⟩
+      · exact Or.inl (Bool.eq_false_iff.mpr ht)
+  refine ⟨⟨hbdd.toWellFormed, hram_root capWellFormed hwf_root⟩,
+          ⟨⟨hbdd, hcan, fun _ _ => rfl⟩, hram_root Auth.holds hroot_in_auth⟩,
+          hsentry_closed,
+          ⟨hrb_root, hdec_root⟩, ?_⟩
+  let s1 : State := { s0 with regs := s0.regs.insert Register.x3 { root_cap with address := 16#64 } }
+  refine ⟨s1, ?_, regs_get_insert_self _ _ _⟩
+  have hx1 : s0.regs.get? Register.x1 = some root_cap := by
+    unfold s0 witnessInitState; simp [Std.ExtDHashMap.get?_insert]
+  unfold execTrace execCheriUnprivOp execute_YADDI
+  simp only [Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure]
+  rw [rY_bits_x1_eval hx1]; dsimp only
+  have hinc : (incCapAddrChecked root_cap (sign_extend (m := 64) 16#12)) s0 =
+      .ok { root_cap with address := 16#64 } s0 :=
+    (pureSail_incCapAddrChecked root_cap (sign_extend (m := 64) 16#12)).transfer (s := default) rfl s0
+  rw [hinc]; dsimp only
+  rfl
+
 end CheriProofs.RegressionTests
