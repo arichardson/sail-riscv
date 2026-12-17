@@ -22,5 +22,6 @@ roots = [
   "TestLoadStoreAndPte",
   "TestYbldSpec",
   "TestCompression",
+  "TestStepAndDecode",
 ]
 
