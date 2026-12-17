@@ -558,17 +558,18 @@ def PreservesCapState {α : Type} (m : SailM α) : Prop :=
     CapRegsEq s s' ∧ s'.mem = s.mem ∧
     ∀ ta b, (read_tag_bool ta).run s' = .ok b s' → (read_tag_bool ta).run s = .ok b s
 
-/-- Minimal contract on the ONLY 3 non-tag external functions in `RiscvExtras.lean`
-    reachable during capability memory operations: LR/SC reservation tracking
-    (`load_reservation`, `cancel_reservation`) and HTIF terminal output
-    (`plat_term_write`). All Sail-defined memory-subsystem functions (`pmpCheck`,
-    `pmaCheck`, `within_clint`, `mmio_read`, `mmio_write`, `translateAddr`,
-    `pt_walk`, `read_pte`, `update_pte`, `read_ram`, `write_ram`, `mem_read_cap`,
-    `mem_write_cap`) are proved directly below rather than assumed. -/
+/-- Minimal contract on the ONLY 4 non-tag monadic external functions in `RiscvExtras.lean`
+    reachable during full-ISA execution (`execute`): LR/SC reservation tracking
+    (`load_reservation`, `cancel_reservation`), HTIF terminal output (`plat_term_write`),
+    and the Zkr entropy source (`get_16_random_bits`). All Sail-defined memory-subsystem
+    functions (`pmpCheck`, `pmaCheck`, `within_clint`, `mmio_read`, `mmio_write`,
+    `translateAddr`, `pt_walk`, `read_pte`, `update_pte`, `read_ram`, `write_ram`,
+    `mem_read_cap`, `mem_write_cap`) are proved directly below rather than assumed. -/
 structure PlatformExterns : Prop where
   load_reservation_capState : ∀ addr, PreservesCapState (load_reservation addr)
   cancel_reservation_capState : PreservesCapState (cancel_reservation ())
   plat_term_write_capState : ∀ (byte : BitVec 8), PreservesCapState (plat_term_write byte)
+  get_16_random_bits_capState : PreservesCapState (get_16_random_bits ())
 
 theorem StateEq.toPreservesCapState {α : Type} {m : SailM α}
     (h : StateEq m) : PreservesCapState m :=
@@ -1594,14 +1595,23 @@ private theorem overlapping_aligned_slot_in_tag_range (waddr a : BitVec 64) (wid
     rw [hofInt, Nat.mod_eq_of_lt (by omega)]
     omega
 
-/-- Any non-capability RAM write (`meta = false`, `0 < width ≤ 2^64 - 16`)
-    preserves `R ∧ RamCapsPred P` by clearing every overlapping 16-byte tag slot. -/
-theorem write_ram_tag_false_preserves_ramCapsPred {R : State → Prop} {P : Capability → Prop}
-    (hR : RegOnlyInv R) (htag : TagRamContract) (wk : write_kind) (paddr : physaddr) (width : Nat)
-    (hw_pos : 0 < width) (hw_bound : width ≤ 2 ^ 64 - 16) (data : BitVec (8 * width)) :
-    PreservesInv (fun s => R s ∧ RamCapsPred P s) (write_ram wk paddr width data false) := by
+/-- Effect of any non-capability RAM write (`meta = false`, `width ≤ 2^64 - 16`):
+    leaves all CPU registers unchanged, and any aligned 16-byte RAM slot whose tag
+    remains `true` in `s'` was already tagged in `s` with identical bytes. -/
+theorem write_ram_tag_false_effect
+    (htag : TagRamContract) (wk : write_kind) (paddr : physaddr) (width : Nat)
+    (hw_bound : width ≤ 2 ^ 64 - 16) (data : BitVec (8 * width)) :
+    ∀ s res s',
+      (write_ram wk paddr width data false).run s = .ok res s' →
+      s'.regs = s.regs ∧
+      (∀ (a : BitVec 64) (v : BitVec 128) (o : Option Bool),
+        Sail.BitVec.extractLsb a 3 0 = 0#4 →
+        (read_tag_bool (zero_extend (m := 64) (addr_to_tag_addr a))).run s' = .ok true s' →
+        (PreSail.readBytes 16 a.toNat : SailM (BitVec 128 × Option Bool)).run s' = .ok (v, o) s' →
+        (read_tag_bool (zero_extend (m := 64) (addr_to_tag_addr a))).run s = .ok true s ∧
+        (PreSail.readBytes 16 a.toNat : SailM (BitVec 128 × Option Bool)).run s = .ok (v, o) s) := by
   cases paddr with | Physaddr waddr =>
-  intro s res s' ⟨hRs, hram⟩ hrun
+  intro s res s' hrun
   unfold write_ram at hrun
   dsimp only at hrun
   sail_step hrun => smw, s1, hsmw
@@ -1617,26 +1627,39 @@ theorem write_ram_tag_false_preserves_ramCapsPred {R : State → Prop} {P : Capa
   obtain ⟨hregs, hmem_eq, htags⟩ := writeTagRange_false_spec htag _ _ _ _ sm hmeta
   obtain ⟨_, hs'⟩ := pure_ok_iff.mp hrun
   rw [← hs']
-  refine ⟨⟨hR s sm hregs.symm hRs, ?_⟩, trivial⟩
-  intro a v o halign hrt_sm hrb_sm
+  refine ⟨hregs, fun a v o halign hrt_sm hrb_sm => ?_⟩
   obtain ⟨hrt_mid, hne_j⟩ := htags _ hrt_sm
   have hrt_s : (read_tag_bool (zero_extend (m := 64) (addr_to_tag_addr a))).run s = .ok true s :=
     htag.read_indep_regs_mem _ s s.regs mem' true hrt_mid
   have hdisj : ∀ i < 16, a.toNat + i < waddr.toNat ∨ waddr.toNat + width ≤ a.toNat + i := by
     intro i hi
-    apply Classical.byContradiction
-    intro hnot
-    have hoverlap : ∃ k, a.toNat ≤ k ∧ k < a.toNat + 16 ∧ waddr.toNat ≤ k ∧ k < waddr.toNat + width :=
-      ⟨a.toNat + i, by omega, by omega, by omega, by omega⟩
-    obtain ⟨j, hj0, hjstop, heq_tag⟩ :=
-      overlapping_aligned_slot_in_tag_range waddr a width hw_pos hw_bound halign hoverlap
-    exact hne_j j hj0 hjstop (congrArg (zero_extend (m := 64)) heq_tag)
+    rcases Nat.eq_zero_or_pos width with rfl | hw_pos
+    · omega
+    · apply Classical.byContradiction
+      intro hnot
+      have hoverlap : ∃ k, a.toNat ≤ k ∧ k < a.toNat + 16 ∧ waddr.toNat ≤ k ∧ k < waddr.toNat + width :=
+        ⟨a.toNat + i, by omega, by omega, by omega, by omega⟩
+      obtain ⟨j, hj0, hjstop, heq_tag⟩ :=
+        overlapping_aligned_slot_in_tag_range waddr a width hw_pos hw_bound halign hoverlap
+      exact hne_j j hj0 hjstop (congrArg (zero_extend (m := 64)) heq_tag)
   have hmem_agree : ∀ i < 16, sm.mem[a.toNat + i]? = s.mem[a.toNat + i]? := by
     intro i hi
     rw [hmem_eq]
     exact hkeep (a.toNat + i) (hdisj i hi)
   have hrb_s : (PreSail.readBytes 16 a.toNat : SailM (BitVec 128 × Option Bool)).run s = .ok (v, o) s :=
     (readBytes_congr 16 a.toNat sm s hmem_agree (v, o)).mp hrb_sm
+  exact ⟨hrt_s, hrb_s⟩
+
+/-- Any non-capability RAM write (`meta = false`, `0 < width ≤ 2^64 - 16`)
+    preserves `R ∧ RamCapsPred P` by clearing every overlapping 16-byte tag slot. -/
+theorem write_ram_tag_false_preserves_ramCapsPred {R : State → Prop} {P : Capability → Prop}
+    (hR : RegOnlyInv R) (htag : TagRamContract) (wk : write_kind) (paddr : physaddr) (width : Nat)
+    (_hw_pos : 0 < width) (hw_bound : width ≤ 2 ^ 64 - 16) (data : BitVec (8 * width)) :
+    PreservesInv (fun s => R s ∧ RamCapsPred P s) (write_ram wk paddr width data false) := by
+  intro s res s' ⟨hRs, hram⟩ hrun
+  obtain ⟨hregs, hslots⟩ := write_ram_tag_false_effect htag wk paddr width hw_bound data s res s' hrun
+  refine ⟨⟨hR s s' hregs.symm hRs, fun a v o halign hrt hrb => ?_⟩, trivial⟩
+  obtain ⟨hrt_s, hrb_s⟩ := hslots a v o halign hrt hrb
   exact hram a v o halign hrt_s hrb_s
 
 private theorem aligned_distinct_tag_ne (a b : BitVec 64)

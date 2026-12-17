@@ -85,6 +85,9 @@ private theorem stateEq_currentlyEnabled_aux :
 theorem stateEq_currentlyEnabled (ext : extension) : StateEq (currentlyEnabled ext) :=
   (stateEq_currentlyEnabled_aux (currentlyEnabled_measure ext).toNat).1 ext (Nat.le_refl _)
 
+theorem stateEq_virtual_memory_supported : StateEq (virtual_memory_supported ()) :=
+  (stateEq_currentlyEnabled_aux 3).2 (Nat.le_refl 3)
+
 theorem stateEq_feature_enabled_for_priv (p : Privilege) (m s : BitVec 1) :
     StateEq (feature_enabled_for_priv p m s) := by
   cases p with
