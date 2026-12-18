@@ -126,7 +126,7 @@ theorem buggy_jalr_odd_sentry_caught :
     rw [hset]; dsimp only; rw [set_next_pcc_eval s1 (b := 0) (t := 2 ^ 64) (by decide)]; rfl
   rcases (hspec (testAuth 0x1001#64) s0 0#12 (regidx.Regidx 1#5) (regidx.Regidx 0#5) s0 _ s2
     (testState_unprivInv 0x1001#64 rfl) hrun).1 Register.nextPCC escaped (regs_get_insert_self _ _ _) with
-      hhold | ⟨_, c_s, hcs, ht_cs, _, hbit0, _, hle_cs⟩
+      hhold | ⟨_, _, c_s, hcs, ht_cs, _, hbit0, _, hle_cs⟩
   · cases (testAuth_global_must_keep_sentry hhold rfl rfl).1
   · have hcs_g : c_s.g = 1#1 := (by decide : ∀ x : BitVec 1, (1#1 : BitVec 1).toNat ≤ x.toNat → x = 1#1) c_s.g (hle_cs rfl).2.2.2.2.2.1
     rw [(testAuth_global_must_keep_sentry hcs ht_cs hcs_g).2] at hbit0; cases hbit0

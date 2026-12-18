@@ -52,29 +52,30 @@ private def isPrivInstrSandbox : instruction → Bool
   | _ => false
 
 /-- Capability `v` is bounded by the unsealing of some tagged, 2-byte-aligned
-    sealed sentry `c1` in `Auth`. -/
+    sealed sentry `c1` in `Auth`, AND sits at that sentry's exact entry-point
+    address (`v.address = c1.address`, preventing mid-function gadget entry). -/
 def UnsealedSentryFrom (Auth : AuthoritySet) (v : Capability) : Prop :=
   ∃ c1, Auth.holds c1 ∧ c1.tag = true ∧ c1.sealed = true ∧
-    BitVec.access c1.address 0 = 0#1 ∧ capLeq v (unsealCap c1)
+    BitVec.access c1.address 0 = 0#1 ∧ v.address = c1.address ∧ capLeq v (unsealCap c1)
 
 /-- Post-`execute` state predicate with NO `hsentry` assumption: every register
     other than `nextPCC`, every privileged CSR, and every tagged RAM slot stays
     bounded by `Auth`, while `nextPCC` is either in `Auth` or an unsealed sentry
-    from `Auth`. -/
+    from `Auth` at its exact entry address with `nextPC = nextPCC.address`. -/
 def FullUnprivInvOrSentry (Auth : AuthoritySet) (s0 : State) (s' : State) : Prop :=
   (∀ (r : Register) (v : RegisterType r),
     s'.regs.get? r = some v →
     match r with
-    | .nextPCC => Auth.holds v ∨ UnsealedSentryFrom Auth v
+    | .nextPCC => Auth.holds v ∨ (UnsealedSentryFrom Auth v ∧ s'.regs.get? Register.nextPC = some v.address)
     | r => RegBoundedBy Auth r v) ∧
   StateCanonical s' ∧
   PrivCsrsEq s0 s' ∧
   RamCapsBounded Auth s'
 
 /-- Post-`tick_pc` sentry entry state: `PCC` (and `nextPCC`) may hold an unsealed
-    sentry from `Auth` (with `PCC` unsealed), while EVERY other register (all 31
-    GPRs, `DDC`, `UTIDC`), all 8 M/S privileged CSRs, and every tagged RAM slot
-    remain bounded by `Auth`. -/
+    sentry from `Auth` at its exact entry-point address `c1.address` (with `PCC`
+    unsealed), while EVERY other register (all 31 GPRs, `DDC`, `UTIDC`), all 8 M/S
+    privileged CSRs, and every tagged RAM slot remain bounded by `Auth`. -/
 def SentryEntryState (Auth : AuthoritySet) (s0 : State) (s' : State) : Prop :=
   (∀ (r : Register) (v : RegisterType r),
     s'.regs.get? r = some v →
@@ -160,9 +161,9 @@ private theorem execute_JALR_capmode_full_or_sentry (Auth : AuthoritySet) (s0 : 
   have hr := hor.1 r v hget
   cases r with
   | nextPCC =>
-    rcases hr with hauth | ⟨_, c1, hc1, htag, hseal, hbit0, _, hle⟩
+    rcases hr with hauth | ⟨_, hnpc, c1, hc1, htag1, hseal, hbit0, haddr, hle⟩
     · exact Or.inl hauth
-    · exact Or.inr ⟨c1, hc1, htag, hseal, hbit0, hle⟩
+    · exact Or.inr ⟨⟨c1, hc1, htag1, hseal, hbit0, haddr, hle⟩, hnpc⟩
   | _ => exact hr
 
 set_option maxHeartbeats 2000000 in
@@ -299,10 +300,10 @@ theorem tick_pc_or_sentry (Auth : AuthoritySet) (s0 : State) (htag : TagRamContr
   obtain ⟨hget_npcc, hs1⟩ := readReg_ok_elim h1
   rw [hs1] at hrun
   sail_step hrun => npc, s2, h2
-  obtain ⟨_, hs2⟩ := readReg_ok_elim h2
+  obtain ⟨hget_npc, hs2⟩ := readReg_ok_elim h2
   rw [hs2] at hrun
   sail_step hrun => pcc', s3, h3
-  have ⟨hs3, ⟨_, hle, _, huns, hcan_imp⟩, _⟩ := pureSail_setCapAddrChecked_full npcc npc false s pcc' s3 h3
+  have ⟨hs3, ⟨_, hle, haddr_pcc', huns, hcan_imp⟩, _⟩ := pureSail_setCapAddrChecked_full npcc npc false s pcc' s3 h3
   rw [hs3] at hrun
   sail_step hrun => _, s4, h4
   have hs4 := writeReg_ok_elim h4
@@ -321,9 +322,10 @@ theorem tick_pc_or_sentry (Auth : AuthoritySet) (s0 : State) (htag : TagRamContr
   have hnpcc_bound := h.1 Register.nextPCC npcc hget_npcc
   have hnpcc_can : CapCanonical npcc := h.2.1 Register.nextPCC npcc hget_npcc
   have hpcc'_bound : Auth.holds pcc' ∨ UnsealedSentryFrom Auth pcc' := by
-    rcases hnpcc_bound with hauth | ⟨c1, hc1, htag1, hseal1, hbit0, hle1⟩
+    rcases hnpcc_bound with hauth | ⟨⟨c1, hc1, htag1, hseal1, hbit0, haddr1, hle1⟩, hnpc_eq⟩
     · exact Or.inl (Auth.downward pcc' npcc hauth hle)
-    · exact Or.inr ⟨c1, hc1, htag1, hseal1, hbit0, capLeq_trans hle hle1⟩
+    · have hnpc_val : npc = npcc.address := Option.some.inj (hget_npc.symm.trans hnpc_eq)
+      exact Or.inr ⟨c1, hc1, htag1, hseal1, hbit0, (haddr_pcc'.trans hnpc_val).trans haddr1, capLeq_trans hle hle1⟩
   have hcan' : StateCanonical ({ { s with regs := s.regs.insert Register.PCC pcc' } with regs := (s.regs.insert Register.PCC pcc').insert Register.PC npc2 }) :=
     regPredInv_insert (regPredInv_insert h.2.1 Register.PCC pcc' (hcan_imp hnpcc_can)) Register.PC npc2 trivial
   refine ⟨fun r v hget => ?_, hcan', fun r hpriv => ?_, fun addr bytes tagOpt halign htr hrb => ?_⟩
@@ -338,7 +340,7 @@ theorem tick_pc_or_sentry (Auth : AuthoritySet) (s0 : State) (htag : TagRamContr
       · have hr := h.1 r v hget
         cases r with
         | PCC => exact ⟨Or.inl hr.1, hr.2⟩
-        | nextPCC => exact hr
+        | nextPCC => exact hr.elim Or.inl (fun h' => Or.inr h'.1)
         | _ => exact hr
   · have hne1 : (Register.PC == r) = false := by cases r <;> simp [isPrivCapCsr] at hpriv ⊢
     have hne2 : (Register.PCC == r) = false := by cases r <;> simp [isPrivCapCsr] at hpriv ⊢
