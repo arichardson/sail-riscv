@@ -59,7 +59,7 @@ jobs:
         run: |
           eval $(opam config env)
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -G Ninja
-          cmake --build build/ --target generated_lean_rv64d generated_lean_executable_rv64d
+          cmake --build build/ --target generated_lean_rv64d generated_lean_rv32d generated_lean_executable_rv64d
 
       - name: Restore cached .lake directory
         id: cache-lake-restore
@@ -67,7 +67,10 @@ jobs:
         with:
           path: |
             build/model/Lean_RV64D/.lake
+            build/model/Lean_RV32D/.lake
             build/model/Lean_RV64D_executable/.lake
+            lean_proofs/.lake
+            lean_proofs_rv32/.lake
           key: ${{ matrix.os }}-${{ matrix.version }}
 
       - name: Use Lean to build the model and report errors
@@ -76,11 +79,32 @@ jobs:
           lake update
           lake build
 
+      - name: Build Lean RV32D model
+        run: |
+          cd build/model/Lean_RV32D/
+          lake update
+          lake build
+
+      - name: Run RV64D CHERI security proofs and regression tests
+        run: |
+          cd lean_proofs/
+          lake update
+          ./tests/test_bug_detection.sh
+
+      - name: Run RV32D CHERI security proofs and regression tests
+        run: |
+          cd lean_proofs_rv32/
+          lake update
+          ./tests/test_rv32.sh
+
       - name: Save cached .lake directory
         id: cache-lake-save
         uses: actions/cache/save@v4
         with:
           path: |
             build/model/Lean_RV64D/.lake
+            build/model/Lean_RV32D/.lake
             build/model/Lean_RV64D_executable/.lake
+            lean_proofs/.lake
+            lean_proofs_rv32/.lake
           key: ${{ steps.cache-lake-restore.outputs.cache-primary-key }}
