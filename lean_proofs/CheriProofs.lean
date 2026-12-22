@@ -20,3 +20,6 @@ import CheriProofs.NotXret
 import CheriProofs.CsrAndTraps
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
+import CheriProofs.NoMalformedTag
+import CheriProofs.CapMonotonicity
+import CheriProofs.SentryDiscipline

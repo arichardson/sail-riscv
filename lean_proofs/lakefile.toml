@@ -14,4 +14,8 @@ name = "Tests"
 srcDir = "tests"
 roots = [
   "TestCompression",
+  "TestCommon",
+  "TestNoMalformedTag",
+  "TestCapMonotonicity",
+  "TestSentryDiscipline",
 ]
