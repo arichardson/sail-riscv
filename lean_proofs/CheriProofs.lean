@@ -9,3 +9,9 @@ import CheriProofs.StateTransitions
 import CheriProofs.RamAndContracts
 import CheriProofs.MemorySubsystem
 import CheriProofs.MemorySafety
+import CheriProofs.Monotonicity
+import CheriProofs.NonCapEffect
+import CheriProofs.CtrlEffect
+import CheriProofs.NonCapAuto
+import CheriProofs.AllInstructions
+import CheriProofs.NotXret
