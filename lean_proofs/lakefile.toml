@@ -22,4 +22,6 @@ roots = [
   "TestAsrAndCsrIsolation",
   "TestLoadStoreAndPte",
   "TestYbldSpec",
+  "TestStepAndDecode",
+  "TestLocalCapNonLeakage",
 ]

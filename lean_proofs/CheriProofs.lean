@@ -28,3 +28,5 @@ import CheriProofs.LoadStoreAndPte
 import CheriProofs.VmemAndPte
 import CheriProofs.RvyGatingAndExactSpecs
 import CheriProofs.YbldSpec
+import CheriProofs.StepAndDecode
+import CheriProofs.LocalCapNonLeakage
