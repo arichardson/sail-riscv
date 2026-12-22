@@ -1,0 +1,342 @@
+# CHERI-Alliance Sail RISC-V Security Proofs (Lean 4)
+
+This standalone Lean 4 project formalizes the core architectural security properties
+of the **CHERI-Alliance Sail RISC-V (RV64D)** model (`Lean_RV64D`), reproducing and
+extending the headline theorems from the landmark CHERI formal verification publications:
+
+- **CHERI-MIPS (IEEE S&P 2020)** — Nienhuis et al., _"Rigorous Engineering for Hardware Security: Formal Modelling and Proof in the CHERI Design and Implementation Process"_
+- **Arm Morello (ESOP 2022)** — Bauereiss et al., _"Verified Security for the Morello Capability-Enhanced Prototype Arm Architecture"_ (`CTSRD-CHERI/sail-morello-proofs`)
+
+Every theorem is proved **directly against the Sail-generated Lean 4 model** (`Lean_RV64D`,
+generated from the CHERI-Alliance Sail sources with zero hand-translated models, zero
+`sorry`s, and zero user-declared axioms in `CheriProofs/` or `tests/Test*.lean`).
+See **Explicit Assumptions & Scope** below for the exact trusted computing base
+(including Sail's extern stubs and Lean 4's compiled `bv_decide` LRAT checker).
+
+---
+
+## Verified Security Properties (One File per Property Family)
+
+Each distinct security property lives in its own proof file under `CheriProofs/`,
+paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
+
+| #   | Property                                            | Proof Module(s)                          | Main Theorem(s)                                                                                                  | Regression Test Suite                                                                |
+| --- | --------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 1   | **Closed-Loop No Tagged Malformed / Reserved Bits** | `CheriProofs/NoMalformedTag.lean`        | `cheri_no_tagged_malformed_or_reserved_without_mem_fault`, `cheri_malformed_or_reserved_tag_implies_mem_fault`, `execute_all_well_formed` | `tests/TestNoMalformedTag.lean`, `tests/negative/TestNoMalformedTagBugRejected.lean` |
+| 2   | **Full-ISA Capability Monotonicity & CSR Isolation** | `CheriProofs/CapMonotonicity.lean`       | `execute_all_monotonicity`, `execute_all_user_step_monotonicity` (all 386 opcodes in `execute`)                  | `tests/TestCapMonotonicity.lean`, `tests/negative/TestCapMonotonicityBugRejected.lean` |
+| 3   | **JALR Sentry Invocation Discipline**               | `CheriProofs/SentryDiscipline.lean`      | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`, no `hsentry` assumption), `execute_JALR_capmode_nonzero_imm_unpriv` | `tests/TestSentryDiscipline.lean`, `tests/negative/TestJalrBugRejected.lean`         |
+| 4   | **Memory Access Authorization, CBO, & Fetch Bounds** | `CheriProofs/MemorySafety.lean`, `CheriProofs/MemAndFetchSafety.lean` | `cheri_mem_access_authorised`, `ext_data_get_addr_valid_spec`, `fetch_rvc_or_base_requires_pcc_bounds`           | `tests/TestMemAndFetchSafety.lean`                                                   |
+| 5   | **`PCC.ASR` Enforcement & Trap / xRET Safety**      | `CheriProofs/AsrEnforcement.lean`, `CheriProofs/CsrAndTraps.lean`, `CheriProofs/TrapAndXret.lean` | `check_CSR_ASR_iff`, `execute_CSRReg_without_asr_illegal`, `execute_MRET_without_asr_illegal`, `execute_SRET_without_asr_illegal`, `execute_CBO_INVAL_without_asr_illegal`, `prepare_trap_vector_wf`, `prepare_xret_target_wf` | `tests/TestAsrAndCsrIsolation.lean`, `tests/negative/TestAsrBugRejected.lean`        |
+| 6   | **Capability Load/Store (`C`/`LG`/`LM`/`SL`) & CHERI PTEs (`Svade` + `Svadu`)** | `CheriProofs/LoadStoreAndPte.lean`, `CheriProofs/VmemAndPte.lean` | `execute_LoadCapImm_no_C_no_tag`/`_no_LG`/`_no_LM`, `execute_StoreCapImm_no_C_no_tag`, `pte_permission_ok_YRGE0_spec`/`_YRGE1_spec`, `update_pte_svade_spec`, `update_pte_svadu_spec`, `translate_TLB_hit_svade_*`, `translate_TLB_hit_svadu_yd0_updates_pte_and_tlb` | `tests/TestLoadStoreAndPte.lean`                                                     |
+| 7   | **RVY Gating, Exact Specs (`YAMASK`), & Compression** | `CheriProofs/RvyGatingAndExactSpecs.lean`, `CheriProofs/Compression.lean` | `currentlyEnabled_Y_spec`, `cheri_registers_enabled_spec`, `legalize_menvcfg_Y_bit`, `legalize_senvcfg_Y_bit`, `setCapBounds_contains_requested_range`, `setCapBounds_exact_iff_bounds_eq`, `execute_YAMASK_spec` | `tests/TestCompression.lean`                                                         |
+| 8   | **Exact `YBLD` Specification & Edge Cases**         | `CheriProofs/YbldSpec.lean`, `CheriProofs/RvyGatingAndExactSpecs.lean` | `execute_YBLD_tag_iff` (`YbldSpec.lean`), `execute_YBLD_spec` (`RvyGatingAndExactSpecs.lean`)                    | `tests/TestYbldSpec.lean`                                                            |
+| 9   | **Full `fetch` → `decode` → `execute` (`try_step`) & Decode Gating** | `CheriProofs/StepAndDecode.lean` | `ext_decode_int_ptr_mode`, `ext_decode_cap_ptr_mode`, `execute_NOT_CAPMODE_unreachable`, `run_hart_active_full_wf`, `try_step_full_wf`, `try_step_trace_full_wf`, `run_hart_active_unpriv_monotonicity` | `tests/TestStepAndDecode.lean`                                                       |
+| 10  | **Full-ISA Local-Capability (`G`/`SL`) Non-Leakage** | `CheriProofs/LocalCapNonLeakage.lean`, `CheriProofs/Sandboxing.lean` | `execute_all_preserves_ramGlobalOn`, `execute_all_local_cap_non_leakage`, `try_step_user_preserves_ramGlobalOn`, `user_sandbox_local_non_leakage`, `user_sandbox_no_SL_ram_global`, `try_step_supervisor_preserves_ramGlobalOn`, `supervisor_sandbox_local_non_leakage`, `supervisor_sandbox_no_SL_ram_global` | `tests/TestLocalCapNonLeakage.lean`, `tests/TestSandboxing.lean`                     |
+| 11  | **Concrete U-Mode & S-Mode (No `ASR`) Region-Scoped Sandboxing & Vmem** | `CheriProofs/CtrlAndMemSafety.lean`, `CheriProofs/VmemIsolation.lean`, `CheriProofs/Sandboxing.lean` | `execute_all_non_priv_non_cap_non_sfence_regionCtrlRel`, `flush_TLB_preserves_ctrl_mem_tlbSubset`, `translateAddr_sound_of_vmemInv`, `try_step_user_sandbox_trichotomy`, `try_step_user_no_asr_preserves_utidc`, `try_step_user_trace_until_exit`, `user_sandbox_bare_trace_until_exit`, `user_sandbox_isolation_trace`, `try_step_supervisor_sandbox_trichotomy`, `try_step_supervisor_trace_until_exit`, `supervisor_sandbox_bare_trace_until_exit`, `supervisor_sandbox_isolation_trace` | `tests/TestSandboxing.lean`, `tests/TestAxiomsAndStatements.lean` |
+| 12  | **RV32 64-Bit Capability Codec & Compression**      | `../lean_proofs_rv32/CheriProofsRV32/`   | `legalizePermsAndMode_32_encodable`/`_idempotent`/`_monotonic`, `ap_p_encdec_32_roundtrip`, `metadata_decode_canonical32`, `metadata_roundtrip_rv32`, `setCapBounds_rv32_preserves_fields` | `../lean_proofs_rv32/tests/TestRV32.lean`                                            |
+
+### What Each Property Means in Plain English
+
+1. **Closed-Loop Absence of Tagged Malformed or Reserved-Bit Capabilities (`NoMalformedTag.lean`)**:
+   Starting from any well-formed state (`FullWellFormed := StateWellFormed ∧ RamCapsWellFormed`),
+   across any finite trace of `CheriSystemOp` — **any** instruction `instr : LeanRV64D.instruction`
+   executed through Sail's top-level `execute` (all 386 RV64GCBVK + Zicond + Zicbo + Zicsr + Zfh + Zfa
+   + Zb* + CHERI opcodes, including `MRET`/`SRET`/`CSR*`), `tick_pc`, arbitrary integer writes
+   (`wX_bits`), `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET transitions, arbitrary non-capability
+   RAM data writes (`write_ram ... false`, which clear every overlapping 16-byte tag slot), and
+   well-formed capability RAM writes (`write_ram ... true`):
+   no tagged capability in **any** of the 43 architectural capability registers **or any** 16-byte
+   aligned RAM slot can ever have non-zero `reserved_0`, non-zero `reserved_1`, malformed permissions,
+   or malformed bounds — unless the memory/platform contracts fail (`¬ (TagRamContract ∧ PlatformExterns)`).
+   `NoMalformedTag.lean` also proves input-agnostic destination well-formedness (`DestCapWF`) for
+   `YSEALE`, `YMODEW`, `YPERMC`, `YADDRW`, and `YHIW`.
+   `tests/TestNoMalformedTag.lean` includes a tightness witness (`corrupted_ram_slot_exposes_reserved_bits_tag`)
+   confirming that a corrupted tag bit on non-zero `reserved_0` bytes in RAM genuinely surfaces through
+   `read_ram` → `bitsToCap`.
+
+2. **Full-ISA Closed-Loop Capability Monotonicity & Privileged CSR Isolation (`CapMonotonicity.lean`)**:
+   Quantifying directly over Sail's top-level `execute (instr : instruction)` (covering **all 386
+   constructors** of `LeanRV64D.instruction` with zero hand-maintained opcode exclusion list):
+   given any initial downward-closed authority set `Auth` whose tagged capabilities do not grant
+   `ASR` (`AuthHasNoASR Auth`), starting from any canonical state whose 35 U-mode-readable
+   capability registers (`x1`–`x31`, `PCC` unsealed, `nextPCC`, `ddc`, `utidc`), privilege-readable
+   `*tidc` CSRs (`ReadableTidcBounded Auth s`), and all tagged 16-byte RAM slots are bounded by `Auth`,
+   no single step (`execute_all_monotonicity`, `execute_all_user_step_monotonicity`) of **any**
+   RV64GCBVK + CHERI instruction can forge a tag, widen `[base, top]` bounds, gain permissions,
+   mutate a sealed capability's address/permissions/bounds, break `StateCanonical`, or modify any
+   of the 8 M/S-mode privileged capability CSRs (`PrivCsrsEq s0`) — in registers OR in RAM.
+   In U-mode (`execute_all_user_step_monotonicity`), `check_CSR_priv` blocks reads of `mtidc`/`stidc`,
+   so `ReadableTidcBounded Auth s` holds trivially with zero assumption on kernel `mtidc`/`stidc`.
+   Multi-step traces over Sail's `try_step` (including hardware interrupts, fetch faults, and traps)
+   are proved in `CheriProofs/Sandboxing.lean`.
+   All 335 non-capability instructions are proved automatically via `NonCapEffect` + `NonCapAuto`,
+   and CHERI Concentrate floating-point bounds compression monotonicity (`setCapBounds_monotonic_canonical`)
+   is **proved directly in Lean** (`CheriProofs/Compression.lean`) with zero compression assumptions.
+
+3. **JALR Sentry Invocation Discipline (`SentryDiscipline.lean`)**:
+   With no `hsentry` assumption on `Auth`, `cheri_jalr_sentry_discipline` proves `JALR_capmode`
+   keeps every GPR and `ddc` inside `Auth` and can only install an unsealed sentry into `nextPCC`
+   when `imm = 0`, `rs1.address[0] = 0`, and `nextPCC.address` equals the sentry's exact unchanged address.
+
+4. **Memory Access Authorization, CBO, Fetch, & RAM Tag Semantics (`MemorySafety.lean`, `MemAndFetchSafety.lean`, `MemorySubsystem.lean`)**:
+   - Before any capability load, store, or AMO translates an address or touches memory,
+     `cheri_mem_access_authorised` guarantees the authorizing capability is tagged, non-malformed,
+     unsealed, permitted (`R`, `W`, or both), in-bounds over `[vaddr, vaddr + cap_size)`, and
+     16-byte aligned.
+   - `ext_data_get_addr_valid_spec` gives a complete specification across all 6 valid data/cache
+     `AccessType`s (including zero-length CBO rejection, `anyByteInCapBounds` for `CBO.CLEAN`/`FLUSH`,
+     and full `inCapBounds` for `CBO.INVAL`/`ZERO`).
+   - `fetch_rvc_or_base_requires_pcc_bounds` verifies instruction fetch bounds against the same
+     executing `PCC` and state `s` (both `[pc, pc+2)` for 16-bit RVC and `[pc+2, pc+4)` for
+     32-bit instructions).
+   - `ReadRAM_Meta_true_iff`, `WriteRAM_Meta_tag_true_aligned_eval`, and `WriteRAM_Meta_tag_false_eval`
+     verify exact 16-byte alignment, taggability checks, and tag-clearing semantics.
+
+5. **`PCC.ASR` Enforcement & Trap / xRET Safety (`AsrEnforcement.lean`, `CsrAndTraps.lean`, `TrapAndXret.lean`)**:
+   - `check_CSR_ASR_iff` verifies all 4 CSR classes (`utidc`/`stidc`/`mtidc` writes vs reads,
+     non-User CSRs, and other User CSRs); `execute_CSRReg_without_asr_illegal`,
+     `execute_CSRImm_without_asr_illegal`, `execute_MRET_without_asr_illegal`,
+     `execute_SRET_without_asr_illegal`, and `execute_CBO_INVAL_without_asr_illegal` enforce
+     `Illegal_Instruction` without state changes when `PCC.ASR = false`, while confirming
+     per-spec ASR independence for `WFI` and `SFENCE.VMA`/`SINVAL.VMA`.
+   - All 10 YLEN CSR writes (`write_ylen_csr`, `write_ylen_csr_with_xlen`), `set_mtvec*`/`set_stvec*`,
+     `prepare_trap_vector`, `handle_trap_extension`, `handle_nmi_extension`, `prepare_xret_target`,
+     and `tick_pc`/`force_pc` (`PcPccCoupled`) preserve well-formedness and authority bounds.
+
+6. **Capability Load/Store Permissions (`C`, `LG`, `LM`, `SL`), CHERI PTEs, & `Vmem` (`LoadStoreAndPte.lean`, `VmemAndPte.lean`)**:
+   - End-to-end proofs for `LY`, `LR.Y`, `AMOSWAP.Y` (including trap-before-write ordering), `SY`,
+     `SC.Y`, and compressed variants.
+   - Complete `YRGE = 0` / `YRGE = 1` PTE permission/update/exception specs and `translate_TLB_hit`
+     proofs for **both Svade (`dirty_update = false`) and Svadu (`dirty_update = true`)**,
+     including the formal witness (`bug_svade_yd0_with_d0_raises_samo_page_fault_not_cheri_st`)
+     of the Svade `pte.YD = 0` + `pte.D = 0` fault-priority bug in `model/cheri/cheri_vmem_pte_ext.sail`.
+
+7. **RVY Extension Gating & Exact Instruction/Metadata Specs (`RvyGatingAndExactSpecs.lean`)**:
+   Verifies `misa.Y` / `menvcfg.Y` / `senvcfg.Y` legalization and gating (`currentlyEnabled_Y_spec`,
+   `cheri_registers_enabled_spec`, `ext_allow_disable_Y_requires_all_six_root`, `legalize_misa_blocks_disable_Y`,
+   `legalize_menvcfg_Y_bit`, `legalize_senvcfg_Y_bit`, `ext_xstatus_yrg_roundtrip`), permission
+   legalization algebra, exact specs for `YHIW`/`YBLD`/`YUNSEALS`/`YSS`/`YMODEW`/`YPERMC`/`YBNDSW`/`YBNDSRW`,
+   and lossless `capToMetadataBits` ∘ `bitsToCap` roundtrips.
+
+---
+
+## Module Structure
+
+### `CheriProofs` Library (33 Pure Proof Modules)
+
+- **Layer 1 — Foundations & Pure Capability Algebra**:
+  - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
+    `CapRegsEq`, `ModeRegsEq`, Hoare judgment hierarchy (`PureSail`, `StateEq`, `PreservesRegs`,
+    `PreservesInv`, `Hoare`), monadic stepping tactics (`sail_step`), and generic `IntRange` /
+    terminating-loop induction helpers (`intRange_forIn'_rel`, `forIn_loop_terminating_rel`,
+    `sailME_forIn_loop_post`).
+  - `CheriProofs/Authority.lean`: Authority preorder `capLeq`, `AuthoritySet` / `derivableFrom`,
+    `PccNotSealed`, `StateBoundedBy`, `PrivCsrsEq` (8 M/S-mode CSRs), `ReadableTidcBounded`, and
+    `UnprivInv Auth s0`.
+  - `CheriProofs/CapOps.lean`: Pure capability operation proofs (`PureSail`), exhaustive 9-bit RV64
+    permission legalization/encoding (including `legalizePermsAndMode_64_rules` and
+    `getCapPermsLegalized_malformed_zero`), well-formedness, `CapCanonical` preservation, and
+    `capLeq` monotonicity.
+  - `CheriProofs/Compression.lean`: Direct Lean proof of CHERI Concentrate floating-point bounds
+    compression monotonicity (`setCapBounds_monotonic_canonical`) and `bitsToCap ∘ capToBits` roundtrip.
+  - `CheriProofs/StateTransitions.lean`: Universal `stateEq_currentlyEnabled`, `UnprivCapInv`,
+    GPR/PC/PCC transitions, and `get_cheri_mode_cap_addr`.
+- **Layer 2 — Memory Subsystem, Per-Instruction Lemmas, & Full-ISA Dispatch Engine**:
+  - `CheriProofs/RamAndContracts.lean`: Concrete byte RAM, tag metadata (`__ReadRAM_Meta`/`__WriteRAM_Meta`),
+    control-register / TLB / RAM-region predicates (`CtrlRegsEq`, `TlbEq`, `TlbSubset`,
+    `MemTagsEqOutside`), `TagRamContract` / `PlatformExterns`, `StateEq` proofs for PMP/PMA/MMIO/vmem,
+    and `mmio_write` capability-state preservation.
+  - `CheriProofs/MemorySubsystem.lean`: Closed-loop `RamCapsPredOn` preservation across
+    `read_ram`/`write_ram`/`mem_read_cap`/`mem_write_cap`, mode-independent (`Svade` + `Svadu`)
+    `translateAddr` preservation, `mmio_write` `TlbEq`, Svade `StateEq` translation proofs, and
+    region-safe RAM writes.
+  - `CheriProofs/MemorySafety.lean`: `CapMemAuthorised`, `cheri_mem_access_authorised`, `UnprivMemInv`,
+    and unified `UnprivCapInv` proofs for all 9 capability memory instructions.
+  - `CheriProofs/Monotonicity.lean`: Per-instruction well-formedness and monotonicity lemmas for all
+    unprivileged CHERI instructions (discharging bounds narrowing via `Compression`).
+  - `CheriProofs/NonCapEffect.lean`: Fast-path relational effect predicate (`NonCapRel` / `NonCapRelME`),
+    Sail primitive lemmas, and single-pass bridges to `FullWellFormed` and `FullUnprivInv(On)`.
+  - `CheriProofs/CtrlEffect.lean`: Control-preserving effect predicate (`PureCtrlStep`, `PureCtrlRel`,
+    `PureCtrlRelME`) and proofs for `dirty_fd_context`, `dirty_v_context`, `mmio_write`, and
+    `vmem_read` under Svade.
+  - `CheriProofs/NonCapAuto.lean`: Syntax-directed, zero-backtracking, bottom-up memoized Lean 4
+    metaprogram (`noncap_auto`, `pure_ctrl_auto`, `derive_noncap`, `derive_noncap_execute`,
+    `derive_pure_ctrl_execute`) with fail-closed blacklists over capability/control/RAM operations.
+  - `CheriProofs/AllInstructions.lean`: Shared `derive_noncap_execute` cache, `UnprivStepCtx`,
+    `UnprivNoSentryCtx`, and O(1) `dispatch_execute_o1` / `dispatch_execute_no_sentry_o1` dispatchers.
+  - `CheriProofs/NotXret.lean`: Lightweight `PostSail` / `PostSailME` combinators and the
+    zero-assumption proof `execute_not_xret_trap` across all 386 instructions.
+- **Layer 3 — Distinct Security Property Proof Files**:
+  - `CheriProofs/CsrAndTraps.lean`: `AllCapInv` proofs for all 10 YLEN CSRs, `mtvec`/`stvec`,
+    `prepare_trap_vector`, and `mepc`/`sepc`.
+  - `CheriProofs/AsrEnforcement.lean`: `ASR` enforcement across CSRs, `MRET`/`SRET`, `CBO.INVAL`,
+    and per-spec ASR independence of `WFI` and `SFENCE.VMA`/`SINVAL.VMA`.
+  - `CheriProofs/TrapAndXret.lean`: `handle_trap_extension`, `handle_nmi_extension`,
+    `prepare_xret_target`, `legalize_tvec_y` sealed-tag clearing, and `PcPccCoupled`.
+  - `CheriProofs/NoMalformedTag.lean`: Full-ISA well-formedness (`execute_all_well_formed`),
+    closed-loop no-malformed/reserved-tag theorems over `CheriSystemOp`, and input-agnostic `DestCapWF`.
+  - `CheriProofs/CapMonotonicity.lean`: Full-ISA 386-instruction single-step capability monotonicity
+    and privileged CSR isolation (`execute_all_monotonicity`, `execute_all_user_step_monotonicity`).
+  - `CheriProofs/SentryDiscipline.lean`: Single-step `JALR_capmode` sentry invocation discipline
+    (`cheri_jalr_sentry_discipline`, no `hsentry` assumption).
+  - `CheriProofs/MemAndFetchSafety.lean`: Complete 6-arm `ext_data_get_addr` spec, zero-length CBO
+    rejection, instruction fetch bounds (`cheri_fetch_addr_check_ok_spec`,
+    `fetch_rvc_or_base_requires_pcc_bounds`), and `SC.Y` (`execute_StoreCondCap`) specs.
+  - `CheriProofs/LoadStoreAndPte.lean`: `C`/`LG`/`LM`/`SL` load/store enforcement and
+    `AMOSwapCap` trap-before-write ordering.
+  - `CheriProofs/VmemAndPte.lean`: Complete CHERI PTE `YRGE = 0`/`1` specs, Svade/Svadu
+    `update_pte` bit-level specs, `translate_TLB_hit` proofs, VATP fault priorities,
+    exhaustive `translationException` specs, and the Svade `pte.YD = 0` + `pte.D = 0` bug witness.
+  - `CheriProofs/RvyGatingAndExactSpecs.lean`: RVY extension gating, `misa`/`menvcfg`/`senvcfg`
+    legalization, exact instruction semantics, and metadata encoding roundtrips.
+  - `CheriProofs/YbldSpec.lean`: Complete field-level `YBLD` tag condition (`execute_YBLD_tag_iff`).
+  - `CheriProofs/StepAndDecode.lean`: Decode gating (`ext_decode*`), exact `run_hart_waiting_spec`,
+    and full `run_hart_active` / `try_step` well-formedness, `try_step_trace_full_wf`, and
+    retiring-step monotonicity.
+  - `CheriProofs/LocalCapNonLeakage.lean`: Single-step full-ISA local-capability (`G`/`SL`)
+    non-leakage on shared RAM (`execute_all_preserves_ramGlobalOn`, `execute_all_local_cap_non_leakage`).
+  - `CheriProofs/CtrlAndMemSafety.lean`: `RegionCtrlStep`/`RegionCtrlRel`, `tryStepPostTick`,
+    control-CSR preservation (`CtrlRegsEq`, `MstatusCtrlEq`), raw byte+tag RAM isolation
+    (`MemTagsEqOutside`), `execute_all_non_priv_non_cap_non_sfence_regionCtrlRel`, and
+    `flush_TLB_preserves_ctrl_mem_tlbSubset`.
+  - `CheriProofs/VmemCongruence.lean`: Initial virtual-memory safety predicates (`InitialVmemSafe`,
+    `InitialSharedVmemSafe`), `mstatus`/`CtrlRegsEq` congruence helpers, and PMP/PMA/CLINT/MMIO/PTE/
+    `pt_walk` congruence proofs under Svade.
+  - `CheriProofs/VmemIsolation.lean`: Main `translateAddr` congruence and sub-page soundness theorems
+    (`initialVmemSafe_of_bare`, `translateAddr_matches_s0_or_emptyTlb`,
+    `translateAddr_same_page_offset`, `translateAddr_subpage_bytes_sound`,
+    `translateAddr_sound_of_vmemInv`).
+  - `CheriProofs/SandboxCore.lean`: `CoreSandboxInv`, `UserSandboxInv`, `TrapStablePrivCsrs`,
+    sentry-jump predicates, region-scoped capability/CHERI/U-mode privileged proofs, and `tick_pc`
+    / post-tick helpers.
+  - `CheriProofs/SandboxTraps.lean`: `TrapEntryStateOn`, `PreTrapState`, and trap-handler lifting
+    theorems over Sail's `try_step` tail.
+  - `CheriProofs/Sandboxing.lean`: Direct `try_step` region-scoped sandboxing and local-capability
+    non-leakage without `hsentry` for U-mode (`try_step_user_sandbox_trichotomy`,
+    `try_step_user_no_asr_preserves_utidc`, `try_step_user_trace_until_exit`,
+    `user_sandbox_bare_trace_until_exit`, `user_sandbox_isolation_trace`,
+    `try_step_user_preserves_ramGlobalOn`, `user_sandbox_local_non_leakage`,
+    `user_sandbox_no_SL_ram_global`) and S-mode without `PCC.ASR` (`SupervisorSandboxInv`,
+    `try_step_supervisor_sandbox_trichotomy`, `try_step_supervisor_trace_until_exit`,
+    `supervisor_sandbox_bare_trace_until_exit`, `supervisor_sandbox_isolation_trace`,
+    `try_step_supervisor_preserves_ramGlobalOn`, `supervisor_sandbox_local_non_leakage`,
+    `supervisor_sandbox_no_SL_ram_global`).
+
+### `Tests` Library (`tests/Test*.lean`) & Negative Rejection Tests (`tests/negative/`)
+
+- `tests/TestCommon.lean`: Shared exploit fixtures and symbolic evaluation helpers.
+- `tests/TestCapMonotonicity.lean`: Bug-injection counterexamples (`YADDRW`, `YSEALE`, `YMODEW`,
+  `getCapPermsLegalized`, `legalizePermsAndMode_64`) and non-vacuity witnesses
+  (`headline_theorems_non_vacuous`, `full_isa_monotonicity_non_vacuous`).
+- `tests/TestNoMalformedTag.lean`: `YHIW` tag-forging bug injection, RAM corruption tightness
+  witness (`corrupted_ram_slot_exposes_reserved_bits_tag`), and hardware-contract consistency
+  witness (`tagRamContract_consistent`).
+- `tests/TestSentryDiscipline.lean`: `JALR_capmode` bug injections (missing `setCapAddrChecked`,
+  missing odd-address check, missing `imm == 0` check, non-zero offset entry address check).
+- `tests/TestMemAndFetchSafety.lean`: Zero-length CBO bug, missing tag check in
+  `cap_mem_standard_errors`, and missing `canX` check in `cheri_fetch_addr_check`.
+- `tests/TestAsrAndCsrIsolation.lean`: Missing `ASR` check on `utidc` writes in `check_CSR_ASR`,
+  missing `ASR` check in `execute_MRET`, and the real `mtvec` range-check witness.
+- `tests/TestLoadStoreAndPte.lean`: Missing `C`/`LG`/`LM` checks, `pte.Y = 0` clear bug,
+  `AMOSWAP.Y` `else if` bug, Svade `YD = 0 + D = 0` bug witness, and Svadu missing `YD` update
+  bug injection.
+- `tests/TestYbldSpec.lean`, `tests/TestCompression.lean`, `tests/TestStepAndDecode.lean`,
+  `tests/TestLocalCapNonLeakage.lean`, `tests/TestVmemIsolation.lean`, `tests/TestSandboxing.lean`:
+  Property-specific tests (including Bare and 3-level Sv39 witnesses and the corrupted-PTE
+  counterexample in `TestVmemIsolation.lean`, and the concrete U-mode `try_step` fetch-fault
+  witness, S-mode `SFENCE.VMA` without `ASR`, and S-mode `csrw satp, x0` counterexample with `ASR`
+  in `TestSandboxing.lean`).
+- `tests/TestAxiomsAndStatements.lean`: Automated `Lean.collectAxioms` trust-boundary allowlist
+  and exact statement pinning (`example : <type> := <theorem>`) for all 32 headline theorems.
+- `tests/negative/Test*BugRejected.lean`: Compile-failure regression tests verifying Lean
+  rejects proof attempts on buggy implementations (`TestJalrBugRejected`,
+  `TestCapMonotonicityBugRejected`, `TestNoMalformedTagBugRejected`, `TestAsrBugRejected`).
+
+---
+
+## Explicit Assumptions & Scope
+
+Following Morello (ESOP 2022), all hardware assumptions are stated explicitly as Lean `structure`
+parameters rather than user-declared axioms in `CheriProofs/`:
+
+1. **Trusted Computing Base (TCB)**:
+   - Lean 4's kernel and standard three axioms (`propext`, `Classical.choice`, `Quot.sound`).
+   - Sail-generated external data declarations in `LeanRV64D/RiscvExtras.lean` (e.g.
+     `read_tag_bool`, `write_tag_bool`, reservation/HTIF/float stubs); none of the `Prop`-valued
+     `RiscvExtras` axioms (`sys_pmp_count_ok`, `sys_pmp_grain_ok`) are used.
+   - Lean 4's compiled `bv_decide` LRAT certificate checker (`_native.bv_decide.ax_*`), which is
+     trusted (not kernel-checked) for the bitvector lemmas that invoke `bv_decide`.
+2. **Exact external hardware boundary (`MemorySubsystem.lean`)**:
+   Sail's Lean backend leaves `SequentialState.tags : Unit` abstract and declares 6 uninterpreted
+   external functions in `LeanRV64D/RiscvExtras.lean` reachable during ISA execution:
+   - **`TagRamContract`**: 5-law fault-free contract for `read_tag_bool` / `write_tag_bool`
+     (constraining `.ok` results).
+   - **`PlatformExterns`**: `PreservesCapState` contract for `load_reservation`, `cancel_reservation`,
+     `plat_term_write` (at `BitVec 8`), and `get_16_random_bits` (Zkr `seed` CSR).
+   - Every Sail-defined memory-subsystem function (`pmpCheck`, `pmaCheck`, `within_clint`,
+     `mmio_read`, `mmio_write`, `read_ram`, `write_ram`, `mem_read_cap`, `mem_write_cap`,
+     `read_pte`, `write_pte`, `pt_walk`, `update_pte`, `write_TLB`, `add_to_TLB`, `translateAddr`)
+     is **proved directly**, not assumed.
+   - `TestNoMalformedTag.tagRamContract_consistent` proves `TagRamContract` and `PlatformExterns` are
+     jointly satisfiable on `State`, and `TestCapMonotonicity.headline_theorems_non_vacuous` /
+     `full_isa_monotonicity_non_vacuous` exhibit concrete initial states and succeeding traces
+     (including real RV64I `ADDI` and CHERI `YADDI` through `execute`).
+3. **Model configuration & scope notes**:
+   - **RV64D, single-hart, sequential, `.ok` paths**: All full-ISA proofs target single-hart
+     sequential `LeanRV64D` and quantify over terminating `.ok` executions (excluding Sail
+     `throw`/assertion failures). RV32 (`../lean_proofs_rv32/`) covers the 64-bit capability codec
+     and compression proofs.
+   - **Direct `try_step` multi-step traces**: `StepAndDecode.try_step_full_wf` /
+     `try_step_trace_full_wf` and the U-mode and S-mode-without-`ASR` theorems in
+     `CheriProofs/Sandboxing.lean` (`try_step_user_sandbox_trichotomy`,
+     `try_step_user_no_asr_preserves_utidc`, `try_step_user_trace_until_exit`,
+     `user_sandbox_bare_trace_until_exit`, `user_sandbox_isolation_trace`,
+     `try_step_user_preserves_ramGlobalOn`, `user_sandbox_local_non_leakage`,
+     `user_sandbox_no_SL_ram_global`, `try_step_supervisor_sandbox_trichotomy`,
+     `try_step_supervisor_trace_until_exit`, `supervisor_sandbox_bare_trace_until_exit`,
+     `supervisor_sandbox_isolation_trace`, `try_step_supervisor_preserves_ramGlobalOn`,
+     `supervisor_sandbox_local_non_leakage`, `supervisor_sandbox_no_SL_ram_global`) operate
+     over Sail's `try_step`, covering waiting and active harts, pending interrupts, fetch faults,
+     decode, all 386 opcodes, and hardware trap dispatch (`TrapEntryStateOn`).
+   - **Svade and Svadu coverage**: Full-ISA well-formedness, capability monotonicity,
+     `LocalCapNonLeakage`, and `VmemAndPte` keep `plat_enable_dirty_update` abstract, proving both
+     Svade (`dirty_update = false`, `PTW_PTE_Update`) and Svadu (`dirty_update = true`,
+     `write_pte` → `write_ram ... false` clearing overlapping tags + `write_TLB`/`add_to_TLB`)
+     simultaneously. Concrete virtual-memory translation congruence (`VmemIsolation`) and concrete
+     U-mode / S-mode-without-`ASR` sandboxing (`Sandboxing`) explicitly parameterize over Svade
+     (`Functions.plat_enable_dirty_update = false`).
+   - **Sentry closure (`hsentry`)**: Single-step monotonicity (`execute_all_monotonicity` and
+     `execute_all_user_step_monotonicity`) takes `hsentry : ∀ c, Auth.holds c → Auth.holds (unsealCap c)`
+     because `JALR_capmode` is included; `SentryDiscipline.cheri_jalr_sentry_discipline` and all
+     sandboxing theorems in `CheriProofs/Sandboxing.lean` hold with **no** `hsentry` assumption.
+   - **Full-ISA instruction coverage (386 / 386 opcodes)**: `AllInstructions` / `NoMalformedTag` /
+     `CapMonotonicity` / `Sandboxing` quantify directly over `instr : LeanRV64D.instruction` via
+     Sail's `execute`. Exhaustiveness is enforced by Lean's pattern match over every constructor of
+     `instruction`. Single-step `execute_all_monotonicity` takes `PccTagged s`, while
+     `try_step_user_sandbox_trichotomy`, `try_step_supervisor_sandbox_trichotomy`, and
+     `run_hart_active_unpriv_monotonicity` derive `PccTagged` directly from
+     `fetch_rvc_or_base_requires_pcc_bounds`.
+   - **Zero compression assumptions**: CHERI Concentrate bounds-narrowing monotonicity is proved
+     directly in `CheriProofs/Compression.lean` under `StateCanonical`.
+
+---
+
+## Building and Running Regression Tests
+
+Prerequisites:
+
+1. Build the Sail-generated `Lean_RV64D` model in `../build/model/Lean_RV64D`.
+2. Build and run the full proof + bug-detection regression harness:
+
+```bash
+cd lean_proofs
+./tests/test_bug_detection.sh
+```
+
+Or build the pure proof library or test suites individually with Lake:
+
+```bash
+cd lean_proofs
+lake build CheriProofs
+lake build Tests
+```
