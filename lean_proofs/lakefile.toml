@@ -24,4 +24,5 @@ roots = [
   "TestYbldSpec",
   "TestStepAndDecode",
   "TestLocalCapNonLeakage",
+  "TestVmemIsolation",
 ]
