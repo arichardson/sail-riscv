@@ -33,3 +33,6 @@ import CheriProofs.LocalCapNonLeakage
 import CheriProofs.CtrlAndMemSafety
 import CheriProofs.VmemCongruence
 import CheriProofs.VmemIsolation
+import CheriProofs.SandboxCore
+import CheriProofs.SandboxTraps
+import CheriProofs.Sandboxing
