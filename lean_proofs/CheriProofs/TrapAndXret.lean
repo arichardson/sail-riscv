@@ -333,6 +333,56 @@ theorem prepare_xret_target_unseals_epc (p : Privilege) (s s' : State) (ret_addr
   | Machine | Supervisor => exact hepc
   | User => exact absurd rfl hpriv
 
+/-- **`prepare_xret_target` `IALIGN = 32` Enforcement**: When `Ext_Zca` is disabled,
+    `prepare_xret_target p` clears bits `1:0` of the return address, and if the raw
+    `mepc_y`/`sepc_y` capability is sealed with non-zero bits `1:0`, `nextPCC` is
+    installed untagged. -/
+theorem prepare_xret_target_ialign32 (p : Privilege) (s s' : State) (ret_addr : BitVec 64)
+    (raw : Capability)
+    (hno_zca : (currentlyEnabled .Ext_Zca).run s = .ok false s)
+    (hraw : (match p with
+      | .Machine => s.regs.get? Register.mepc_y
+      | .Supervisor => s.regs.get? Register.sepc_y
+      | .User => none) = some raw)
+    (hrun : (prepare_xret_target p).run s = .ok ret_addr s') :
+    p ≠ Privilege.User ∧
+    Sail.BitVec.extractLsb ret_addr 1 0 = 0#2 ∧
+    (raw.sealed = true → Sail.BitVec.extractLsb raw.address 1 0 ≠ 0#2 →
+      (s'.regs.get? Register.nextPCC).map (·.tag) = some false) := by
+  obtain ⟨hpriv, epc_y, hepc, rfl, _, hs', _⟩ := prepare_xret_target_unseals_epc p s s' ret_addr hrun
+  cases p with
+  | User => exact absurd rfl hpriv
+  | Machine =>
+    have hspec := read_ylen_csr_mepc_spec raw s s epc_y hepc
+    obtain ⟨_, raw', zca, hraw', hzca', _, _, hbits10, _, _, _, hseal, _⟩ := hspec
+    dsimp only at hraw
+    rw [hraw] at hraw'; have hraw_eq : raw' = raw := (Option.some.inj hraw').symm; rw [hraw_eq] at hseal
+    rw [hno_zca] at hzca'; cases hzca'
+    refine ⟨hpriv, hbits10 rfl, fun hs hnz => ?_⟩
+    have hne : Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2)) ≠ raw.address := by
+      intro heq
+      have h0 : Sail.BitVec.extractLsb (Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))) 1 0 = 0#2 := by
+        change Sail.BitVec.extractLsb (BitVec.updateSubrange raw.address 1 0 0#2) 1 0 = 0#2
+        simp only [Sail.BitVec.extractLsb, BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
+      rw [heq] at h0; exact hnz h0
+    rw [hs', Std.ExtDHashMap.get?_insert_self]
+    simp [unsealCap, hseal hs hne]
+  | Supervisor =>
+    have hspec := read_ylen_csr_sepc_spec raw s s epc_y hepc
+    obtain ⟨_, raw', zca, hraw', hzca', _, _, hbits10, _, _, _, hseal, _⟩ := hspec
+    dsimp only at hraw
+    rw [hraw] at hraw'; have hraw_eq : raw' = raw := (Option.some.inj hraw').symm; rw [hraw_eq] at hseal
+    rw [hno_zca] at hzca'; cases hzca'
+    refine ⟨hpriv, hbits10 rfl, fun hs hnz => ?_⟩
+    have hne : Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2)) ≠ raw.address := by
+      intro heq
+      have h0 : Sail.BitVec.extractLsb (Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))) 1 0 = 0#2 := by
+        change Sail.BitVec.extractLsb (BitVec.updateSubrange raw.address 1 0 0#2) 1 0 = 0#2
+        simp only [Sail.BitVec.extractLsb, BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
+      rw [heq] at h0; exact hnz h0
+    rw [hs', Std.ExtDHashMap.get?_insert_self]
+    simp [unsealCap, hseal hs hne]
+
 /-- **Contrast with `prepare_xret_target`**: `prepare_trap_vector` installs
     `{ tvec with address := addr }` directly into `nextPCC` WITHOUT unsealing
     (matching `riscv-priv-integration.adoc`: `mtvec_y`/`stvec_y` are NOT unsealed on trap;

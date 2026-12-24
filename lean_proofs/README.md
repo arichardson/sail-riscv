@@ -26,7 +26,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 2   | **Full-ISA Capability Monotonicity & CSR Isolation** | `CheriProofs/CapMonotonicity.lean`       | `execute_all_monotonicity`, `execute_all_user_step_monotonicity` (all 386 opcodes in `execute`)                  | `tests/TestCapMonotonicity.lean`, `tests/negative/TestCapMonotonicityBugRejected.lean` |
 | 3   | **JALR Sentry Invocation Discipline**               | `CheriProofs/SentryDiscipline.lean`      | `cheri_jalr_sentry_discipline` (`UnprivInvOrSentry`, no `hsentry` assumption), `execute_JALR_capmode_nonzero_imm_unpriv` | `tests/TestSentryDiscipline.lean`, `tests/negative/TestJalrBugRejected.lean`         |
 | 4   | **Memory Access Authorization, CBO, & Fetch Bounds** | `CheriProofs/MemorySafety.lean`, `CheriProofs/MemAndFetchSafety.lean` | `cheri_mem_access_authorised`, `ext_data_get_addr_valid_spec`, `fetch_rvc_or_base_requires_pcc_bounds`           | `tests/TestMemAndFetchSafety.lean`                                                   |
-| 5   | **`PCC.ASR` Enforcement & Trap / xRET Safety**      | `CheriProofs/AsrEnforcement.lean`, `CheriProofs/CsrAndTraps.lean`, `CheriProofs/TrapAndXret.lean` | `check_CSR_ASR_iff`, `execute_CSRReg_without_asr_illegal`, `execute_MRET_without_asr_illegal`, `execute_SRET_without_asr_illegal`, `execute_CBO_INVAL_without_asr_illegal`, `prepare_trap_vector_wf`, `prepare_xret_target_wf` | `tests/TestAsrAndCsrIsolation.lean`, `tests/negative/TestAsrBugRejected.lean`        |
+| 5   | **`PCC.ASR` Enforcement, CHERI CSR Gating, `medeleg`, & Trap / xRET Safety** | `CheriProofs/AsrEnforcement.lean`, `CheriProofs/CsrAndTraps.lean`, `CheriProofs/TrapAndXret.lean` | `check_CSR_ASR_iff`, `check_CSR_cheri_iff`, `doCSR_cheri_disabled_illegal`, `execute_CSRReg_without_asr_illegal`, `execute_MRET_without_asr_illegal`, `execute_SRET_without_asr_illegal`, `execute_CBO_INVAL_without_asr_illegal`, `write_medeleg_delegates_cheri_exception`, `read_ylen_csr_mepc_spec`, `prepare_trap_vector_wf`, `prepare_xret_target_ialign32` | `tests/TestAsrAndCsrIsolation.lean`, `tests/negative/TestAsrBugRejected.lean`        |
 | 6   | **Capability Load/Store (`C`/`LG`/`LM`/`SL`) & CHERI PTEs (`Svade` + `Svadu`)** | `CheriProofs/LoadStoreAndPte.lean`, `CheriProofs/VmemAndPte.lean` | `execute_LoadCapImm_no_C_no_tag`/`_no_LG`/`_no_LM`, `execute_StoreCapImm_no_C_no_tag`, `pte_permission_ok_YRGE0_spec`/`_YRGE1_spec`, `update_pte_svade_spec`, `update_pte_svadu_spec`, `translate_TLB_hit_svade_*`, `translate_TLB_hit_svadu_yd0_updates_pte_and_tlb` | `tests/TestLoadStoreAndPte.lean`                                                     |
 | 7   | **RVY Gating, Exact Specs (`YAMASK`), & Compression** | `CheriProofs/RvyGatingAndExactSpecs.lean`, `CheriProofs/Compression.lean` | `currentlyEnabled_Y_spec`, `cheri_registers_enabled_spec`, `legalize_menvcfg_Y_bit`, `legalize_senvcfg_Y_bit`, `setCapBounds_contains_requested_range`, `setCapBounds_exact_iff_bounds_eq`, `execute_YAMASK_spec` | `tests/TestCompression.lean`                                                         |
 | 8   | **Exact `YBLD` Specification & Edge Cases**         | `CheriProofs/YbldSpec.lean`, `CheriProofs/RvyGatingAndExactSpecs.lean` | `execute_YBLD_tag_iff` (`YbldSpec.lean`), `execute_YBLD_spec` (`RvyGatingAndExactSpecs.lean`)                    | `tests/TestYbldSpec.lean`                                                            |
@@ -92,16 +92,26 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
    - `ReadRAM_Meta_true_iff`, `WriteRAM_Meta_tag_true_aligned_eval`, and `WriteRAM_Meta_tag_false_eval`
      verify exact 16-byte alignment, taggability checks, and tag-clearing semantics.
 
-5. **`PCC.ASR` Enforcement & Trap / xRET Safety (`AsrEnforcement.lean`, `CsrAndTraps.lean`, `TrapAndXret.lean`)**:
+5. **`PCC.ASR` Enforcement, CHERI CSR Gating, `medeleg`, & Trap / xRET Safety (`AsrEnforcement.lean`, `CsrAndTraps.lean`, `TrapAndXret.lean`)**:
    - `check_CSR_ASR_iff` verifies all 4 CSR classes (`utidc`/`stidc`/`mtidc` writes vs reads,
      non-User CSRs, and other User CSRs); `execute_CSRReg_without_asr_illegal`,
      `execute_CSRImm_without_asr_illegal`, `execute_MRET_without_asr_illegal`,
      `execute_SRET_without_asr_illegal`, and `execute_CBO_INVAL_without_asr_illegal` enforce
      `Illegal_Instruction` without state changes when `PCC.ASR = false`, while confirming
      per-spec ASR independence for `WFI` and `SFENCE.VMA`/`SINVAL.VMA`.
+   - `is_CSR_defined_cheri_spec`, `check_CSR_cheri_iff`, `doCSR_cheri_disabled_illegal`,
+     `doCSR_stidc_without_S_illegal`, and `doCSR_utidc_without_U_illegal` verify
+     `cheri_registers_enabled ()` gating across all 7 CHERI CSRs (`ddc`, `mtidc`, `stidc`,
+     `utidc`, `drootcsel`, `drootc`, `dddc`) plus `Ext_S`/`Ext_U` gating on `stidc`/`utidc`.
    - All 10 YLEN CSR writes (`write_ylen_csr`, `write_ylen_csr_with_xlen`), `set_mtvec*`/`set_stvec*`,
      `prepare_trap_vector`, `handle_trap_extension`, `handle_nmi_extension`, `prepare_xret_target`,
      and `tick_pc`/`force_pc` (`PcPccCoupled`) preserve well-formedness and authority bounds.
+   - `align_pc_spec`, `read_ylen_csr_mepc_spec`, `read_ylen_csr_sepc_spec`, and
+     `prepare_xret_target_ialign32` verify `IALIGN = 32` alignment when `Ext_Zca` is disabled
+     and tag clearing on sealed capabilities whose address changes on read or `xRET`.
+   - `num_of_cheri_exception_spec`, `legalize_medeleg_cheri_bit`,
+     `exception_delegatee_cheri_spec`, and `write_medeleg_delegates_cheri_exception` verify
+     `medeleg` delegation for all 5 CHERI exception causes (bits `32..36`).
 
 6. **Capability Load/Store Permissions (`C`, `LG`, `LM`, `SL`), CHERI PTEs, & `Vmem` (`LoadStoreAndPte.lean`, `VmemAndPte.lean`)**:
    - End-to-end proofs for `LY`, `LR.Y`, `AMOSWAP.Y` (including trap-before-write ordering), `SY`,
@@ -168,11 +178,14 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     zero-assumption proof `execute_not_xret_trap` across all 386 instructions.
 - **Layer 3 — Distinct Security Property Proof Files**:
   - `CheriProofs/CsrAndTraps.lean`: `AllCapInv` proofs for all 10 YLEN CSRs, `mtvec`/`stvec`,
-    `prepare_trap_vector`, and `mepc`/`sepc`.
+    `prepare_trap_vector`, `mepc`/`sepc` reads and writes (`IALIGN = 32` legalization), and
+    CHERI exception delegation in `medeleg` (bits `32..36`).
   - `CheriProofs/AsrEnforcement.lean`: `ASR` enforcement across CSRs, `MRET`/`SRET`, `CBO.INVAL`,
-    and per-spec ASR independence of `WFI` and `SFENCE.VMA`/`SINVAL.VMA`.
+    per-spec ASR independence of `WFI` and `SFENCE.VMA`/`SINVAL.VMA`, and CHERI CSR enablement
+    gating (`cheri_registers_enabled`, `Ext_S`, `Ext_U`).
   - `CheriProofs/TrapAndXret.lean`: `handle_trap_extension`, `handle_nmi_extension`,
-    `prepare_xret_target`, `legalize_tvec_y` sealed-tag clearing, and `PcPccCoupled`.
+    `prepare_xret_target` (including `IALIGN = 32` sealed-tag clearing), `legalize_tvec_y`
+    sealed-tag clearing, and `PcPccCoupled`.
   - `CheriProofs/NoMalformedTag.lean`: Full-ISA well-formedness (`execute_all_well_formed`),
     closed-loop no-malformed/reserved-tag theorems over `CheriSystemOp`, and input-agnostic `DestCapWF`.
   - `CheriProofs/CapMonotonicity.lean`: Full-ISA 386-instruction single-step capability monotonicity
@@ -236,7 +249,9 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 - `tests/TestMemAndFetchSafety.lean`: Zero-length CBO bug, missing tag check in
   `cap_mem_standard_errors`, and missing `canX` check in `cheri_fetch_addr_check`.
 - `tests/TestAsrAndCsrIsolation.lean`: Missing `ASR` check on `utidc` writes in `check_CSR_ASR`,
-  missing `ASR` check in `execute_MRET`, and the real `mtvec` range-check witness.
+  missing `ASR` check in `execute_MRET`, missing `Ext_S`/`Ext_U` and `cheri_registers_enabled`
+  gating in `is_CSR_defined`, 32-bit `medeleg` mask truncation, raw `mepc_y` reads skipping
+  `IALIGN = 32`, and the real `mtvec` range-check witness.
 - `tests/TestLoadStoreAndPte.lean`: Missing `C`/`LG`/`LM` checks, `pte.Y = 0` clear bug,
   `AMOSWAP.Y` `else if` bug, Svade `YD = 0 + D = 0` bug witness, and Svadu missing `YD` update
   bug injection.
@@ -247,7 +262,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
   witness, S-mode `SFENCE.VMA` without `ASR`, and S-mode `csrw satp, x0` counterexample with `ASR`
   in `TestSandboxing.lean`).
 - `tests/TestAxiomsAndStatements.lean`: Automated `Lean.collectAxioms` trust-boundary allowlist
-  and exact statement pinning (`example : <type> := <theorem>`) for all 32 headline theorems.
+  and exact statement pinning (`example : <type> := <theorem>`) for all 36 headline theorems.
 - `tests/negative/Test*BugRejected.lean`: Compile-failure regression tests verifying Lean
   rejects proof attempts on buggy implementations (`TestJalrBugRejected`,
   `TestCapMonotonicityBugRejected`, `TestNoMalformedTagBugRejected`, `TestAsrBugRejected`).

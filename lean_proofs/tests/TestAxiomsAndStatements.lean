@@ -57,7 +57,11 @@ private def headlineTheorems : List Name := [
   ``cheri_mem_access_authorised,
   ``fetch_rvc_or_base_requires_pcc_bounds,
   ``execute_YBLD_tag_iff,
-  ``setCapBounds_monotonic_canonical
+  ``setCapBounds_monotonic_canonical,
+  ``check_CSR_cheri_iff,
+  ``doCSR_cheri_disabled_illegal,
+  ``write_medeleg_delegates_cheri_exception,
+  ``read_ylen_csr_mepc_spec
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -597,6 +601,68 @@ example :
         capBounds c = some (b2, t2) ∧
         b2 ≤ b1 ∧ t1 ≤ t2 :=
   setCapBounds_monotonic_canonical
+
+example :
+    ∀ (p : Privilege) (isWrite : Bool) (s : State)
+      (cheri_en s_en u_en has_asr : Bool),
+      (cheri_registers_enabled ()).run s = .ok cheri_en s →
+      (currentlyEnabled .Ext_S).run s = .ok s_en s →
+      (currentlyEnabled .Ext_U).run s = .ok u_en s →
+      (pcc_access_system_regs ()).run s = .ok has_asr s →
+      (check_CSR 0x03F#12 p isWrite).run s = .ok cheri_en s ∧
+      (check_CSR 0x37F#12 p isWrite).run s =
+        .ok (cheri_en && check_CSR_priv 0x37F#12 p && (has_asr || !isWrite)) s ∧
+      (check_CSR 0x17F#12 p isWrite).run s =
+        .ok (cheri_en && s_en && check_CSR_priv 0x17F#12 p && (has_asr || !isWrite)) s ∧
+      (check_CSR 0x07F#12 p isWrite).run s =
+        .ok (cheri_en && u_en && (has_asr || !isWrite)) s :=
+  check_CSR_cheri_iff
+
+example :
+    ∀ (csr : BitVec 12) (rs1 rd : regidx) (op : csrop)
+      (isWrite isImm : Bool) (s : State) (res : ExecutionResult) (s' : State),
+      (csr = 0x03F#12 ∨ csr = 0x37F#12 ∨ csr = 0x17F#12 ∨ csr = 0x07F#12 ∨
+       csr = 0x7BD#12 ∨ csr = 0x7BE#12 ∨ csr = 0x7BF#12) →
+      (cheri_registers_enabled ()).run s = .ok false s →
+      (doCSR csr rs1 rd op isWrite isImm).run s = .ok res s' →
+      res = .Illegal_Instruction () ∧ s' = s :=
+  doCSR_cheri_disabled_illegal
+
+example :
+    ∀ (cc : CapCheckType) (p : Privilege)
+      (s : State) (old v : BitVec 64) (s_en : Bool),
+      p ≠ .Machine →
+      s.regs.get? Register.medeleg = some old →
+      (currentlyEnabled .Ext_S).run s = .ok s_en s →
+      let idx := num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))
+      let m' := legalize_medeleg old v
+      let s1 := { s with regs := s.regs.insert Register.medeleg m' }
+      (write_CSR 0x302#12 v).run s = .ok (.Ok m') s1 ∧
+      (exception_delegatee (.E_Extension (.EXC_CHERI cc)) p).run s1 =
+        .ok (if s_en && (BitVec.access v idx == 1#1) &&
+                (BitVec.access (sys_medeleg_writable_bits ()) idx == 1#1)
+             then .Supervisor else .Machine) s1 :=
+  write_medeleg_delegates_cheri_exception
+
+example :
+    ∀ (w : Capability) (s s' : State) (c' : Capability),
+      (read_ylen_csr 0x341#12 w).run s = .ok c' s' →
+      s' = s ∧
+      ∃ raw zca,
+        let al := if zca then BitVec.update raw.address 0 0#1
+                  else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))
+        s.regs.get? Register.mepc_y = some raw ∧
+        (currentlyEnabled .Ext_Zca).run s = .ok zca s ∧
+        c'.address = al ∧
+        BitVec.access c'.address 0 = 0#1 ∧
+        (zca = false → Sail.BitVec.extractLsb c'.address 1 0 = 0#2) ∧
+        (get_mepc ()).run s = .ok al s ∧
+        capWellFormed c' ∧
+        capLeq c' raw ∧
+        (raw.sealed = true → al ≠ raw.address → c'.tag = false) ∧
+        (raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
+          al = raw.address → c' = raw) :=
+  read_ylen_csr_mepc_spec
 
 end StatementPinning
 

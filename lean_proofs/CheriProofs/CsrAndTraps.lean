@@ -311,6 +311,201 @@ theorem set_sepc_y_bounded (Auth : AuthoritySet) (value : Capability) (hv : Auth
     PreservesInv (AllCapsBoundedBy Auth) (set_sepc_y value) (fun _ => True) :=
   set_epc_y_inv (.bounded Auth) .sepc_y value fun c _ hle => Auth.downward c value hv hle
 
+/-- Exact `align_pc` specification: clears bit 0 when `Ext_Zca` is enabled and
+    clears bits `1:0` (`IALIGN = 32`) when `Ext_Zca` is disabled. -/
+theorem align_pc_spec (addr : BitVec 64) (s : State) (zca : Bool)
+    (hzca : (currentlyEnabled .Ext_Zca).run s = .ok zca s) :
+    let al := if zca then BitVec.update addr 0 0#1
+              else Sail.BitVec.updateSubrange addr 1 0 (zeros (n := 2))
+    (align_pc addr).run s = .ok al s ∧
+    BitVec.access al 0 = 0#1 ∧
+    (zca = false → Sail.BitVec.extractLsb al 1 0 = 0#2) := by
+  unfold align_pc
+  rw [esm_bind_ok hzca]
+  cases zca with
+  | true =>
+    refine ⟨rfl, ?_, fun h => by cases h⟩
+    have h : (BitVec.update addr 0 0#1)[0] = false := by
+      simp only [BitVec.update, Sail.BitVec.updateSubrange']; bv_decide
+    simp [BitVec.access, h]
+  | false =>
+    refine ⟨rfl, ?_, fun _ => ?_⟩
+    · have h : (BitVec.updateSubrange addr 1 0 (zeros (n := 2)))[0] = false := by
+        change (BitVec.updateSubrange addr 1 0 0#2)[0] = false
+        simp only [BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
+      simp [BitVec.access, h]
+    · change Sail.BitVec.extractLsb (BitVec.updateSubrange addr 1 0 0#2) 1 0 = 0#2
+      simp only [Sail.BitVec.extractLsb, BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
+
+private theorem read_epc_y_spec_core (raw : Capability) (s s' : State) (c' : Capability)
+    (zca : Bool)
+    (hzca : (currentlyEnabled .Ext_Zca).run s = .ok zca s)
+    (hrun : (do
+      let al ← align_pc raw.address
+      setCapAddrChecked raw al true).run s = .ok c' s') :
+    let al := if zca then BitVec.update raw.address 0 0#1
+              else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))
+    s' = s ∧
+    c'.address = al ∧
+    BitVec.access c'.address 0 = 0#1 ∧
+    (zca = false → Sail.BitVec.extractLsb c'.address 1 0 = 0#2) ∧
+    capWellFormed c' ∧
+    capLeq c' raw ∧
+    (raw.sealed = true → al ≠ raw.address → c'.tag = false) ∧
+    (raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
+      al = raw.address → c' = raw) := by
+  intro al
+  obtain ⟨hal, hbit0, hbits10⟩ := align_pc_spec raw.address s zca hzca
+  change (align_pc raw.address >>= fun a => setCapAddrChecked raw a true).run s = .ok c' s' at hrun
+  rw [esm_bind_ok hal] at hrun
+  have hfull := pureSail_setCapAddrChecked_full raw al true s c' s' hrun
+  obtain ⟨hs', ⟨hwf', hle, haddr, _, _⟩, _⟩ := hfull
+  have hsealed_tag : raw.sealed = true → al ≠ raw.address → c'.tag = false := by
+    intro hseal hne
+    unfold setCapAddrChecked at hrun
+    sail_step hrun => pair, s1, hp
+    obtain ⟨_, ⟨hnew, _⟩, _⟩ := pureSail_setCapAddr raw al s pair s1 hp
+    obtain ⟨hc', _⟩ := pure_ok_iff.mp hrun
+    rw [← hc', hnew]
+    dsimp only [al] at hne
+    have hneq : ((if zca then BitVec.update raw.address 0 0#1
+                  else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))) != raw.address) = true :=
+      bne_iff_ne.mpr hne
+    simp only [clearTagIf, capIsSealed, hseal, hneq, Functions.not,
+               Bool.true_or, Bool.or_true, Bool.true_and, Bool.not_true, Bool.and_false]
+  have hself : raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
+      al = raw.address → c' = raw := by
+    intro htag hwf ⟨b, t, hbt⟩ hal_eq
+    unfold setCapAddrChecked at hrun
+    sail_step hrun => pair, s1, hp
+    dsimp only [al] at hal_eq
+    have hsame : { raw with address := if zca then BitVec.update raw.address 0 0#1
+                                       else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2)) } = raw := by
+      rw [hal_eq]
+    obtain ⟨hpair1, hpair2⟩ : pair.1 = true ∧ pair.2 = raw := by
+      unfold setCapAddr at hp
+      sail_step hp => rep, s2, hrep
+      obtain ⟨hpair_eq, _⟩ := pure_ok_iff.mp hp
+      rw [← hpair_eq, hsame]
+      have hrep_true : rep = true := by
+        unfold capBoundsEqual at hrep
+        have hgb_def : (getCapBounds raw).run default = .ok (some (b, t)) default := by
+          unfold capBounds at hbt
+          cases h : (getCapBounds raw).run default with
+          | error _ _ => rw [h] at hbt; cases hbt
+          | ok res sd =>
+            rw [h] at hbt; cases hbt
+            have hsd := (pureSail_getCapBounds raw).stateEq h
+            rw [hsd]
+        have hgb : (getCapBounds raw).run s = .ok (some (b, t)) s :=
+          (pureSail_getCapBounds raw).transfer hgb_def s
+        rw [hsame, esm_bind_ok hgb, esm_bind_ok hgb] at hrep
+        simpa using (pure_ok_iff.mp hrep).1.symm
+      exact ⟨hrep_true, rfl⟩
+    obtain ⟨hc', _⟩ := pure_ok_iff.mp hrun
+    rw [← hc', hpair1, hpair2]
+    have hm : capIsMalformed raw = false := hwf htag
+    have hbeq : ((if zca then BitVec.update raw.address 0 0#1
+                  else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))) != raw.address) = false := by
+      rw [hal_eq]; exact bne_self_eq_false _
+    simp only [clearTagIf, hm, hbeq, Functions.not,
+               Bool.not_true, Bool.or_false, Bool.and_false, Bool.not_false, Bool.and_true]
+  exact ⟨hs', haddr, haddr ▸ hbit0, fun h => haddr ▸ hbits10 h, hwf', hle, hsealed_tag, hself⟩
+
+/-- Exact `read_ylen_csr 0x341` (`mepc_y`) specification, enforcing `align_pc`
+    (`IALIGN = 32` when `Ext_Zca` is disabled) and clearing the tag on sealed
+    capabilities whose address changes on read. -/
+theorem read_ylen_csr_mepc_spec (w : Capability) (s s' : State) (c' : Capability)
+    (hrun : (read_ylen_csr 0x341#12 w).run s = .ok c' s') :
+    s' = s ∧
+    ∃ raw zca,
+      let al := if zca then BitVec.update raw.address 0 0#1
+                else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))
+      s.regs.get? Register.mepc_y = some raw ∧
+      (currentlyEnabled .Ext_Zca).run s = .ok zca s ∧
+      c'.address = al ∧
+      BitVec.access c'.address 0 = 0#1 ∧
+      (zca = false → Sail.BitVec.extractLsb c'.address 1 0 = 0#2) ∧
+      (get_mepc ()).run s = .ok al s ∧
+      capWellFormed c' ∧
+      capLeq c' raw ∧
+      (raw.sealed = true → al ≠ raw.address → c'.tag = false) ∧
+      (raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
+        al = raw.address → c' = raw) := by
+  change (get_mepc_y ()).run s = .ok c' s' at hrun
+  unfold get_mepc_y at hrun
+  sail_step hrun => c1, s1, hc1
+  obtain ⟨hraw, hs1⟩ := readReg_ok_elim hc1
+  rw [hs1] at hrun
+  sail_step hrun => c2, s2, hc2
+  obtain ⟨hc2_eq, hs2⟩ := readReg_ok_elim hc2
+  rw [hs2] at hrun
+  have hc2_raw : c2 = c1 := by rw [hraw] at hc2_eq; exact (Option.some.inj hc2_eq).symm
+  rw [hc2_raw] at hrun
+  sail_step hrun => al, s3, hal
+  have hs3 := stateEq_align_pc c1.address s al s3 hal
+  rw [hs3] at hrun hal
+  obtain ⟨zca, s4, hzca⟩ : ∃ zca s4, (currentlyEnabled .Ext_Zca).run s = .ok zca s4 := by
+    unfold align_pc at hal; exact ⟨_, _, (bind_ok_elim hal).choose_spec.choose_spec.1⟩
+  have hs4 := stateEq_currentlyEnabled .Ext_Zca s zca s4 hzca
+  rw [hs4] at hzca
+  have hcore := read_epc_y_spec_core c1 s s' c' zca hzca (by rw [esm_bind_ok hal]; exact hrun)
+  obtain ⟨hs', haddr, hbit0, hbits10, hwf', hle, hseal, hself⟩ := hcore
+  have hget_mepc : (get_mepc ()).run s =
+      .ok (if zca then BitVec.update c1.address 0 0#1
+           else Sail.BitVec.updateSubrange c1.address 1 0 (zeros (n := 2))) s := by
+    unfold get_mepc
+    rw [esm_bind_ok (readReg_eval hraw)]
+    exact (align_pc_spec c1.address s zca hzca).1
+  exact ⟨hs', c1, zca, hraw, hzca, haddr, hbit0, hbits10, hget_mepc, hwf', hle, hseal, hself⟩
+
+/-- Exact `read_ylen_csr 0x141` (`sepc_y`) specification, enforcing `align_pc`
+    (`IALIGN = 32` when `Ext_Zca` is disabled) and clearing the tag on sealed
+    capabilities whose address changes on read. -/
+theorem read_ylen_csr_sepc_spec (w : Capability) (s s' : State) (c' : Capability)
+    (hrun : (read_ylen_csr 0x141#12 w).run s = .ok c' s') :
+    s' = s ∧
+    ∃ raw zca,
+      let al := if zca then BitVec.update raw.address 0 0#1
+                else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))
+      s.regs.get? Register.sepc_y = some raw ∧
+      (currentlyEnabled .Ext_Zca).run s = .ok zca s ∧
+      c'.address = al ∧
+      BitVec.access c'.address 0 = 0#1 ∧
+      (zca = false → Sail.BitVec.extractLsb c'.address 1 0 = 0#2) ∧
+      (get_sepc ()).run s = .ok al s ∧
+      capWellFormed c' ∧
+      capLeq c' raw ∧
+      (raw.sealed = true → al ≠ raw.address → c'.tag = false) ∧
+      (raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
+        al = raw.address → c' = raw) := by
+  change (get_sepc_y ()).run s = .ok c' s' at hrun
+  unfold get_sepc_y at hrun
+  sail_step hrun => c1, s1, hc1
+  obtain ⟨hraw, hs1⟩ := readReg_ok_elim hc1
+  rw [hs1] at hrun
+  sail_step hrun => c2, s2, hc2
+  obtain ⟨hc2_eq, hs2⟩ := readReg_ok_elim hc2
+  rw [hs2] at hrun
+  have hc2_raw : c2 = c1 := by rw [hraw] at hc2_eq; exact (Option.some.inj hc2_eq).symm
+  rw [hc2_raw] at hrun
+  sail_step hrun => al, s3, hal
+  have hs3 := stateEq_align_pc c1.address s al s3 hal
+  rw [hs3] at hrun hal
+  obtain ⟨zca, s4, hzca⟩ : ∃ zca s4, (currentlyEnabled .Ext_Zca).run s = .ok zca s4 := by
+    unfold align_pc at hal; exact ⟨_, _, (bind_ok_elim hal).choose_spec.choose_spec.1⟩
+  have hs4 := stateEq_currentlyEnabled .Ext_Zca s zca s4 hzca
+  rw [hs4] at hzca
+  have hcore := read_epc_y_spec_core c1 s s' c' zca hzca (by rw [esm_bind_ok hal]; exact hrun)
+  obtain ⟨hs', haddr, hbit0, hbits10, hwf', hle, hseal, hself⟩ := hcore
+  have hget_sepc : (get_sepc ()).run s =
+      .ok (if zca then BitVec.update c1.address 0 0#1
+           else Sail.BitVec.updateSubrange c1.address 1 0 (zeros (n := 2))) s := by
+    unfold get_sepc
+    rw [esm_bind_ok (readReg_eval hraw)]
+    exact (align_pc_spec c1.address s zca hzca).1
+  exact ⟨hs', c1, zca, hraw, hzca, haddr, hbit0, hbits10, hget_sepc, hwf', hle, hseal, hself⟩
+
 /-! ### 6. All 10 YLEN CSRs (`write_ylen_csr`, `write_ylen_csr_with_xlen`) -/
 
 private theorem csr_ret_inv (A : AllCapInv) {csr : BitVec 12} (r : YlenReg) (m : SailM Unit)
@@ -390,5 +585,160 @@ theorem write_ylen_csr_with_xlen_wf (csr : BitVec 12) (value : BitVec 64) :
 theorem write_ylen_csr_with_xlen_bounded (Auth : AuthoritySet) (csr : BitVec 12) (value : BitVec 64) :
     PreservesInv (AllCapsBoundedBy Auth) (write_ylen_csr_with_xlen csr value) (fun _ => True) :=
   write_ylen_csr_with_xlen_inv (.bounded Auth) csr value
+
+/-! ### 7. CHERI Exception Delegation in `medeleg` -/
+
+/-- Exact exception-cause bit positions for the 5 CHERI exception types
+    (`Inst = 32`, `Ld = 33`, `St = 34`, `Pte Ld = 35`, `Pte St = 36`). -/
+theorem num_of_cheri_exception_spec :
+    num_of_ExceptionType (.E_Extension (.EXC_CHERI (.CapCheckType_Inst ()))) = 32 ∧
+    num_of_ExceptionType (.E_Extension (.EXC_CHERI (.CapCheckType_Ld ()))) = 33 ∧
+    num_of_ExceptionType (.E_Extension (.EXC_CHERI (.CapCheckType_St ()))) = 34 ∧
+    num_of_ExceptionType (.E_Extension (.EXC_CHERI (.CapCheckType_Pte .CheriPage_Ld))) = 35 ∧
+    num_of_ExceptionType (.E_Extension (.EXC_CHERI (.CapCheckType_Pte .CheriPage_St))) = 36 :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem bitvec1_eq_0_or_1 (b : BitVec 1) : b = 0#1 ∨ b = 1#1 := by bv_decide
+
+private theorem bv64_access_nat (x : BitVec 64) (i : Nat) (h : i < 64) :
+    BitVec.access x (i : Int) = BitVec.ofBool x[i] := by
+  simp [BitVec.access, getElem!_pos x i h]
+
+/-- `legalize_medeleg` preserves each CHERI exception bit (`32..36`) masked only by
+    `sys_medeleg_writable_bits ()`, while hardwiring bit `11` (`MEnvCall`) to `0#1`. -/
+theorem legalize_medeleg_cheri_bit (cc : CapCheckType) (o v : BitVec 64) :
+    let idx := num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))
+    BitVec.access (legalize_medeleg o v) idx =
+      (BitVec.access v idx &&& BitVec.access (sys_medeleg_writable_bits ()) idx) ∧
+    BitVec.access (legalize_medeleg o v) 11 = 0#1 := by
+  have h11 : BitVec.access (legalize_medeleg o v) 11 = 0#1 := by
+    unfold legalize_medeleg _update_Medeleg_MEnvCall Mk_Medeleg
+    generalize sys_medeleg_writable_bits () = w
+    change BitVec.access (BitVec.updateSubrange (v &&& w) 11 11 0#1) ((11 : Nat) : Int) = 0#1
+    rw [bv64_access_nat _ 11 (by decide)]
+    simp only [BitVec.updateSubrange, Sail.BitVec.updateSubrange']
+    bv_decide
+  refine ⟨?_, h11⟩
+  have hbit : ∀ (i : Nat), i = 32 ∨ i = 33 ∨ i = 34 ∨ i = 35 ∨ i = 36 →
+      BitVec.access (legalize_medeleg o v) (i : Int) =
+        (BitVec.access v (i : Int) &&& BitVec.access (sys_medeleg_writable_bits ()) (i : Int)) := by
+    intro i hi
+    unfold legalize_medeleg _update_Medeleg_MEnvCall Mk_Medeleg
+    generalize sys_medeleg_writable_bits () = w
+    rcases hi with rfl | rfl | rfl | rfl | rfl <;> (
+      rw [bv64_access_nat _ _ (by decide), bv64_access_nat _ _ (by decide), bv64_access_nat _ _ (by decide)]
+      simp only [BitVec.updateSubrange, Sail.BitVec.updateSubrange']
+      bv_decide)
+  cases cc with
+  | CapCheckType_Inst _ => exact hbit 32 (Or.inl rfl)
+  | CapCheckType_Ld _ => exact hbit 33 (Or.inr (Or.inl rfl))
+  | CapCheckType_St _ => exact hbit 34 (Or.inr (Or.inr (Or.inl rfl)))
+  | CapCheckType_Pte pt =>
+    cases pt with
+    | CheriPage_Ld => exact hbit 35 (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+    | CheriPage_St => exact hbit 36 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+
+/-- Exact `exception_delegatee` behavior for CHERI exceptions when taken from
+    `User` or `Supervisor` mode (`p ≠ .Machine`). -/
+theorem exception_delegatee_cheri_spec (cc : CapCheckType) (p : Privilege)
+    (s : State) (m : BitVec 64) (s_en : Bool)
+    (hp : p ≠ .Machine)
+    (hm : s.regs.get? Register.medeleg = some m)
+    (hs : (currentlyEnabled .Ext_S).run s = .ok s_en s) :
+    let idx := num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))
+    (exception_delegatee (.E_Extension (.EXC_CHERI cc)) p).run s =
+      .ok (if s_en && (BitVec.access m idx == 1#1) then .Supervisor else .Machine) s := by
+  unfold exception_delegatee
+  rw [esm_bind_ok (readReg_eval hm)]
+  simp only [pure_bind]
+  rw [esm_bind_ok hs]
+  have hbit : bit_to_bool (BitVec.access m (num_of_ExceptionType (.E_Extension (.EXC_CHERI cc)))) =
+      (BitVec.access m (num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))) == 1#1) := by
+    rcases bitvec1_eq_0_or_1 (BitVec.access m (num_of_ExceptionType (.E_Extension (.EXC_CHERI cc)))) with h | h <;>
+      (rw [h]; decide)
+  rw [hbit]
+  cases (s_en && (BitVec.access m (num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))) == 1#1)) <;>
+    cases p <;> first | exact absurd rfl hp | rfl
+
+private theorem currentlyEnabled_S_insert_medeleg (s : State) (m : BitVec 64) (s_en : Bool)
+    (hs : (currentlyEnabled .Ext_S).run s = .ok s_en s) :
+    (currentlyEnabled .Ext_S).run { s with regs := s.regs.insert Register.medeleg m } =
+      .ok s_en { s with regs := s.regs.insert Register.medeleg m } := by
+  have hmisa_eq : ({ s with regs := s.regs.insert Register.medeleg m }).regs.get? Register.misa =
+      s.regs.get? Register.misa := by
+    rw [Std.ExtDHashMap.get?_insert]
+    have hne : (Register.medeleg == Register.misa) = false := rfl
+    simp [hne]
+  unfold currentlyEnabled at hs ⊢
+  cases hsup : hartSupports .Ext_S
+  · rw [hsup] at hs
+    simp only [andM_pure_false] at hs ⊢
+    obtain ⟨rfl, _⟩ := pure_ok_iff.mp hs
+    rfl
+  · rw [hsup] at hs
+    simp only [andM_pure_true] at hs ⊢
+    sail_step hs => mv, sm, hmv
+    obtain ⟨hget, hsm⟩ := readReg_ok_elim hmv
+    rw [hsm] at hs
+    have hmv' : (readReg Register.misa).run { s with regs := s.regs.insert Register.medeleg m } =
+        .ok mv { s with regs := s.regs.insert Register.medeleg m } :=
+      readReg_eval (by rw [hmisa_eq, hget])
+    rw [esm_bind_ok hmv']
+    rcases andM_ok_elim hs with ⟨hbit, rfl⟩ | ⟨s1, hbit, hz⟩
+    · obtain ⟨hb, _⟩ := pure_ok_iff.mp hbit
+      rw [hb]; exact andM_pure_false
+    · obtain ⟨hb, hs1⟩ := pure_ok_iff.mp hbit
+      rw [hb] at ⊢
+      rw [← hs1] at hz
+      rw [andM_pure_true]
+      unfold currentlyEnabled at hz ⊢
+      obtain ⟨hz_eq, _⟩ := pure_ok_iff.mp hz
+      rw [hz_eq]; rfl
+
+/-- **End-to-End `medeleg` Delegation for CHERI Exceptions**: Writing `v` to
+    `medeleg` (`0x302`) via `write_CSR` and then computing `exception_delegatee`
+    for any CHERI exception `cc` from privilege `p ≠ .Machine` delegates to
+    `Supervisor` iff `Ext_S` is enabled, bit `idx` of `v` is `1#1`, and bit `idx`
+    of `sys_medeleg_writable_bits ()` is `1#1`. -/
+theorem write_medeleg_delegates_cheri_exception (cc : CapCheckType) (p : Privilege)
+    (s : State) (old v : BitVec 64) (s_en : Bool)
+    (hp : p ≠ .Machine)
+    (hold : s.regs.get? Register.medeleg = some old)
+    (hs : (currentlyEnabled .Ext_S).run s = .ok s_en s) :
+    let idx := num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))
+    let m' := legalize_medeleg old v
+    let s1 := { s with regs := s.regs.insert Register.medeleg m' }
+    (write_CSR 0x302#12 v).run s = .ok (.Ok m') s1 ∧
+    (exception_delegatee (.E_Extension (.EXC_CHERI cc)) p).run s1 =
+      .ok (if s_en && (BitVec.access v idx == 1#1) &&
+              (BitVec.access (sys_medeleg_writable_bits ()) idx == 1#1)
+           then .Supervisor else .Machine) s1 := by
+  intro idx m' s1
+  have hw : (write_CSR 0x302#12 v).run s = .ok (.Ok m') s1 := by
+    change (do
+      writeReg Register.medeleg (legalize_medeleg (← readReg Register.medeleg) v)
+      pure (Ok (← readReg Register.medeleg))).run s = .ok (.Ok m') s1
+    rw [esm_bind_ok (readReg_eval hold)]
+    have hwr : (writeReg Register.medeleg m').run s = .ok () s1 := rfl
+    rw [esm_bind_ok hwr]
+    have hrnew : (readReg Register.medeleg).run s1 = .ok m' s1 :=
+      readReg_eval (by simp [s1, Std.ExtDHashMap.get?_insert_self])
+    rw [esm_bind_ok hrnew]
+    rfl
+  have hs1 := currentlyEnabled_S_insert_medeleg s m' s_en hs
+  have hdel := exception_delegatee_cheri_spec cc p s1 m' s_en hp
+    (by simp [s1, Std.ExtDHashMap.get?_insert_self]) hs1
+  have hbit := (legalize_medeleg_cheri_bit cc old v).1
+  have hand_eq : (BitVec.access m' idx == 1#1) =
+      ((BitVec.access v idx == 1#1) && (BitVec.access (sys_medeleg_writable_bits ()) idx == 1#1)) := by
+    change (BitVec.access (legalize_medeleg old v) idx == 1#1) = _
+    rw [hbit]
+    rcases bitvec1_eq_0_or_1 (BitVec.access v idx) with h1 | h1 <;>
+    rcases bitvec1_eq_0_or_1 (BitVec.access (sys_medeleg_writable_bits ()) idx) with h2 | h2 <;>
+    (rw [h1, h2]; decide)
+  change (exception_delegatee (.E_Extension (.EXC_CHERI cc)) p).run s1 =
+      .ok (if s_en && (BitVec.access m' idx == 1#1) then .Supervisor else .Machine) s1 at hdel
+  rw [hand_eq, ← Bool.and_assoc] at hdel
+  exact ⟨hw, hdel⟩
 
 end CheriProofs

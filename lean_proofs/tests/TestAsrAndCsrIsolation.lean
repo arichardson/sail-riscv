@@ -357,4 +357,143 @@ theorem untagged_pcc_breaks_monotonicity_without_fetch_guard :
   rw [regs_get_insert_self, hmscr] at hpriv_eq
   cases hpriv_eq
 
+/-! ### 5. Injected Bug — `is_CSR_defined` Missing `Ext_S`/`Ext_U` Check on `stidc`/`utidc` -/
+
+/-- **Injected Bug (`is_CSR_defined`)**: drops `currentlyEnabled .Ext_S` /
+    `currentlyEnabled .Ext_U` checks for `stidc` (`0x17F`) and `utidc` (`0x07F`). -/
+def is_CSR_defined_buggy_tidc_no_S_U (csr : BitVec 12) : SailM Bool :=
+  if csr == 0x17F#12 || csr == 0x07F#12 then cheri_registers_enabled ()
+  else is_CSR_defined csr
+
+theorem buggy_is_CSR_defined_tidc_no_S_U_caught :
+    ¬ (∀ (s : State) (b : Bool) (s' : State),
+        (currentlyEnabled .Ext_S).run s = .ok false s →
+        (is_CSR_defined_buggy_tidc_no_S_U 0x17F#12).run s = .ok b s' →
+        b = false ∧ s' = s) := by
+  intro hspec
+  let s0 : State :=
+    { (singleRegState Register.misa 0#64) with
+      regs := (singleRegState Register.misa 0#64).regs.insert Register.debug_mode_active true }
+  have hdbg : s0.regs.get? Register.debug_mode_active = some true := regs_get_insert_self _ _ _
+  have hmisa : s0.regs.get? Register.misa = some 0#64 := by
+    unfold s0 singleRegState; simp [Std.ExtDHashMap.get?_insert]
+  have hnoS : (currentlyEnabled .Ext_S).run s0 = .ok false s0 := by
+    unfold currentlyEnabled
+    cases hsup : hartSupports .Ext_S
+    · simp only [andM_pure_false]
+    · simp only [andM_pure_true]
+      rw [esm_bind_ok (readReg_eval hmisa)]; rfl
+  have hrun : (is_CSR_defined_buggy_tidc_no_S_U 0x17F#12).run s0 = .ok true s0 := by
+    unfold is_CSR_defined_buggy_tidc_no_S_U
+    simp only [show ((0x17F#12 == 0x17F#12) || (0x17F#12 == 0x07F#12)) = true by decide, ↓reduceIte]
+    unfold cheri_registers_enabled
+    rw [esm_bind_ok (readReg_eval hdbg)]; rfl
+  exact absurd (hspec s0 true s0 hnoS hrun).1 (by decide)
+
+/-! ### 6. Injected Bug — `is_CSR_defined` Missing `cheri_registers_enabled ()` on `*tidc` / `ddc` -/
+
+/-- **Injected Bug (`is_CSR_defined`)**: omits `cheri_registers_enabled ()` gating
+    for `ddc` (`0x03F`), `mtidc` (`0x37F`), `stidc` (`0x17F`), and `utidc` (`0x07F`). -/
+def is_CSR_defined_buggy_tidc_no_cheri_en (csr : BitVec 12) : SailM Bool :=
+  if csr == 0x17F#12 then currentlyEnabled .Ext_S
+  else if csr == 0x07F#12 then currentlyEnabled .Ext_U
+  else if csr == 0x37F#12 || csr == 0x03F#12 then pure true
+  else is_CSR_defined csr
+
+theorem buggy_is_CSR_defined_tidc_no_cheri_en_caught :
+    ¬ (∀ (csr : BitVec 12) (s : State) (b : Bool) (s' : State),
+        (csr = 0x03F#12 ∨ csr = 0x37F#12 ∨ csr = 0x17F#12 ∨ csr = 0x07F#12) →
+        (cheri_registers_enabled ()).run s = .ok false s →
+        (is_CSR_defined_buggy_tidc_no_cheri_en csr).run s = .ok b s' →
+        b = false ∧ s' = s) := by
+  intro hspec
+  let s0 : State :=
+    { (singleRegState Register.misa 0#64) with
+      regs := (singleRegState Register.misa 0#64).regs.insert Register.debug_mode_active false }
+  have hdbg : s0.regs.get? Register.debug_mode_active = some false := regs_get_insert_self _ _ _
+  have hmisa : s0.regs.get? Register.misa = some 0#64 := by
+    unfold s0 singleRegState; simp [Std.ExtDHashMap.get?_insert]
+  have hdis : (cheri_registers_enabled ()).run s0 = .ok false s0 := by
+    unfold cheri_registers_enabled
+    rw [esm_bind_ok (readReg_eval hdbg)]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hy : (currentlyEnabled .Ext_Y).run s0 = .ok false s0 := by
+      unfold currentlyEnabled
+      cases hartSupports .Ext_Y
+      · simp only [andM_pure_false]
+      · simp only [andM_pure_true]
+        rw [esm_bind_ok (readReg_eval hmisa)]; rfl
+    unfold andM toBool; rw [esm_bind_ok hy]; rfl
+  have hrun : (is_CSR_defined_buggy_tidc_no_cheri_en 0x37F#12).run s0 = .ok true s0 := rfl
+  exact absurd (hspec 0x37F#12 s0 true s0 (Or.inr (Or.inl rfl)) hdis hrun).1 (by decide)
+
+/-! ### 7. Injected Bug — `legalize_medeleg` Truncating Writable Mask to 32 Bits -/
+
+/-- **Injected Bug (`legalize_medeleg`)**: masks `medeleg` writes with `0xFFFFFFFF#64`
+    instead of `sys_medeleg_writable_bits ()`, preventing delegation of CHERI exceptions
+    at bits `32..36`. -/
+def legalize_medeleg_buggy_32bit (_o v : BitVec 64) : BitVec 64 :=
+  _update_Medeleg_MEnvCall (Mk_Medeleg (v &&& 0xFFFFFFFF#64)) 0#1
+
+theorem buggy_medeleg_32bit_mask_blocks_cheri_caught
+    (hw : BitVec.access (sys_medeleg_writable_bits ()) 32 = 1#1) :
+    ¬ (∀ (cc : CapCheckType) (o v : BitVec 64),
+        let idx := num_of_ExceptionType (.E_Extension (.EXC_CHERI cc))
+        BitVec.access (legalize_medeleg_buggy_32bit o v) idx =
+          (BitVec.access v idx &&& BitVec.access (sys_medeleg_writable_bits ()) idx)) := by
+  intro hspec
+  have h := hspec (.CapCheckType_Inst ()) 0#64 (1#64 <<< 32)
+  change BitVec.access (legalize_medeleg_buggy_32bit 0#64 (1#64 <<< 32)) 32 =
+      (BitVec.access (1#64 <<< 32) 32 &&& BitVec.access (sys_medeleg_writable_bits ()) 32) at h
+  rw [show BitVec.access (legalize_medeleg_buggy_32bit 0#64 (1#64 <<< 32)) 32 = 0#1 by decide,
+      show BitVec.access (1#64 <<< 32) 32 = 1#1 by decide, hw] at h
+  exact absurd h (by decide)
+
+/-! ### 8. Injected Bug — `read_ylen_csr 0x341` Returning Raw `mepc_y` Without `IALIGN = 32` -/
+
+/-- **Injected Bug (`read_ylen_csr`)**: reads `Register.mepc_y` directly without
+    calling `get_mepc_y ()`, skipping `align_pc` (`IALIGN = 32`) and sealed-tag clearing. -/
+def read_ylen_csr_buggy_raw_mepc (csr : BitVec 12) (w : Capability) : SailM Capability :=
+  if csr == 0x341#12 then readReg Register.mepc_y
+  else read_ylen_csr csr w
+
+theorem buggy_read_mepc_y_raw_misses_ialign32_caught :
+    ¬ (∀ (w : Capability) (s s' : State) (c' : Capability),
+        (read_ylen_csr_buggy_raw_mepc 0x341#12 w).run s = .ok c' s' →
+        (currentlyEnabled .Ext_Zca).run s = .ok false s →
+        Sail.BitVec.extractLsb c'.address 1 0 = 0#2 ∧
+        (∀ raw, s.regs.get? Register.mepc_y = some raw →
+          raw.sealed = true →
+          Sail.BitVec.extractLsb raw.address 1 0 ≠ 0#2 →
+          c'.tag = false)) := by
+  intro hspec
+  let badEpc : Capability := { root_cap with sealed := true, address := 0x1002#64 }
+  let s0 : State :=
+    { (singleRegState Register.mepc_y badEpc) with
+      regs := (singleRegState Register.mepc_y badEpc).regs.insert Register.misa 0#64 }
+  have hmisa : s0.regs.get? Register.misa = some 0#64 := regs_get_insert_self _ _ _
+  have hmepc : s0.regs.get? Register.mepc_y = some badEpc := by
+    unfold s0 singleRegState; simp [Std.ExtDHashMap.get?_insert]
+  have hsup_c : hartSupports .Ext_C = true := by
+    rw [hartSupports]
+    simp [show hartSupports .Ext_Zca = true by rw [hartSupports],
+          show hartSupports .Ext_Zcd = true by rw [hartSupports],
+          show Functions.xlen = 64 from rfl]
+  have hno_zca : (currentlyEnabled .Ext_Zca).run s0 = .ok false s0 := by
+    unfold currentlyEnabled
+    cases hartSupports .Ext_Zca
+    · simp only [andM_pure_false]
+    · simp only [andM_pure_true]
+      have hno_c : (currentlyEnabled .Ext_C).run s0 = .ok false s0 := by
+        unfold currentlyEnabled
+        rw [hsup_c]
+        simp only [andM_pure_true]
+        rw [esm_bind_ok (readReg_eval hmisa)]; rfl
+      rw [esm_bind_ok hno_c]
+      simp [hsup_c, Functions.not]
+  have hrun : (read_ylen_csr_buggy_raw_mepc 0x341#12 root_cap).run s0 = .ok badEpc s0 :=
+    readReg_eval hmepc
+  have ⟨halign, _⟩ := hspec root_cap s0 s0 badEpc hrun hno_zca
+  exact absurd halign (by decide)
+
 end CheriProofs.Tests.AsrAndCsrIsolation

@@ -462,4 +462,190 @@ theorem execute_SFENCE_SINVAL_VMA_independent_of_asr (s : State) (p : Privilege)
         rw [esm_bind_ok hflush]; rfl
   exact ⟨hsf, hsf⟩
 
+/-! ### 6. CHERI CSR Enablement & Access Control (`ddc`, `*tidc`, Debug CSRs) -/
+
+/-- Exact `is_CSR_defined` characterization for the 7 CHERI CSRs (`ddc`, `mtidc`,
+    `stidc`, `utidc`, `drootcsel`, `drootc`, `dddc`). -/
+theorem is_CSR_defined_cheri_spec :
+    is_CSR_defined 0x03F#12 = cheri_registers_enabled () ∧
+    is_CSR_defined 0x37F#12 = cheri_registers_enabled () ∧
+    is_CSR_defined 0x17F#12 = ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_S)) ∧
+    is_CSR_defined 0x07F#12 = ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_U)) ∧
+    is_CSR_defined 0x7BD#12 = ((cheri_registers_enabled ()) <&&> (readReg Register.debug_mode_active)) ∧
+    is_CSR_defined 0x7BE#12 = ((cheri_registers_enabled ()) <&&> (readReg Register.debug_mode_active)) ∧
+    is_CSR_defined 0x7BF#12 = ((cheri_registers_enabled ()) <&&> (readReg Register.debug_mode_active)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Exact `check_CSR` evaluation for `ddc` (`0x03F`), `mtidc` (`0x37F`),
+    `stidc` (`0x17F`), and `utidc` (`0x07F`), capturing enablement gating
+    (`cheri_registers_enabled`, `Ext_S`, `Ext_U`), privilege level, and `PCC.ASR`. -/
+theorem check_CSR_cheri_iff (p : Privilege) (isWrite : Bool) (s : State)
+    (cheri_en s_en u_en has_asr : Bool)
+    (hce : (cheri_registers_enabled ()).run s = .ok cheri_en s)
+    (hs : (currentlyEnabled .Ext_S).run s = .ok s_en s)
+    (hu : (currentlyEnabled .Ext_U).run s = .ok u_en s)
+    (hasr : (pcc_access_system_regs ()).run s = .ok has_asr s) :
+    (check_CSR 0x03F#12 p isWrite).run s = .ok cheri_en s ∧
+    (check_CSR 0x37F#12 p isWrite).run s =
+      .ok (cheri_en && check_CSR_priv 0x37F#12 p && (has_asr || !isWrite)) s ∧
+    (check_CSR 0x17F#12 p isWrite).run s =
+      .ok (cheri_en && s_en && check_CSR_priv 0x17F#12 p && (has_asr || !isWrite)) s ∧
+    (check_CSR 0x07F#12 p isWrite).run s =
+      .ok (cheri_en && u_en && (has_asr || !isWrite)) s := by
+  have htail : ∀ (csr : BitVec 12),
+      csr = 0x03F#12 ∨ csr = 0x37F#12 ∨ csr = 0x17F#12 ∨ csr = 0x07F#12 →
+      check_CSR_access csr isWrite = true ∧
+      (check_TVM_SATP csr p).run s = .ok true s ∧
+      (check_Counteren csr p).run s = .ok true s ∧
+      (check_Stimecmp csr p).run s = .ok true s ∧
+      (check_seed_CSR csr p isWrite).run s = .ok true s := by
+    intro csr hcsr
+    rcases hcsr with rfl | rfl | rfl | rfl <;> exact ⟨by cases isWrite <;> decide, rfl, rfl, rfl, rfl⟩
+  have hstep : ∀ (csr : BitVec 12) (hcsr : csr = 0x03F#12 ∨ csr = 0x37F#12 ∨ csr = 0x17F#12 ∨ csr = 0x07F#12)
+      (def_val : Bool),
+      (is_CSR_defined csr).run s = .ok def_val s →
+      (check_CSR csr p isWrite).run s =
+        .ok (def_val && check_CSR_priv csr p && (has_asr || !(csrRequiresAsr csr isWrite))) s := by
+    intro csr hcsr def_val hdef
+    obtain ⟨hacc, htvm, hcnt, hst, hsd⟩ := htail csr hcsr
+    unfold check_CSR
+    have hc_asr := check_CSR_ASR_iff csr isWrite s has_asr hasr
+    cases def_val
+    · simp only [andM, toBool]
+      rw [esm_bind_ok hdef]; rfl
+    · simp only [andM, toBool]
+      rw [esm_bind_ok hdef]
+      cases hpriv : check_CSR_priv csr p
+      · rfl
+      · simp only [pure_bind, hacc]
+        rw [esm_bind_ok hc_asr]
+        cases (has_asr || !(csrRequiresAsr csr isWrite))
+        · rfl
+        · rw [esm_bind_ok htvm, esm_bind_ok hcnt, esm_bind_ok hst, hsd]; rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · have h := hstep 0x03F#12 (Or.inl rfl) cheri_en hce
+    rw [h]
+    have hpriv_u : check_CSR_priv 0x03F#12 p = true := by cases p <;> decide
+    have hreq : csrRequiresAsr 0x03F#12 isWrite = false := by cases isWrite <;> decide
+    simp [hpriv_u, hreq]
+  · have h := hstep 0x37F#12 (Or.inr (Or.inl rfl)) cheri_en hce
+    rw [h]
+    have hreq : csrRequiresAsr 0x37F#12 isWrite = isWrite := by cases isWrite <;> decide
+    simp [hreq]
+  · have hdef : (is_CSR_defined 0x17F#12).run s = .ok (cheri_en && s_en) s := by
+      change ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_S)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hce]; cases cheri_en
+      · rfl
+      · exact hs
+    have h := hstep 0x17F#12 (Or.inr (Or.inr (Or.inl rfl))) (cheri_en && s_en) hdef
+    rw [h]
+    have hreq : csrRequiresAsr 0x17F#12 isWrite = isWrite := by cases isWrite <;> decide
+    simp [hreq]
+  · have hdef : (is_CSR_defined 0x07F#12).run s = .ok (cheri_en && u_en) s := by
+      change ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_U)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hce]; cases cheri_en
+      · rfl
+      · exact hu
+    have h := hstep 0x07F#12 (Or.inr (Or.inr (Or.inr rfl))) (cheri_en && u_en) hdef
+    rw [h]
+    have hpriv_u : check_CSR_priv 0x07F#12 p = true := by cases p <;> decide
+    have hreq : csrRequiresAsr 0x07F#12 isWrite = isWrite := by cases isWrite <;> decide
+    simp [hpriv_u, hreq]
+
+private theorem doCSR_of_is_CSR_defined_false (csr : BitVec 12) (rs1 rd : regidx) (op : csrop)
+    (isWrite isImm : Bool) (s : State) (res : ExecutionResult) (s' : State)
+    (hundef : (is_CSR_defined csr).run s = .ok false s)
+    (hrun : (doCSR csr rs1 rd op isWrite isImm).run s = .ok res s') :
+    res = .Illegal_Instruction () ∧ s' = s := by
+  unfold doCSR at hrun
+  sail_step hrun => p, s1, hp
+  have hs1 := stateEq_cur_privilege s p s1 hp; rw [hs1] at hrun
+  sail_step hrun => ok, s2, hok
+  unfold check_CSR at hok
+  have ⟨hok_f, hs2⟩ : ok = false ∧ s2 = s := by
+    unfold andM toBool at hok
+    rw [esm_bind_ok hundef] at hok
+    exact ⟨(pure_ok_iff.mp hok).1.symm, (pure_ok_iff.mp hok).2.symm⟩
+  subst hok_f; rw [hs2] at hrun
+  simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
+  exact ⟨hrun.1.symm, hrun.2.symm⟩
+
+/-- **CHERI CSR Enablement Enforcement**: Whenever `cheri_registers_enabled ()`
+    returns `false`, accessing any of the 7 CHERI CSRs (`ddc`, `mtidc`, `stidc`,
+    `utidc`, `drootcsel`, `drootc`, `dddc`) traps with `Illegal_Instruction ()`
+    and leaves state `s` unchanged. -/
+theorem doCSR_cheri_disabled_illegal (csr : BitVec 12) (rs1 rd : regidx) (op : csrop)
+    (isWrite isImm : Bool) (s : State) (res : ExecutionResult) (s' : State)
+    (hcsr : csr = 0x03F#12 ∨ csr = 0x37F#12 ∨ csr = 0x17F#12 ∨ csr = 0x07F#12 ∨
+            csr = 0x7BD#12 ∨ csr = 0x7BE#12 ∨ csr = 0x7BF#12)
+    (hdis : (cheri_registers_enabled ()).run s = .ok false s)
+    (hrun : (doCSR csr rs1 rd op isWrite isImm).run s = .ok res s') :
+    res = .Illegal_Instruction () ∧ s' = s := by
+  have hundef : (is_CSR_defined csr).run s = .ok false s := by
+    rcases hcsr with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact hdis
+    · exact hdis
+    · change ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_S)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hdis]; rfl
+    · change ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_U)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hdis]; rfl
+    · change ((cheri_registers_enabled ()) <&&> (readReg Register.debug_mode_active)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hdis]; rfl
+    · change ((cheri_registers_enabled ()) <&&> (readReg Register.debug_mode_active)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hdis]; rfl
+    · change ((cheri_registers_enabled ()) <&&> (readReg Register.debug_mode_active)).run s = _
+      unfold andM toBool; rw [esm_bind_ok hdis]; rfl
+  exact doCSR_of_is_CSR_defined_false csr rs1 rd op isWrite isImm s res s' hundef hrun
+
+/-- **`stidc` Requires `Ext_S` Enabled**: Whenever `currentlyEnabled .Ext_S` returns
+    `false`, accessing `stidc` (`0x17F`) traps with `Illegal_Instruction ()` and leaves
+    state `s` unchanged (even when `cheri_registers_enabled ()` is `true` or errors). -/
+theorem doCSR_stidc_without_S_illegal (rs1 rd : regidx) (op : csrop)
+    (isWrite isImm : Bool) (s : State) (res : ExecutionResult) (s' : State)
+    (hnoS : (currentlyEnabled .Ext_S).run s = .ok false s)
+    (hrun : (doCSR 0x17F#12 rs1 rd op isWrite isImm).run s = .ok res s') :
+    res = .Illegal_Instruction () ∧ s' = s := by
+  unfold doCSR at hrun
+  sail_step hrun => p, s1, hp
+  have hs1 := stateEq_cur_privilege s p s1 hp; rw [hs1] at hrun
+  sail_step hrun => ok, s2, hok
+  unfold check_CSR at hok
+  have ⟨hok_f, hs2⟩ : ok = false ∧ s2 = s := by
+    rcases andM_ok_elim hok with ⟨hdef, hf⟩ | ⟨sd, hdef, _⟩
+    · have hsd : s2 = s := stateEq_is_CSR_defined 0x17F#12 s false s2 hdef
+      exact ⟨hf, hsd⟩
+    · have hdef' : ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_S)).run s = .ok true sd := hdef
+      obtain ⟨sc, hce, hs⟩ := andM_ok_true hdef'
+      have hsc := stateEq_cheri_registers_enabled s true sc hce
+      rw [hsc, hnoS] at hs
+      cases hs
+  subst hok_f; rw [hs2] at hrun
+  simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
+  exact ⟨hrun.1.symm, hrun.2.symm⟩
+
+/-- **`utidc` Requires `Ext_U` Enabled**: Whenever `currentlyEnabled .Ext_U` returns
+    `false`, accessing `utidc` (`0x07F`) traps with `Illegal_Instruction ()` and leaves
+    state `s` unchanged (even when `cheri_registers_enabled ()` is `true` or errors). -/
+theorem doCSR_utidc_without_U_illegal (rs1 rd : regidx) (op : csrop)
+    (isWrite isImm : Bool) (s : State) (res : ExecutionResult) (s' : State)
+    (hnoU : (currentlyEnabled .Ext_U).run s = .ok false s)
+    (hrun : (doCSR 0x07F#12 rs1 rd op isWrite isImm).run s = .ok res s') :
+    res = .Illegal_Instruction () ∧ s' = s := by
+  unfold doCSR at hrun
+  sail_step hrun => p, s1, hp
+  have hs1 := stateEq_cur_privilege s p s1 hp; rw [hs1] at hrun
+  sail_step hrun => ok, s2, hok
+  unfold check_CSR at hok
+  have ⟨hok_f, hs2⟩ : ok = false ∧ s2 = s := by
+    rcases andM_ok_elim hok with ⟨hdef, hf⟩ | ⟨sd, hdef, _⟩
+    · exact ⟨hf, stateEq_is_CSR_defined 0x07F#12 s false s2 hdef⟩
+    · have hdef' : ((cheri_registers_enabled ()) <&&> (currentlyEnabled .Ext_U)).run s = .ok true sd := hdef
+      obtain ⟨sc, hce, hu⟩ := andM_ok_true hdef'
+      have hsc := stateEq_cheri_registers_enabled s true sc hce
+      rw [hsc, hnoU] at hu
+      cases hu
+  subst hok_f; rw [hs2] at hrun
+  simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
+  exact ⟨hrun.1.symm, hrun.2.symm⟩
+
 end CheriProofs
