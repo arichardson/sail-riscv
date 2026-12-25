@@ -649,20 +649,25 @@ example :
       (read_ylen_csr 0x341#12 w).run s = .ok c' s' →
       s' = s ∧
       ∃ raw zca,
-        let al := if zca then BitVec.update raw.address 0 0#1
-                  else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))
         s.regs.get? Register.mepc_y = some raw ∧
         (currentlyEnabled .Ext_Zca).run s = .ok zca s ∧
-        c'.address = al ∧
-        BitVec.access c'.address 0 = 0#1 ∧
-        (zca = false → Sail.BitVec.extractLsb c'.address 1 0 = 0#2) ∧
-        (get_mepc ()).run s = .ok al s ∧
-        capWellFormed c' ∧
-        capLeq c' raw ∧
-        (raw.sealed = true → al ≠ raw.address → c'.tag = false) ∧
-        (raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
-          al = raw.address → c' = raw) :=
+        (get_mepc ()).run s = .ok (alignedPcAddr zca raw.address) s ∧
+        EpcReadResult raw c' zca :=
   read_ylen_csr_mepc_spec
+
+example (raw c' : Capability) (zca : Bool) (h : EpcReadResult raw c' zca) :
+    let al := if zca then BitVec.update raw.address 0 0#1
+              else Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))
+    c'.address = al ∧
+    BitVec.access c'.address 0 = 0#1 ∧
+    (zca = false → Sail.BitVec.extractLsb c'.address 1 0 = 0#2) ∧
+    capWellFormed c' ∧
+    capLeq c' raw ∧
+    (raw.sealed = true → al ≠ raw.address → c'.tag = false) ∧
+    (raw.tag = true → capWellFormed raw → (∃ b t, capBounds raw = some (b, t)) →
+      al = raw.address → c' = raw) :=
+  ⟨h.addr_aligned, h.bit0_zero, h.ialign32_low_zero, h.wellFormed,
+   h.authority_le, h.sealed_cleared, h.unchanged_identity⟩
 
 end StatementPinning
 

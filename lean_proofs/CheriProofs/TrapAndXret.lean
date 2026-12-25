@@ -350,38 +350,22 @@ theorem prepare_xret_target_ialign32 (p : Privilege) (s s' : State) (ret_addr : 
     (raw.sealed = true → Sail.BitVec.extractLsb raw.address 1 0 ≠ 0#2 →
       (s'.regs.get? Register.nextPCC).map (·.tag) = some false) := by
   obtain ⟨hpriv, epc_y, hepc, rfl, _, hs', _⟩ := prepare_xret_target_unseals_epc p s s' ret_addr hrun
-  cases p with
-  | User => exact absurd rfl hpriv
-  | Machine =>
-    have hspec := read_ylen_csr_mepc_spec raw s s epc_y hepc
-    obtain ⟨_, raw', zca, hraw', hzca', _, _, hbits10, _, _, _, hseal, _⟩ := hspec
-    dsimp only at hraw
-    rw [hraw] at hraw'; have hraw_eq : raw' = raw := (Option.some.inj hraw').symm; rw [hraw_eq] at hseal
-    rw [hno_zca] at hzca'; cases hzca'
-    refine ⟨hpriv, hbits10 rfl, fun hs hnz => ?_⟩
-    have hne : Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2)) ≠ raw.address := by
-      intro heq
-      have h0 : Sail.BitVec.extractLsb (Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))) 1 0 = 0#2 := by
-        change Sail.BitVec.extractLsb (BitVec.updateSubrange raw.address 1 0 0#2) 1 0 = 0#2
-        simp only [Sail.BitVec.extractLsb, BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
-      rw [heq] at h0; exact hnz h0
-    rw [hs', Std.ExtDHashMap.get?_insert_self]
-    simp [unsealCap, hseal hs hne]
-  | Supervisor =>
-    have hspec := read_ylen_csr_sepc_spec raw s s epc_y hepc
-    obtain ⟨_, raw', zca, hraw', hzca', _, _, hbits10, _, _, _, hseal, _⟩ := hspec
-    dsimp only at hraw
-    rw [hraw] at hraw'; have hraw_eq : raw' = raw := (Option.some.inj hraw').symm; rw [hraw_eq] at hseal
-    rw [hno_zca] at hzca'; cases hzca'
-    refine ⟨hpriv, hbits10 rfl, fun hs hnz => ?_⟩
-    have hne : Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2)) ≠ raw.address := by
-      intro heq
-      have h0 : Sail.BitVec.extractLsb (Sail.BitVec.updateSubrange raw.address 1 0 (zeros (n := 2))) 1 0 = 0#2 := by
-        change Sail.BitVec.extractLsb (BitVec.updateSubrange raw.address 1 0 0#2) 1 0 = 0#2
-        simp only [Sail.BitVec.extractLsb, BitVec.updateSubrange, Sail.BitVec.updateSubrange']; bv_decide
-      rw [heq] at h0; exact hnz h0
-    rw [hs', Std.ExtDHashMap.get?_insert_self]
-    simp [unsealCap, hseal hs hne]
+  have hres : EpcReadResult raw epc_y false := by
+    cases p with
+    | User => exact absurd rfl hpriv
+    | Machine =>
+      obtain ⟨_, raw', zca, hraw', hzca', _, hres⟩ := read_ylen_csr_mepc_spec raw s s epc_y hepc
+      dsimp only at hraw; rw [hraw] at hraw'
+      rw [hno_zca] at hzca'; cases hzca'
+      exact (Option.some.inj hraw').symm ▸ hres
+    | Supervisor =>
+      obtain ⟨_, raw', zca, hraw', hzca', _, hres⟩ := read_ylen_csr_sepc_spec raw s s epc_y hepc
+      dsimp only at hraw; rw [hraw] at hraw'
+      rw [hno_zca] at hzca'; cases hzca'
+      exact (Option.some.inj hraw').symm ▸ hres
+  refine ⟨hpriv, hres.ialign32_low_zero rfl, fun hseal hnz => ?_⟩
+  rw [hs', Std.ExtDHashMap.get?_insert_self]
+  simp [unsealCap, hres.sealed_cleared hseal (alignedPcAddr_ialign32_ne_of_low_nz hnz)]
 
 /-- **Contrast with `prepare_xret_target`**: `prepare_trap_vector` installs
     `{ tvec with address := addr }` directly into `nextPCC` WITHOUT unsealing
