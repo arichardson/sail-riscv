@@ -25,4 +25,5 @@ roots = [
   "TestStepAndDecode",
   "TestLocalCapNonLeakage",
   "TestInvalidAddr",
+  "TestSealedCaps",
 ]
