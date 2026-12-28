@@ -36,3 +36,4 @@ import CheriProofs.CtrlAndMemSafety
 import CheriProofs.VmemCongruence
 import CheriProofs.VmemIsolation
 import CheriProofs.SvaduIntegrity
+import CheriProofs.Totality

@@ -25,6 +25,7 @@ roots = [
   "TestStepAndDecode",
   "TestLocalCapNonLeakage",
   "TestVmemIsolation",
+  "TestTotality",
   "TestSvaduIntegrity",
   "TestInvalidAddr",
   "TestSealedCaps",
