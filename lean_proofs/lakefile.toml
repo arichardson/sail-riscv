@@ -16,6 +16,7 @@ roots = [
   "TestCompression",
   "TestCommon",
   "TestNoMalformedTag",
+  "TestCapMonotonicity",
   "TestSentryDiscipline",
   "TestInvalidAddr",
 ]
