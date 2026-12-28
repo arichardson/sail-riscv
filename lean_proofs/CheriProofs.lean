@@ -33,3 +33,5 @@ import CheriProofs.StepAndDecode
 import CheriProofs.LocalCapNonLeakage
 import CheriProofs.SealedCaps
 import CheriProofs.CtrlAndMemSafety
+import CheriProofs.VmemCongruence
+import CheriProofs.VmemIsolation
