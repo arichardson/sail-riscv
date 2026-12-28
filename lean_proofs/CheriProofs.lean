@@ -21,9 +21,9 @@ import CheriProofs.NotXret
 import CheriProofs.CsrAndTraps
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
-import CheriProofs.SentryDiscipline
 import CheriProofs.NoMalformedTag
 import CheriProofs.CapMonotonicity
+import CheriProofs.SentryDiscipline
 import CheriProofs.MemAndFetchSafety
 import CheriProofs.CapLoadStorePermissions
 import CheriProofs.VmemAndPte
@@ -31,9 +31,12 @@ import CheriProofs.RvyGatingAndExactSpecs
 import CheriProofs.YbldSpec
 import CheriProofs.StepAndDecode
 import CheriProofs.LocalCapNonLeakage
-import CheriProofs.SealedCaps
 import CheriProofs.CtrlAndMemSafety
 import CheriProofs.VmemCongruence
 import CheriProofs.VmemIsolation
 import CheriProofs.SvaduIntegrity
+import CheriProofs.SandboxCore
+import CheriProofs.SandboxTraps
+import CheriProofs.Sandboxing
 import CheriProofs.Totality
+import CheriProofs.SealedCaps
