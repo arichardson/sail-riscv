@@ -22,3 +22,4 @@ import CheriProofs.CsrAndTraps
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
 import CheriProofs.SentryDiscipline
+import CheriProofs.NoMalformedTag

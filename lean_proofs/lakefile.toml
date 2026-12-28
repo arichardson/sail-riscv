@@ -15,6 +15,7 @@ srcDir = "tests"
 roots = [
   "TestCompression",
   "TestCommon",
+  "TestNoMalformedTag",
   "TestSentryDiscipline",
   "TestInvalidAddr",
 ]
