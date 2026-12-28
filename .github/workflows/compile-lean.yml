@@ -4,13 +4,42 @@ on: [push, pull_request, workflow_dispatch]
 
 env:
   OPAMVERBOSE: 1
+  SAIL_COMMIT: b888c57ed29d8ac486543d582204d95a554dc181
 
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         version: [5.2.1]
         os: [ubuntu-latest]
+        suite: [rv64d, rv32d, no-zylg, minimal-integrity, svadu]
+        include:
+          - suite: rv64d
+            cmake_target: generated_lean_rv64d
+            model_dir: build/model/Lean_RV64D
+            proof_dir: lean_proofs
+            test_cmd: ./tests/test_bug_detection.sh
+          - suite: rv32d
+            cmake_target: generated_lean_rv32d
+            model_dir: build/model/Lean_RV32D
+            proof_dir: lean_proofs_rv32
+            test_cmd: ./tests/test_rv32.sh
+          - suite: no-zylg
+            cmake_target: generated_lean_rv64d_no_zylg
+            model_dir: build/model/no_zylg/Lean_RV64D
+            proof_dir: lean_proofs_no_zylg
+            test_cmd: ./test_no_zylg.sh
+          - suite: minimal-integrity
+            cmake_target: generated_lean_rv64d_minimal_integrity
+            model_dir: build/model/minimal_integrity/Lean_RV64D
+            proof_dir: lean_proofs_minimal_integrity
+            test_cmd: ./test_minimal_integrity.sh
+          - suite: svadu
+            cmake_target: generated_lean_rv64d_svadu
+            model_dir: build/model/svadu/Lean_RV64D
+            proof_dir: lean_proofs_svadu
+            test_cmd: ./test_svadu.sh
 
     runs-on: ${{ matrix.os }}
 
@@ -20,31 +49,29 @@ jobs:
       - name: System dependencies (ubuntu)
         if: startsWith(matrix.os, 'ubuntu')
         run: |
-          sudo apt install -y build-essential libgmp-dev z3 cvc4 opam ninja-build
+          sudo apt-get update
+          sudo apt-get install -y build-essential libgmp-dev z3 cvc4 opam ninja-build
 
       - name: Restore cached opam
         id: cache-opam-restore
         uses: actions/cache/restore@v4
         with:
           path: ~/.opam
-          key: ${{ matrix.os }}-${{ matrix.version }}
+          key: opam-${{ matrix.os }}-ocaml-${{ matrix.version }}-sail-${{ env.SAIL_COMMIT }}
 
-      - name: Setup opam
+      - name: Setup opam and install Sail
         if: steps.cache-opam-restore.outputs.cache-hit != 'true'
         run: |
           opam init --yes --no-setup --shell=sh --compiler=${{ matrix.version }}
-          opam install dune
-
-      - name: Install Sail
-        run: |
+          opam install --yes dune
           # TODO: switch back to rems-project/sail once Lean backend fixes are merged
-          git clone --branch fix-lean-shadowing-and-split-order https://github.com/arichardson/sail.git
+          git clone https://github.com/arichardson/sail.git
+          git -C sail checkout "${SAIL_COMMIT}"
           eval $(opam env)
-          (cd sail; opam install sail --deps-only --yes)
-          (cd sail; make install)
+          (cd sail && opam install sail --deps-only --yes && make install)
 
       - name: Save cached opam
-        id: cache-opam-save
+        if: steps.cache-opam-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.opam
@@ -55,32 +82,41 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Build the Sail RISCV Model for Lean
+      - name: Build the Sail RISCV Model for Lean (${{ matrix.suite }})
         run: |
           eval $(opam config env)
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -G Ninja
-          cmake --build build/ --target generated_lean_rv64d generated_lean_executable_rv64d
+          cmake --build build/ --target ${{ matrix.cmake_target }}
 
-      - name: Restore cached .lake directory
+      - name: Restore cached .lake directories (${{ matrix.suite }})
         id: cache-lake-restore
         uses: actions/cache/restore@v4
         with:
           path: |
-            build/model/Lean_RV64D/.lake
-            build/model/Lean_RV64D_executable/.lake
-          key: ${{ matrix.os }}-${{ matrix.version }}
+            ${{ matrix.model_dir }}/.lake
+            ${{ matrix.proof_dir }}/.lake
+          key: lake-${{ matrix.os }}-${{ matrix.suite }}-${{ env.SAIL_COMMIT }}-${{ hashFiles('model/**/*.sail', 'handwritten_support/RiscvExtras.lean', 'config/*.json', 'lean_proofs*/lean-toolchain', 'lean_proofs*/lakefile.toml') }}
+          restore-keys: |
+            lake-${{ matrix.os }}-${{ matrix.suite }}-${{ env.SAIL_COMMIT }}-
+            lake-${{ matrix.os }}-${{ matrix.suite }}-
 
-      - name: Use Lean to build the model and report errors
+      - name: Build Lean model (${{ matrix.suite }})
         run: |
-          cd build/model/Lean_RV64D/
+          cd ${{ matrix.model_dir }}
           lake update
           lake build
 
-      - name: Save cached .lake directory
-        id: cache-lake-save
+      - name: Run CHERI security proofs (${{ matrix.suite }})
+        run: |
+          cd ${{ matrix.proof_dir }}
+          lake update
+          ${{ matrix.test_cmd }}
+
+      - name: Save cached .lake directories (${{ matrix.suite }})
+        if: steps.cache-lake-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            build/model/Lean_RV64D/.lake
-            build/model/Lean_RV64D_executable/.lake
+            ${{ matrix.model_dir }}/.lake
+            ${{ matrix.proof_dir }}/.lake
           key: ${{ steps.cache-lake-restore.outputs.cache-primary-key }}
