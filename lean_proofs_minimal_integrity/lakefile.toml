@@ -1,0 +1,15 @@
+name = "cheri_proofs_minimal_integrity"
+defaultTargets = ["TestMinimalIntegrity"]
+moreLeanArgs = ["--tstack=400000"]
+
+[[require]]
+name = "Lean_RV64D"
+path = "../build/model/minimal_integrity/Lean_RV64D"
+
+[[lean_lib]]
+name = "CheriProofs"
+srcDir = "../lean_proofs"
+
+[[lean_lib]]
+name = "TestMinimalIntegrity"
+roots = ["TestMinimalIntegrity"]
