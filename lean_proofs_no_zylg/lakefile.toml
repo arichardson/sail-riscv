@@ -1,0 +1,15 @@
+name = "cheri_proofs_no_zylg"
+defaultTargets = ["TestNoZylg"]
+moreLeanArgs = ["--tstack=400000"]
+
+[[require]]
+name = "Lean_RV64D"
+path = "../build/model/no_zylg/Lean_RV64D"
+
+[[lean_lib]]
+name = "CheriProofs"
+srcDir = "../lean_proofs"
+
+[[lean_lib]]
+name = "TestNoZylg"
+roots = ["TestNoZylg"]
