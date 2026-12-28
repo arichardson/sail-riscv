@@ -109,10 +109,21 @@ function check_pmp() -> bool = {
   valid
 }
 
+function check_invalid_addr_config() -> bool = {
+  var valid : bool = true;
+  if (config memory.translation.invalid_addr_conversion : bool) & xlen != 64
+  then {
+    valid = false;
+    print_endline("invalid_addr_conversion is only supported on RV64.");
+  };
+  valid
+}
+
 function config_is_valid() -> bool = {
     check_privs()
   & check_mmu_config()
   & check_mem_layout()
   & check_vlen_elen()
   & check_pmp()
+  & check_invalid_addr_config()
 }

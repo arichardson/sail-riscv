@@ -40,7 +40,7 @@ function ext_rvfi_reset () = {
 
 // Implementations are allowed to choose whether to clear the tag
 // when invalid address legalisation does not modify the address
-let sys_cheri_accurate_tag_clearing = false
+let sys_cheri_accurate_tag_clearing : bool = config extensions.Y.accurate_tag_clearing
 
 // Modify a capability when storing in a register that cannot store all invalid
 // addresses. The address may need to be changed, and if that happens the

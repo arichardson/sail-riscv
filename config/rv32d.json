@@ -24,7 +24,8 @@
       "allowed_within_exp": 0
     },
     "translation": {
-      "dirty_update": false
+      "dirty_update": false,
+      "invalid_addr_conversion": false
     }
   },
   "platform": {
@@ -79,7 +80,8 @@
       "supported": true
     },
     "Y": {
-      "supported": true
+      "supported": true,
+      "accurate_tag_clearing": false
     },
     "Zicbom": {
       "supported": true
