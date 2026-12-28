@@ -25,3 +25,4 @@ import CheriProofs.SentryDiscipline
 import CheriProofs.NoMalformedTag
 import CheriProofs.CapMonotonicity
 import CheriProofs.MemAndFetchSafety
+import CheriProofs.CapLoadStorePermissions
