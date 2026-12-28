@@ -9,3 +9,4 @@ import CheriProofs.StateTransitions
 -- Layer 2: Memory subsystem, per-instruction lemmas, and full-ISA non-capability dispatch engine
 import CheriProofs.RamAndContracts
 import CheriProofs.MemorySubsystem
+import CheriProofs.MemorySafety
