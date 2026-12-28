@@ -20,3 +20,4 @@ import CheriProofs.NotXret
 -- Layer 3: Distinct security property proof files (one file per property family)
 import CheriProofs.CsrAndTraps
 import CheriProofs.AsrEnforcement
+import CheriProofs.TrapAndXret
