@@ -71,21 +71,21 @@ bitfield EncMetadata_64 : bits(64) = {
 mapping ap_p_encdec_64 : bits(cap_AP_P_width_64) <-> (ArchPerms, PointerMode) = {
   bool_bits(SL) @ bool_bits(LG) @ bool_bits(LM) @ bool_bits(ASR) @
   bool_bits(X) @ bool_bits(R) @ bool_bits(W) @ bool_bits(C) @ pointer_mode_encdec(P)
-    if (not(ASR) | X) & (not(C) | (R | W)) & (P == pointer_mode_encdec(0b0) | X) & (not(SL) | (C & W)) & (not(LG | LM) | (C & R)) <->
+    if (sys_cheri_zylg | (not(SL) & not(LG))) & (not(ASR) | X) & (not(C) | (R | W)) & (P == pointer_mode_encdec(0b0) | X) & (not(SL) | (C & W)) & (not(LG | LM) | (C & R)) <->
   (struct{R, W, C, X, LM, SL, LG, ASR}, P)
-    if (not(ASR) | X) & (not(C) | (R | W)) & (P == pointer_mode_encdec(0b0) | X) & (not(SL) | (C & W)) & (not(LG | LM) | (C & R)),
+    if (sys_cheri_zylg | (not(SL) & not(LG))) & (not(ASR) | X) & (not(C) | (R | W)) & (P == pointer_mode_encdec(0b0) | X) & (not(SL) | (C & W)) & (not(LG | LM) | (C & R)),
 }
 
 // Ideally ap_p_encdec(({null,root}_perms, IntPtrMode)), but spurious incomplete match side-effect at toplevel
 let null_ap_p_64 = 0b000000000
-let root_ap_p_64 = 0b111111111
+let root_ap_p_64 : bits(cap_AP_P_width_64) = if sys_cheri_zylg then 0b111111111 else 0b001111111
 
 // Perform the XLEN-specific YPERMC legalization.
 function legalizePermsAndMode_64(perms : ArchPerms, mode : PointerMode) -> (ArchPerms, PointerMode) = {
   let perms = if perms.R | perms.W then perms else {perms with C=false}; // base-1
-  let perms = if perms.C & perms.R then perms else {perms with LG=false}; // Zylg-1
+  let perms = if sys_cheri_zylg & perms.C & perms.R then perms else {perms with LG=false}; // Zylg-1
   let perms = if perms.C & perms.R then perms else {perms with LM=false}; // base-2
-  let perms = if perms.C & perms.W then perms else {perms with SL=false}; // Zylg-2
+  let perms = if sys_cheri_zylg & perms.C & perms.W then perms else {perms with SL=false}; // Zylg-2
   let perms = if perms.X then perms else {perms with ASR=false}; // base-3
   let mode  = if perms.X then mode else pointer_mode_encdec(0b0); // Zyhybrid-1
   (perms, mode)

@@ -152,7 +152,7 @@ function ap_p_valid_bits(ap_p) = {
 }
 
 let null_ap_p : bits(cap_AP_P_width) = if xlen == 32 then 0b00000 else 0b000000000
-let root_ap_p : bits(cap_AP_P_width) = if xlen == 32 then 0b01001 else 0b111111111
+let root_ap_p : bits(cap_AP_P_width) = if xlen == 32 then 0b01001 else if sys_cheri_zylg then 0b111111111 else 0b001111111
 
 // Perform the XLEN-specific ACPERMS legalization.
 function legalizePermsAndMode(perms : ArchPerms, mode : PointerMode) -> (ArchPerms, PointerMode) = {

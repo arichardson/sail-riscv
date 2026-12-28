@@ -304,7 +304,7 @@ function test_cheri_permission_encoding() -> unit = {
     assert(Y(dstR) == sealed_root);
     X(modeR) = [Mk_BitPerms(zeros()) with G = 0b1].bits;
     assert(execute(YPERMC(dstR, capR, modeR)) == RETIRE_SUCCESS);
-    assert(Y(dstR) == {sealed_root with g = 0b0});
+    assert(Y(dstR) == (if sys_cheri_zylg then {sealed_root with g = 0b0} else sealed_root));
     X(modeR) = [Mk_BitPerms(zeros()) with W = 0b1].bits;
     assert(execute(YPERMC(dstR, capR, modeR)) == RETIRE_SUCCESS);
     assert(not(Y(dstR).tag));
@@ -866,19 +866,30 @@ function test_cheri_bad_jump() -> unit = {
 function test_cheri_global() -> unit = {
     let data_cap = root_cap;
     let (root_perms, _) = ap_p_decode(root_ap_p);
-    let no_lg_perms = {root_perms with LG=false};
-    let auth_cap = setArchPerms({root_cap with address=zeros()@0x80000000}, no_lg_perms);
-
     let data_reg = Regidx(0b00001);
     let auth_reg = Regidx(0b00010);
 
     PCC = {setCapMode(PCC, CapPtrMode)};
-    Y(data_reg) = data_cap;
-    Y(auth_reg) = auth_cap;
+    if sys_cheri_zylg then {
+        let no_lg_perms = {root_perms with LG=false};
+        let auth_cap = setArchPerms({root_cap with address=zeros()@0x80000000}, no_lg_perms);
 
-    assert(execute(StoreCapImm(data_reg, auth_reg, zeros())) == RETIRE_SUCCESS);
-    assert(execute(LoadCapImm(data_reg, auth_reg, zeros())) == RETIRE_SUCCESS);
-    assert(Y(data_reg) == setArchPerms({data_cap with g=0b0}, no_lg_perms));
+        Y(data_reg) = data_cap;
+        Y(auth_reg) = auth_cap;
+
+        assert(execute(StoreCapImm(data_reg, auth_reg, zeros())) == RETIRE_SUCCESS);
+        assert(execute(LoadCapImm(data_reg, auth_reg, zeros())) == RETIRE_SUCCESS);
+        assert(Y(data_reg) == setArchPerms({data_cap with g=0b0}, no_lg_perms));
+    } else {
+        assert(capIsMalformed({root_cap with g=0b1}));
+        Y(data_reg) = sealCap(data_cap);
+        assert(execute(YPERMR(auth_reg, data_reg)) == RETIRE_SUCCESS);
+        assert(X(auth_reg)[4 .. 2] == 0b111);
+        Y(auth_reg) = {root_cap with address=zeros()@0x80000000};
+        assert(execute(StoreCapImm(data_reg, auth_reg, zeros())) == RETIRE_SUCCESS);
+        assert(execute(LoadCapImm(data_reg, auth_reg, zeros())) == RETIRE_SUCCESS);
+        assert(Y(data_reg) == sealCap(data_cap));
+    };
 }
 
 function test_if_instr_reserved(instBits : bits(16), mode : PointerMode, expectReserved : bool) -> unit = {

@@ -119,6 +119,16 @@ function check_invalid_addr_config() -> bool = {
   valid
 }
 
+function check_cheri_config() -> bool = {
+  var valid : bool = true;
+  if hartSupports(Ext_Zylg) & not(hartSupports(Ext_Y))
+  then {
+    valid = false;
+    print_endline("Zylg requires the Y extension to be enabled.");
+  };
+  valid
+}
+
 function config_is_valid() -> bool = {
     check_privs()
   & check_mmu_config()
@@ -126,4 +136,5 @@ function config_is_valid() -> bool = {
   & check_vlen_elen()
   & check_pmp()
   & check_invalid_addr_config()
+  & check_cheri_config()
 }

@@ -79,18 +79,23 @@ mapping ap_p_encdec_32 : bits(cap_AP_P_width_32) <-> (ArchPerms, PointerMode) = 
   0b00 @ 0b100     <-> (struct{ R=false, W= true, C=false, LM=false, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
   0b00 @ 0b101     <-> (struct{ R= true, W= true, C=false, LM=false, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
   // Quadrant 1: Executable capabilities
-  0b01 @ 0b00 @ p  <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL= true, X= true, ASR= true }, pointer_mode_encdec(p)),
-  0b01 @ 0b01 @ p  <-> (struct{ R= true, W=false, C= true, LM= true, LG= true, SL=false, X= true, ASR=false }, pointer_mode_encdec(p)),
-  0b01 @ 0b10 @ p  <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL= true, X= true, ASR=false }, pointer_mode_encdec(p)),
-  0b01 @ 0b11 @ p  <-> (struct{ R= true, W= true, C=false, LM=false, LG=false, SL=false, X= true, ASR=false }, pointer_mode_encdec(p)),
+  0b01 @ 0b00 @ p if sys_cheri_zylg      <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL= true, X= true, ASR= true }, pointer_mode_encdec(p)) if sys_cheri_zylg,
+  0b01 @ 0b00 @ p if not(sys_cheri_zylg) <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL=false, X= true, ASR= true }, pointer_mode_encdec(p)) if not(sys_cheri_zylg),
+  0b01 @ 0b01 @ p if sys_cheri_zylg      <-> (struct{ R= true, W=false, C= true, LM= true, LG= true, SL=false, X= true, ASR=false }, pointer_mode_encdec(p)) if sys_cheri_zylg,
+  0b01 @ 0b01 @ p if not(sys_cheri_zylg) <-> (struct{ R= true, W=false, C= true, LM= true, LG=false, SL=false, X= true, ASR=false }, pointer_mode_encdec(p)) if not(sys_cheri_zylg),
+  0b01 @ 0b10 @ p if sys_cheri_zylg      <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL= true, X= true, ASR=false }, pointer_mode_encdec(p)) if sys_cheri_zylg,
+  0b01 @ 0b10 @ p if not(sys_cheri_zylg) <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL=false, X= true, ASR=false }, pointer_mode_encdec(p)) if not(sys_cheri_zylg),
+  0b01 @ 0b11 @ p                        <-> (struct{ R= true, W= true, C=false, LM=false, LG=false, SL=false, X= true, ASR=false }, pointer_mode_encdec(p)),
   // Quadrant 2: Restricted capability data read/write
-  0b10 @ 0b011     <-> (struct{ R= true, W=false, C= true, LM=false, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
-  0b10 @ 0b110     <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL= true, X=false, ASR=false }, pointer_mode_encdec(0b0)),
-  0b10 @ 0b111     <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
+  0b10 @ 0b011                           <-> (struct{ R= true, W=false, C= true, LM=false, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
+  0b10 @ 0b110 if sys_cheri_zylg         <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL= true, X=false, ASR=false }, pointer_mode_encdec(0b0)) if sys_cheri_zylg,
+  0b10 @ 0b111 if sys_cheri_zylg         <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)) if sys_cheri_zylg,
   // Quadrant 3: Capability data read/write
-  0b11 @ 0b011     <-> (struct{ R= true, W=false, C= true, LM= true, LG= true, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
-  0b11 @ 0b110     <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL= true, X=false, ASR=false }, pointer_mode_encdec(0b0)),
-  0b11 @ 0b111     <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)),
+  0b11 @ 0b011 if sys_cheri_zylg         <-> (struct{ R= true, W=false, C= true, LM= true, LG= true, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)) if sys_cheri_zylg,
+  0b11 @ 0b011 if not(sys_cheri_zylg)    <-> (struct{ R= true, W=false, C= true, LM= true, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)) if not(sys_cheri_zylg),
+  0b11 @ 0b110 if sys_cheri_zylg         <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL= true, X=false, ASR=false }, pointer_mode_encdec(0b0)) if sys_cheri_zylg,
+  0b11 @ 0b111 if sys_cheri_zylg         <-> (struct{ R= true, W= true, C= true, LM= true, LG= true, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)) if sys_cheri_zylg,
+  0b11 @ 0b111 if not(sys_cheri_zylg)    <-> (struct{ R= true, W= true, C= true, LM= true, LG=false, SL=false, X=false, ASR=false }, pointer_mode_encdec(0b0)) if not(sys_cheri_zylg),
 }
 
 // Ideally ap_p_encdec(({null,root}_perms, IntPtrMode)), but spurious incomplete match side-effect at toplevel
@@ -104,10 +109,15 @@ function legalizePermsAndMode_32(perms : ArchPerms, mode : PointerMode) -> (Arch
   let perms = if not(perms.C) | perms.LM then perms else {perms with W=false}; // RV32-base-3
   let perms = if perms.W | perms.C then perms else {perms with X=false}; // RV32-base-4
   let perms = if perms.C then perms else {perms with LM=false}; // RV32-base-5
-  let perms = if perms.W | perms.LG then perms else {perms with LM=false}; // RV32-l1-1
-  let perms = if perms.LM then perms else {perms with LG=false}; // RV32-l1-2
-  let perms = if perms.LM & perms.W then perms else {perms with SL=false}; // RV32-l1-3
-  let perms = if (perms.C & perms.LM & perms.LG & (perms.SL | not(perms.W))) | not(perms.C | perms.LM | perms.LG | perms.SL) then perms else {perms with X=false}; // RV32-l1-4 (implies RV32-base-6)
+  let perms = if sys_cheri_zylg then {
+    let perms = if perms.W | perms.LG then perms else {perms with LM=false}; // RV32-l1-1
+    let perms = if perms.LM then perms else {perms with LG=false}; // RV32-l1-2
+    let perms = if perms.LM & perms.W then perms else {perms with SL=false}; // RV32-l1-3
+    if (perms.C & perms.LM & perms.LG & (perms.SL | not(perms.W))) | not(perms.C | perms.LM | perms.LG | perms.SL) then perms else {perms with X=false} // RV32-l1-4 (implies RV32-base-6)
+  } else {
+    let perms = {perms with LG=false, SL=false};
+    if (perms.C & perms.LM) | not(perms.C | perms.LM) then perms else {perms with X=false} // RV32-base-6
+  };
   let perms = if perms.W & perms.C & perms.X then perms else {perms with ASR=false}; // RV32-base-7
   let mode  = if perms.X then mode else pointer_mode_encdec(0b0); // RV32-hybrid-1
   (perms, mode)

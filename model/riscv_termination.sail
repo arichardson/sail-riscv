@@ -83,6 +83,7 @@ function currentlyEnabled_measure(ext : extension) -> int =
     Ext_Zvkb => 3,
     Ext_Sscofpmf => 3,
     Ext_Svnapot => 3,
+    Ext_Zylg => 3,
     Ext_Zhinxmin => 4,
     _ => 2
   }

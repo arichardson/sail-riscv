@@ -75,6 +75,10 @@ function clause hartSupports(Ext_H) = false
 enum clause extension = Ext_Y
 mapping clause extensionName = Ext_Y <-> "y"
 function clause hartSupports(Ext_Y) = config extensions.Y.supported
+// Capability Levels (Global/Local)
+enum clause extension = Ext_Zylg
+mapping clause extensionName = Ext_Zylg <-> "zylg"
+function clause hartSupports(Ext_Zylg) = config extensions.Zylg.supported
 
 // Cache-Block Management Instructions
 enum clause extension = Ext_Zicbom

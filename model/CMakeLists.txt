@@ -608,6 +608,34 @@ foreach (variant IN ITEMS "" "smt" "rocq" "rmem" "lean" "lem" "isabelle")
                 add_custom_target(generated_lean_${arch} DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/Lean_${arch_uppercase}/Lean${arch_uppercase}.lean")
                 add_custom_target(generated_lean_executable_${arch} DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/Lean_${arch_uppercase}_executable/Lean${arch_uppercase}Executable.lean")
 
+                if (arch STREQUAL "rv64d")
+                    set(no_zylg_config "${CMAKE_SOURCE_DIR}/config/rv64d_no_zylg.json")
+                    set(no_zylg_dir "${CMAKE_CURRENT_BINARY_DIR}/no_zylg")
+                    add_custom_command(
+                        DEPENDS
+                            ${sail_srcs}
+                            ${no_zylg_config}
+                            ${CMAKE_SOURCE_DIR}/handwritten_support/RiscvExtras.lean
+                        VERBATIM
+                        OUTPUT "${no_zylg_dir}/Lean_RV64D/LeanRV64D.lean"
+                        COMMENT "Building Lean definitions from Sail model (rv64d without Zylg)"
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${no_zylg_dir}"
+                        COMMAND
+                            ${SAIL_BIN}
+                            ${sail_common}
+                            --config ${no_zylg_config}
+                            --lean
+                            --memo-z3
+                            --memo-z3-path "${CMAKE_CURRENT_BINARY_DIR}/sail_smt_cache_rv64d_no_zylg"
+                            --lean-output-dir "${no_zylg_dir}"
+                            --lean-force-output
+                            --lean-non-beq-type instruction
+                            ${lean_sail_default}
+                            ${sail_srcs}
+                    )
+                    add_custom_target(generated_lean_rv64d_no_zylg DEPENDS "${no_zylg_dir}/Lean_RV64D/LeanRV64D.lean")
+                endif()
             endif()
 
             # Build Lem definitions, en route to Isabelle or HOL4.

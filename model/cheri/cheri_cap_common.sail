@@ -206,7 +206,7 @@ let root_cap : Capability = {
   null_cap with
   tag      = true,
   sd_perms = ones(),
-  g        = ones(),
+  g        = if sys_cheri_zylg then ones() else zeros(),
   ap_p     = root_ap_p,
 }
 
@@ -228,7 +228,7 @@ function permsMalformed(cap : Capability) -> bool =
   not(ap_p_valid_bits(cap.ap_p))
 
 function capReservedValid(cap : Capability) -> bool =
-  (cap.reserved_0 == zeros()) & (cap.reserved_1 == zeros())
+  (cap.reserved_0 == zeros()) & (cap.reserved_1 == zeros()) & (sys_cheri_zylg | cap.g == zeros())
 
 function capIsMalformed(cap: Capability) -> bool =
   not(capReservedValid(cap)) | permsMalformed(cap) | boundsMalformed(cap)
@@ -438,9 +438,9 @@ function packPerms(arch_perms : ArchPerms, cap_level : bits(lvlbits), sd_perms :
     W = bool_bits(arch_perms.W),
     C = bool_bits(arch_perms.C),
     LM = bool_bits(arch_perms.LM),
-    SL = bool_bits(arch_perms.SL),
-    LG = bool_bits(arch_perms.LG),
-    G = cap_level,
+    SL = if sys_cheri_zylg then bool_bits(arch_perms.SL) else 0b1,
+    LG = if sys_cheri_zylg then bool_bits(arch_perms.LG) else 0b1,
+    G = if sys_cheri_zylg then cap_level else 0b1,
   ]
 
 function unpackPerms(perms : BitPerms) -> (ArchPerms, bits(lvlbits), bits(cap_sd_perms_width)) = {
@@ -452,10 +452,10 @@ function unpackPerms(perms : BitPerms) -> (ArchPerms, bits(lvlbits), bits(cap_sd
       W = bool_bits(perms[W]),
       C = bool_bits(perms[C]),
       LM = bool_bits(perms[LM]),
-      SL = bool_bits(perms[SL]),
-      LG = bool_bits(perms[LG]),
+      SL = if sys_cheri_zylg then bool_bits(perms[SL]) else false,
+      LG = if sys_cheri_zylg then bool_bits(perms[LG]) else false,
     };
-  (arch_perms, perms[G], perms[SDP])
+  (arch_perms, if sys_cheri_zylg then perms[G] else zeros(), perms[SDP])
 }
 
 function getCapPermsLegalized(cap : Capability) -> BitPerms =
@@ -566,7 +566,7 @@ function legalizeLoadedArchPerms(loaded_cap : Capability, auth_cap : Capability)
 
   let tagged_and_unsealed = loaded_cap.tag & not(capIsSealed(loaded_cap));
   let clearWLM = tagged_and_unsealed & not(canLM(auth_cap));
-  let clearLG = tagged_and_unsealed & not(canLG(auth_cap));
+  let clearLG = sys_cheri_zylg & tagged_and_unsealed & not(canLG(auth_cap));
 
   if clearWLM | clearLG then {
     let perms = getArchPermsLegalized(loaded_cap);
@@ -584,7 +584,7 @@ function restrictLoadedG(loaded_cap : Capability, auth_cap : Capability) -> Capa
   // ... its Capability Level (G) restricted if the authorizing capability
   // does not grant LG-permission. If sealed, then only G is modified ...
 
-  let restrictG = loaded_cap.tag & not(canLG(auth_cap));
+  let restrictG = sys_cheri_zylg & loaded_cap.tag & not(canLG(auth_cap));
   if restrictG then {loaded_cap with g = 0b0} else loaded_cap
 }
 
@@ -592,7 +592,7 @@ function legalizeSL(stored_cap : Capability, auth_cap : Capability) -> Capabilit
   // When storing a capability, if the authorizing capability does not grant SL-perm
   // and the stored cap has G == 0 clear the tag of the stored capability,
   // otherwise store the cap data unmodified.
-  let cond = not(canSL(auth_cap)) & stored_cap.g == zeros();
+  let cond = sys_cheri_zylg & not(canSL(auth_cap)) & stored_cap.g == zeros();
   clearTagIf(stored_cap, cond)
 }
 
