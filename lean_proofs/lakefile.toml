@@ -23,5 +23,6 @@ roots = [
   "TestLoadStoreAndPte",
   "TestYbldSpec",
   "TestStepAndDecode",
+  "TestLocalCapNonLeakage",
   "TestInvalidAddr",
 ]
