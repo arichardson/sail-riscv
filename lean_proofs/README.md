@@ -37,6 +37,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 13  | **Svadu Hardware Page-Table Integrity**             | `CheriProofs/SvaduIntegrity.lean`        | `update_pte_svadu_ad_yd_only`, `write_pte_svadu_locality`, `translateAddr_svadu_pt_integrity`                     | `tests/TestSvaduIntegrity.lean`                                                      |
 | 14  | **Error-Freedom & Totality (`MRET`/`SRET`, YLEN CSRs, Svade Translation)** | `CheriProofs/Totality.lean`              | `execute_MRET_total`, `execute_SRET_total`, `doCSR_ylen_total`, `translateAddr_svade_total`                       | `tests/TestTotality.lean`                                                            |
 | 15  | **RV32 64-Bit Capability Codec & Compression**      | `../lean_proofs_rv32/CheriProofsRV32/`   | `legalizePermsAndMode_32_encodable`/`_idempotent`/`_monotonic`, `ap_p_encdec_32_roundtrip`, `metadata_decode_canonical32`, `metadata_roundtrip_rv32`, `setCapBounds_rv32_preserves_fields` | `../lean_proofs_rv32/tests/TestRV32.lean`                                            |
+| 16  | **Integer Pointer Mode (`IntPtrMode`) Sandboxing (Hybrid & Locked `CRE = 0`)** | `CheriProofs/IntPtrSandboxing.lean`      | `ext_data_get_addr_int_ptr_mode`, `ext_decode_int_ptr_mode_no_sentry`, `ext_decode_cre_false_no_cheri`, `execute_YMODESW_exact`, `try_step_user_int_ptr_no_direct_sentry`, `try_step_supervisor_int_ptr_no_direct_sentry`, `int_ptr_user_sandbox_trace`, `int_ptr_user_wx_sandbox_trace`, `int_ptr_supervisor_sandbox_trace`, `try_step_user_int_ptr_locked_dichotomy`, `try_step_supervisor_int_ptr_locked_dichotomy`, `int_ptr_locked_user_sandbox_trace`, `int_ptr_locked_supervisor_sandbox_trace`, `int_ptr_locked_user_trace_until_exit`, `int_ptr_locked_supervisor_trace_until_exit` | `tests/TestIntPtrSandboxing.lean`, `tests/TestAxiomsAndStatements.lean`              |
 
 ### What Each Property Means in Plain English
 
@@ -141,11 +142,25 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
    - `Totality.lean`: proves error-freedom and termination (`NoInternalError` / `NoError`) for `MRET`, `SRET`,
      YLEN CSR access, and Svade `translateAddr`.
 
+9. **Integer Pointer Mode (`IntPtrMode`) Sandboxing (`IntPtrSandboxing.lean`)**:
+   Proves both hybrid (`CRE = 1`) and locked (`CRE = 0`, e.g., `menvcfg.Y = 0` or `senvcfg.Y = 0`)
+   `IntPtrMode` sandboxing over Sail's `try_step` loop under Svade. In `IntPtrMode`, every
+   authorized data/cache access checks `ddc` (`ext_data_get_addr_int_ptr_mode`), and decoding never
+   produces a sentry jump (`ext_decode_int_ptr_mode_no_sentry`,
+   `ext_decode_compressed_int_ptr_mode_no_sentry`). In hybrid mode, `intPtrSandboxAuth` packages
+   `(pcc0, ddc0, Sentries)` (with RW, W^X, and execute-only bounds lemmas) and proves no escape
+   from `SandboxPAddr`, control CSRs, or privilege level even if the sandbox runs `YMODESW CapPtrMode`
+   or calls sentries (assuming valid trap-handler and sentry-callee contracts). When `CRE = 0`,
+   decoding never yields any CHERI instruction including `YMODESW` (`ext_decode_cre_false_no_cheri`,
+   `ext_decode_compressed_cre_false_no_cheri`), sentry calls are unreachable, `ddc` and `nextPCC`
+   stay byte-for-byte unchanged, `PCC` preserves its metadata (hence stays in `IntPtrMode`), all
+   GPRs (`x1`–`x31`) remain untagged, and no new capability tags enter RAM (`RamTagsSubset`).
+
 ---
 
 ## Module Structure
 
-### `CheriProofs` Library (37 Pure Proof Modules)
+### `CheriProofs` Library (38 Pure Proof Modules)
 
 - **Layer 1 — Foundations & Pure Capability Algebra**:
   - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
@@ -259,6 +274,13 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     `supervisor_sandbox_bare_trace_until_exit`, `supervisor_sandbox_isolation_trace`,
     `try_step_supervisor_preserves_ramGlobalOn`, `supervisor_sandbox_local_non_leakage`,
     `supervisor_sandbox_no_SL_ram_global`).
+  - `CheriProofs/IntPtrSandboxing.lean`: Hybrid (`CRE = 1`) and locked (`CRE = 0`) integer
+    pointer mode (`IntPtrMode`) sandboxing over `try_step` (`ext_data_get_addr_int_ptr_mode`,
+    `intPtrSandboxAuth` with RW/W^X/XO bounds lemmas, `ext_decode_int_ptr_mode_no_sentry`,
+    `ext_decode_cre_false_no_cheri`, `execute_YMODESW_exact`,
+    `try_step_{user,supervisor}_int_ptr_no_direct_sentry`, `int_ptr_{user,user_wx,supervisor}_sandbox_trace`,
+    `IntPtrLockedExtra`, `try_step_{user,supervisor}_int_ptr_locked_dichotomy`,
+    `int_ptr_locked_{user,supervisor}_{sandbox_trace,trace_until_exit}`).
 
 ### `Tests` Library (`tests/Test*.lean`) & Negative Rejection Tests (`tests/negative/`)
 
@@ -291,9 +313,13 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
   counterexample in `TestVmemIsolation.lean`, and the concrete U-mode `try_step` fetch-fault
   witness, S-mode `SFENCE.VMA` without `ASR`, and S-mode `csrw satp, x0` counterexample with `ASR`
   in `TestSandboxing.lean`).
+- `tests/TestIntPtrSandboxing.lean`: Concrete locked (`senvcfg.Y = 0`) and hybrid (`CRE = 1`)
+  U-mode `IntPtrMode` witnesses, `ext_decode` rejection of `YMODESW` when `CRE = 0`, in-bounds
+  vs out-of-bounds `ddc` checks in `ext_data_get_addr`, `IntPtrLockedUserInv` non-vacuity, and
+  `YMODESW CapPtrMode` vs base `JALR` mode-transition witnesses.
 - `tests/TestAxiomsAndStatements.lean`: Whole-library `Lean.collectAxioms` trust-boundary allowlist
   across every `CheriProofs.*` module (verifying `bv_decide` trust-boundary declarations by exact
-  `verifyBVExpr` type) and exact statement/field pinning (101 `example` checks covering every
+  `verifyBVExpr` type) and exact statement/field pinning (124 `example` checks covering every
   headline theorem and core contract/specification structure).
 - `tests/negative/Test*BugRejected.lean`: All 6 compile-failure regression tests verifying Lean
   rejects proof attempts on buggy implementations at the exact bug site:

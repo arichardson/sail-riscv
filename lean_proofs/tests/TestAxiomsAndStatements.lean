@@ -85,7 +85,29 @@ private def headlineTheorems : List Name := [
   ``try_step_sealed_discipline,
   ``try_step_no_zylg_sealed_discipline,
   ``sealed_cap_no_unseal_or_modify_without_superset,
-  ``sealed_cap_completely_immutable_without_superset
+  ``sealed_cap_completely_immutable_without_superset,
+  ``ext_data_get_addr_int_ptr_mode,
+  ``intPtrSandboxAuth_hasNoASR,
+  ``intPtrSandboxAuth_boundedToVAddr,
+  ``intPtrSandboxAuth_writeBoundedToVAddr,
+  ``intPtrSandboxAuth_writeBoundedToVAddr_rw,
+  ``intPtrSandboxAuth_boundedToVAddr_xo,
+  ``ext_decode_int_ptr_mode_no_sentry,
+  ``ext_decode_compressed_int_ptr_mode_no_sentry,
+  ``ext_decode_cre_false_no_cheri,
+  ``ext_decode_compressed_cre_false_no_cheri,
+  ``execute_YMODESW_exact,
+  ``try_step_user_int_ptr_no_direct_sentry,
+  ``try_step_supervisor_int_ptr_no_direct_sentry,
+  ``int_ptr_user_sandbox_trace,
+  ``int_ptr_user_wx_sandbox_trace,
+  ``int_ptr_supervisor_sandbox_trace,
+  ``try_step_user_int_ptr_locked_dichotomy,
+  ``try_step_supervisor_int_ptr_locked_dichotomy,
+  ``int_ptr_locked_user_sandbox_trace,
+  ``int_ptr_locked_supervisor_sandbox_trace,
+  ``int_ptr_locked_user_trace_until_exit,
+  ``int_ptr_locked_supervisor_trace_until_exit
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -1389,6 +1411,276 @@ example {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 s' : State
     s'.regs.get? Register.utidc = s0.regs.get? Register.utidc :=
   ⟨h.regs, h.pcCoupled, h.canonical, h.privCsrs, h.mode,
    h.ram, h.ctrl, h.tlb, h.memOutside, h.utidc⟩
+
+-- `IntPtrSandboxing` headline theorems and `IntPtrLockedExtra` fields
+example :
+    ∀ (base_reg : regidx) (offset : BitVec 64)
+      (acc : AccessType ext_access_type) (width : Nat),
+      isValidDataAccessType acc →
+      ∀ (s : State) (a : BitVec 64) (s' : State),
+        (effective_cheri_mode ()).run s = .ok .IntPtrMode s →
+        (ext_data_get_addr base_reg offset acc width).run s =
+          .ok (.Ext_DataAddr_OK (virtaddr.Virtaddr a)) s' →
+        s' = s ∧
+        ∃ d : Capability,
+          s.regs.get? Register.ddc = some d ∧
+          capTaggedAndNotMalformed d = true ∧
+          capIsSealed d = false ∧
+          dataAccessRequiredPerms acc d s ∧
+          dataAccessRequiredBounds acc d a width s :=
+  ext_data_get_addr_int_ptr_mode
+
+example :
+    ∀ (pcc0 ddc0 : Capability) (Sentries : Capability → Prop),
+      (pcc0.tag = true → ∀ s b s', (canASR pcc0).run s = .ok b s' → b = false) →
+      (ddc0.tag = true → ∀ s b s', (canASR ddc0).run s = .ok b s' → b = false) →
+      (∀ c, Sentries c → c.tag = true →
+        ∀ s b s', (canASR c).run s = .ok b s' → b = false) →
+      AuthHasNoASR (intPtrSandboxAuth pcc0 ddc0 Sentries) :=
+  intPtrSandboxAuth_hasNoASR
+
+example :
+    ∀ {SandboxVAddr : BitVec 64 → Prop}
+      (pcc0 ddc0 : Capability) (Sentries : Capability → Prop),
+      CapBoundsIn SandboxVAddr pcc0 →
+      CapBoundsIn SandboxVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      AuthBoundedToVAddr (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxVAddr :=
+  @intPtrSandboxAuth_boundedToVAddr
+
+example :
+    ∀ {DataVAddr : BitVec 64 → Prop}
+      (pcc0 ddc0 : Capability) (Sentries : Capability → Prop),
+      (pcc0.tag = true → (canW pcc0).run default = .ok false default) →
+      CapBoundsIn DataVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      AuthWriteBoundedToVAddr (intPtrSandboxAuth pcc0 ddc0 Sentries) DataVAddr :=
+  @intPtrSandboxAuth_writeBoundedToVAddr
+
+example :
+    ∀ {SandboxVAddr : BitVec 64 → Prop}
+      (pcc0 ddc0 : Capability) (Sentries : Capability → Prop),
+      CapBoundsIn SandboxVAddr pcc0 →
+      CapBoundsIn SandboxVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      AuthWriteBoundedToVAddr (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxVAddr :=
+  @intPtrSandboxAuth_writeBoundedToVAddr_rw
+
+example :
+    ∀ {DataVAddr : BitVec 64 → Prop}
+      (pcc0 ddc0 : Capability) (Sentries : Capability → Prop),
+      (pcc0.tag = true → (canR pcc0).run default = .ok false default) →
+      (pcc0.tag = true → (canW pcc0).run default = .ok false default) →
+      CapBoundsIn DataVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      AuthBoundedToVAddr (intPtrSandboxAuth pcc0 ddc0 Sentries) DataVAddr :=
+  @intPtrSandboxAuth_boundedToVAddr_xo
+
+example :
+    ∀ (bv : BitVec 32) (s : State) (inst : instruction) (s' : State),
+      (effective_cheri_mode ()).run s = .ok .IntPtrMode s →
+      (ext_decode bv).run s = .ok inst s' →
+      isSentryJumpInstr inst = false :=
+  ext_decode_int_ptr_mode_no_sentry
+
+example :
+    ∀ (bv : BitVec 16) (s : State) (inst : instruction) (s' : State),
+      (effective_cheri_mode ()).run s = .ok .IntPtrMode s →
+      (ext_decode_compressed bv).run s = .ok inst s' →
+      isSentryJumpInstr inst = false :=
+  ext_decode_compressed_int_ptr_mode_no_sentry
+
+example :
+    ∀ (bv : BitVec 32) (s : State) (inst : instruction) (s' : State),
+      (cheri_registers_enabled ()).run s = .ok false s →
+      (ext_decode bv).run s = .ok inst s' →
+      isAnyCheriInstr inst = false ∧ s' = s :=
+  ext_decode_cre_false_no_cheri
+
+example :
+    ∀ (bv : BitVec 16) (s : State) (inst : instruction) (s' : State),
+      (cheri_registers_enabled ()).run s = .ok false s →
+      (ext_decode_compressed bv).run s = .ok inst s' →
+      isAnyCheriInstr inst = false ∧ s' = s :=
+  ext_decode_compressed_cre_false_no_cheri
+
+example :
+    ∀ (mode : PointerMode) (s : State) (res : ExecutionResult) (s' : State),
+      (execute_YMODESW mode).run s = .ok res s' →
+      res = .Retire_Success () ∧
+      ∃ pcc curMode,
+        s.regs.get? Register.PCC = some pcc ∧
+        (getCapMode pcc).run s = .ok curMode s ∧
+        ((curMode = mode ∧ s' = s) ∨
+         (curMode ≠ mode ∧
+          ∃ c1 c2,
+            (setCapMode pcc mode).run s = .ok c1 s ∧
+            (convertInvalidAddrCap c1).run s = .ok c2 s ∧
+            s' = { s with regs := s.regs.insert Register.nextPCC c2 })) :=
+  execute_YMODESW_exact
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0)
+      (step_no : Nat) (exit_wait : Bool) (s : State) (b : Bool) (s' : State),
+      UserSandboxInv Auth SandboxPAddr s0 s →
+      (effective_cheri_mode ()).run s = .ok .IntPtrMode s →
+      (try_step step_no exit_wait).run s = .ok b s' →
+      UserSandboxInv Auth SandboxPAddr s0 s' ∨ TrapEntryStateOn SandboxPAddr Auth s0 s' :=
+  @try_step_user_int_ptr_no_direct_sentry
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0),
+      AuthHasNoASR Auth →
+      ∀ (step_no : Nat) (exit_wait : Bool) (s : State) (b : Bool) (s' : State),
+        SupervisorSandboxInv Auth SandboxPAddr s0 s →
+        (effective_cheri_mode ()).run s = .ok .IntPtrMode s →
+        (try_step step_no exit_wait).run s = .ok b s' →
+        SupervisorSandboxInv Auth SandboxPAddr s0 s' ∨
+        (TrapEntryStateOn SandboxPAddr Auth s0 s' ∧
+         s'.regs.get? Register.utidc = s.regs.get? Register.utidc) :=
+  @try_step_supervisor_int_ptr_no_direct_sentry
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop}
+      {pcc0 ddc0 : Capability} {Sentries : Capability → Prop} {s0 : State},
+      Functions.plat_enable_dirty_update = false →
+      TagRamContract → PlatformExterns →
+      GranuleClosed SandboxPAddr →
+      InitialVmemSafe SandboxVAddr SandboxPAddr s0 →
+      CapBoundsIn SandboxVAddr pcc0 →
+      CapBoundsIn SandboxVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      ∀ (calleeRel trapRel : State → State → Prop),
+        UserSentryCalleeContract (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 calleeRel →
+        UserTrapHandlerContract (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 trapRel →
+        UserSandboxInv (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 s0 →
+        ∀ {s' : State},
+          UserSandboxTrace (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 calleeRel trapRel s0 s' →
+          UserSandboxInv (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 s' :=
+  @int_ptr_user_sandbox_trace
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop}
+      {pcc0 ddc0 : Capability} {Sentries : Capability → Prop} {s0 : State},
+      Functions.plat_enable_dirty_update = false →
+      TagRamContract → PlatformExterns →
+      GranuleClosed SandboxPAddr →
+      InitialVmemSafe SandboxVAddr SandboxPAddr s0 →
+      CapBoundsIn SandboxVAddr pcc0 →
+      (pcc0.tag = true → (canW pcc0).run default = .ok false default) →
+      CapBoundsIn SandboxVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      ∀ (calleeRel trapRel : State → State → Prop),
+        UserSentryCalleeContract (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 calleeRel →
+        UserTrapHandlerContract (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 trapRel →
+        UserSandboxInv (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 s0 →
+        ∀ {s' : State},
+          UserSandboxTrace (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 calleeRel trapRel s0 s' →
+          UserSandboxInv (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 s' :=
+  @int_ptr_user_wx_sandbox_trace
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop}
+      {pcc0 ddc0 : Capability} {Sentries : Capability → Prop} {s0 : State},
+      Functions.plat_enable_dirty_update = false →
+      TagRamContract → PlatformExterns →
+      GranuleClosed SandboxPAddr →
+      InitialVmemSafe SandboxVAddr SandboxPAddr s0 →
+      (pcc0.tag = true → ∀ s b s', (canASR pcc0).run s = .ok b s' → b = false) →
+      (ddc0.tag = true → ∀ s b s', (canASR ddc0).run s = .ok b s' → b = false) →
+      (∀ c, Sentries c → c.tag = true →
+        ∀ s b s', (canASR c).run s = .ok b s' → b = false) →
+      CapBoundsIn SandboxVAddr pcc0 →
+      CapBoundsIn SandboxVAddr ddc0 →
+      (∀ c, Sentries c → c.sealed = true) →
+      ∀ (calleeRel trapRel : State → State → Prop),
+        SupervisorSentryCalleeContract (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 calleeRel →
+        SupervisorTrapHandlerContract (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 trapRel →
+        SupervisorSandboxInv (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 s0 →
+        ∀ {s' : State},
+          SupervisorSandboxTrace (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 calleeRel trapRel s0 s' →
+          SupervisorSandboxInv (intPtrSandboxAuth pcc0 ddc0 Sentries) SandboxPAddr s0 s' :=
+  @int_ptr_supervisor_sandbox_trace
+
+example {s0 s : State} (h : IntPtrLockedExtra s0 s) :
+    (cheri_registers_enabled ()).run s = .ok false s ∧
+    s.regs.get? Register.ddc = s0.regs.get? Register.ddc ∧
+    s.regs.get? Register.nextPCC = s0.regs.get? Register.nextPCC ∧
+    PccMetaEq s0 s ∧
+    AllGprsUntagged s ∧
+    RamTagsSubset s0 s :=
+  ⟨h.creDisabled, h.ddcEq, h.nextPccEq, h.pccMetaEq, h.gprsUntagged, h.ramTagsSubset⟩
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0)
+      (step_no : Nat) (exit_wait : Bool) (s : State) (b : Bool) (s' : State),
+      IntPtrLockedUserInv Auth SandboxPAddr s0 s →
+      (try_step step_no exit_wait).run s = .ok b s' →
+      IntPtrLockedUserInv Auth SandboxPAddr s0 s' ∨ TrapEntryStateOn SandboxPAddr Auth s0 s' :=
+  @try_step_user_int_ptr_locked_dichotomy
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0),
+      AuthHasNoASR Auth →
+      ∀ (step_no : Nat) (exit_wait : Bool) (s : State) (b : Bool) (s' : State),
+        IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s →
+        (try_step step_no exit_wait).run s = .ok b s' →
+        IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s' ∨ TrapEntryStateOn SandboxPAddr Auth s0 s' :=
+  @try_step_supervisor_int_ptr_locked_dichotomy
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0)
+      (trapRel : State → State → Prop),
+      IntPtrLockedUserTrapContract Auth SandboxPAddr s0 trapRel →
+      IntPtrLockedUserInv Auth SandboxPAddr s0 s0 →
+      ∀ {s' : State},
+        IntPtrLockedUserTrace Auth SandboxPAddr s0 trapRel s0 s' →
+        IntPtrLockedUserInv Auth SandboxPAddr s0 s' :=
+  @int_ptr_locked_user_sandbox_trace
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0),
+      AuthHasNoASR Auth →
+      ∀ (trapRel : State → State → Prop),
+        IntPtrLockedSupervisorTrapContract Auth SandboxPAddr s0 trapRel →
+        IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s0 →
+        ∀ {s' : State},
+          IntPtrLockedSupervisorTrace Auth SandboxPAddr s0 trapRel s0 s' →
+          IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s' :=
+  @int_ptr_locked_supervisor_sandbox_trace
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0),
+      IntPtrLockedUserInv Auth SandboxPAddr s0 s0 →
+      ∀ {s' : State},
+        TryStepTrace s0 s' →
+        IntPtrLockedUserInv Auth SandboxPAddr s0 s' ∨
+        ∃ s_prev s_trap,
+          IntPtrLockedUserInv Auth SandboxPAddr s0 s_prev ∧
+          TrapEntryStateOn SandboxPAddr Auth s0 s_trap ∧
+          TryStepTrace s_trap s' :=
+  @int_ptr_locked_user_trace_until_exit
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : SandboxCtx SandboxVAddr SandboxPAddr Auth s0),
+      AuthHasNoASR Auth →
+      IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s0 →
+      ∀ {s' : State},
+        TryStepTrace s0 s' →
+        IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s' ∨
+        ∃ s_prev s_trap,
+          IntPtrLockedSupervisorInv Auth SandboxPAddr s0 s_prev ∧
+          TrapEntryStateOn SandboxPAddr Auth s0 s_trap ∧
+          TryStepTrace s_trap s' :=
+  @int_ptr_locked_supervisor_trace_until_exit
 
 end StatementPinning
 
