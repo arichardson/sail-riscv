@@ -16,3 +16,6 @@ import CheriProofs.CtrlEffect
 import CheriProofs.NonCapAuto
 import CheriProofs.AllInstructions
 import CheriProofs.NotXret
+
+-- Layer 3: Distinct security property proof files (one file per property family)
+import CheriProofs.CsrAndTraps
