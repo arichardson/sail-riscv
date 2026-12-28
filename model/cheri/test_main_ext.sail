@@ -540,14 +540,25 @@ function test_cheri_malformed() -> unit = {
     assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, badPermsCap   , undefined);
     assert_behaviour(badReservedCap, capR, outR, instr, None(), true, badReservedCap, undefined);
 
-    // Instructions that do a representability check should clear on any malformed fields
+    // Bounds-checking instructions always clear on malformed bounds, and clear
+    // on malformed perms/reserved bits when minimal_integrity_checks is false.
     // Do an YADDRW to zero (all input caps have address zero, so this will otherwise pass
     // the input through.
     let instr = YADDRW(outR, capR, otherR);
     X(otherR) = zeros();
     assert_behaviour(badBoundsCap  , capR, outR, instr, None(), true, {badBoundsCap with tag=false}   , undefined);
-    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, {badPermsCap with tag=false}    , undefined);
-    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, {badReservedCap with tag=false} , undefined);
+    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, {badPermsCap with tag=sys_cheri_minimal_integrity_checks}    , undefined);
+    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, {badReservedCap with tag=sys_cheri_minimal_integrity_checks} , undefined);
+
+    // YBNDSW with length zero behaves identically on bounds/perms/reserved checks.
+    let instr = YBNDSW(outR, capR, otherR);
+    X(otherR) = zeros();
+    let (_, badBoundsZero) = setCapBounds(badBoundsCap, zeros(), zeros());
+    let (_, badPermsZero) = setCapBounds(badPermsCap, zeros(), zeros());
+    let (_, badReservedZero) = setCapBounds(badReservedCap, zeros(), zeros());
+    assert_behaviour(badBoundsCap  , capR, outR, instr, None(), true, {badBoundsZero with tag=false}   , undefined);
+    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, {badPermsZero with tag=sys_cheri_minimal_integrity_checks}    , undefined);
+    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, {badReservedZero with tag=sys_cheri_minimal_integrity_checks} , undefined);
 
     // YPERMR returns zero for all allocated permission bits (AP, G, SDP) if any fields are malformed.
     let instr = YPERMR(outR, capR);
@@ -556,12 +567,26 @@ function test_cheri_malformed() -> unit = {
     assert_behaviour(badPermsCap   , capR, outR, instr, None(), false, undefined, nullPermsBits);
     assert_behaviour(badReservedCap, capR, outR, instr, None(), false, undefined, nullPermsBits);
 
-    // YPERMC legalises the *perms*. Clears tag, AP, P, G, and SDP if any fields are malformed.
+    // YPERMC legalises the *perms* and clears AP, P, G, and SDP if any fields are malformed.
+    // Clears tag unless minimal_integrity_checks is enabled.
     let instr = YPERMC(outR, capR, otherR);
     X(otherR) = zeros();
-    assert_behaviour(badBoundsCap  , capR, outR, instr, None(), true, {badBoundsCap with ap_p = zeros(), g = zeros(), sd_perms = zeros(), tag=false}   , undefined);
-    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, {badPermsCap with ap_p = zeros(), g = zeros(), sd_perms = zeros(), tag=false}    , undefined);
-    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, {badReservedCap with ap_p = zeros(), g = zeros(), sd_perms = zeros(), tag=false} , undefined);
+    assert_behaviour(badBoundsCap  , capR, outR, instr, None(), true, {badBoundsCap with ap_p = zeros(), g = zeros(), sd_perms = zeros(), tag=sys_cheri_minimal_integrity_checks}   , undefined);
+    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, {badPermsCap with ap_p = zeros(), g = zeros(), sd_perms = zeros(), tag=sys_cheri_minimal_integrity_checks}    , undefined);
+    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, {badReservedCap with ap_p = zeros(), g = zeros(), sd_perms = zeros(), tag=sys_cheri_minimal_integrity_checks} , undefined);
+
+    // YMODEW leaves malformed caps unmodified except clearing the tag when minimal_integrity_checks is false.
+    let instr = YMODEW(outR, capR, otherR);
+    X(otherR) = zeros();
+    assert_behaviour(badBoundsCap  , capR, outR, instr, None(), true, {badBoundsCap with tag=sys_cheri_minimal_integrity_checks}   , undefined);
+    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, {badPermsCap with tag=sys_cheri_minimal_integrity_checks}    , undefined);
+    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, {badReservedCap with tag=sys_cheri_minimal_integrity_checks} , undefined);
+
+    // YSEALE seals malformed caps and clears the tag when minimal_integrity_checks is false.
+    let instr = YSEALE(outR, capR);
+    assert_behaviour(badBoundsCap  , capR, outR, instr, None(), true, sealCap({badBoundsCap with tag=sys_cheri_minimal_integrity_checks})   , undefined);
+    assert_behaviour(badPermsCap   , capR, outR, instr, None(), true, sealCap({badPermsCap with tag=sys_cheri_minimal_integrity_checks})    , undefined);
+    assert_behaviour(badReservedCap, capR, outR, instr, None(), true, sealCap({badReservedCap with tag=sys_cheri_minimal_integrity_checks}) , undefined);
 
     // YSS checks all the fields.
     let (_, zeroCapTagged) = setCapBounds({ null_cap with tag=true }, zeros(), zeros());
@@ -600,13 +625,13 @@ function test_cheri_malformed() -> unit = {
     assert_behaviour(badPermsCap   , capR, outR, instr, Some(CapCheckType_Ld()), false, undefined, undefined);
     assert_behaviour(badReservedCap, capR, outR, instr, Some(CapCheckType_Ld()), false, undefined, undefined);
 
-    // CSR writes check all the fields
+    // CSR writes clear the tag on malformed caps when minimal_integrity_checks is false.
     write_ylen_csr(csr_name_map("ddc"), badBoundsCap);
-    assert(not(ddc.tag));
+    assert(ddc.tag == sys_cheri_minimal_integrity_checks);
     write_ylen_csr(csr_name_map("ddc"), badPermsCap);
-    assert(not(ddc.tag));
+    assert(ddc.tag == sys_cheri_minimal_integrity_checks);
     write_ylen_csr(csr_name_map("ddc"), badReservedCap);
-    assert(not(ddc.tag));
+    assert(ddc.tag == sys_cheri_minimal_integrity_checks);
     write_ylen_csr(csr_name_map("ddc"), root_cap);
     assert(ddc.tag);
 }

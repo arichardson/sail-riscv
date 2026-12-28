@@ -12,3 +12,4 @@ val MEMr_tag = impure "read_tag_bool"  : bits(64) -> bool
 val MEMw_tag = impure "write_tag_bool" : (bits(64) , bool) -> unit
 
 let sys_cheri_zylg : bool = config extensions.Zylg.supported
+let sys_cheri_minimal_integrity_checks : bool = config extensions.Y.minimal_integrity_checks

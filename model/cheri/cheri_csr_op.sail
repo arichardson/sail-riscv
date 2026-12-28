@@ -38,7 +38,7 @@ function is_ylen_csr(csr : csreg) -> bool = csr_type(csr) == YlenWidened | csr_t
 // Write a capability CSR (is_ylen_csr(csr) is true) with a Capability.
 // It may undergo invalid address conversion.
 function write_ylen_csr(csr : csreg, value : Capability) -> unit = {
-  let stripTag = boundsMalformed(value) | permsMalformed(value) | not(capReservedValid(value));
+  let stripTag = not(sys_cheri_minimal_integrity_checks) & capIsMalformed(value);
   let value = { value with tag = value.tag & not(stripTag) };
   let res : Capability = match csr {
     // 0x7b1 => {set_dpcc(value); dpcc},

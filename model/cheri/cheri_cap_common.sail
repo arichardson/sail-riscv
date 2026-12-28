@@ -233,12 +233,18 @@ function capReservedValid(cap : Capability) -> bool =
 function capIsMalformed(cap: Capability) -> bool =
   not(capReservedValid(cap)) | permsMalformed(cap) | boundsMalformed(cap)
 
+// Bounds integrity check used by bounds-decoding and bounds-modifying operations.
+// When minimal_integrity_checks is enabled, only malformed bounds are checked;
+// otherwise full capability integrity (bounds, permissions, reserved bits) is checked.
+function capBoundsCheckMalformed(cap : Capability) -> bool =
+  if sys_cheri_minimal_integrity_checks then boundsMalformed(cap) else capIsMalformed(cap)
+
 function capTaggedAndNotMalformed(cap : Capability) -> bool =
   cap.tag & not(capIsMalformed(cap))
 
 // Get the full cap bounds (base and top) as bit vectors.
 function getCapBoundsBits(c : Capability) -> option((CapAddrBits, CapLenBits)) = {
-  if capIsMalformed(c) then return None();
+  if capBoundsCheckMalformed(c) then return None();
   let E = c.E;
   assert(E >= 0, "Cap is malformed if E<0");
 
@@ -633,7 +639,7 @@ function setCapAddr(c : Capability, addr : CapAddrBits) -> (bool, Capability) = 
 
 function setCapAddrChecked(c : Capability, addr : CapAddrBits, allowSealedUnchanged : bool) -> Capability = {
   let (representable, newCap) = setCapAddr(c, addr);
-  clearTagIf(newCap, not(representable) | (capIsSealed(c) & (not(allowSealedUnchanged) | addr != c.address)) | capIsMalformed(c))
+  clearTagIf(newCap, not(representable) | (capIsSealed(c) & (not(allowSealedUnchanged) | addr != c.address)) | capBoundsCheckMalformed(c))
 }
 
 infix 1 >>_s

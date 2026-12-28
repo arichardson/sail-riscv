@@ -295,7 +295,8 @@ function clause execute(YPERMC(rd, rs1, rs2)) = {
   let perms_modified =
     (newCap.ap_p != rs1_cap.ap_p) | (newCap.sd_perms != rs1_cap.sd_perms);
   let clear_tag =
-    (capIsSealed(rs1_cap) & perms_modified) | capIsMalformed(rs1_cap);
+    (capIsSealed(rs1_cap) & perms_modified) |
+    (not(sys_cheri_minimal_integrity_checks) & capIsMalformed(rs1_cap));
   Y(rd) = clearTagIf(newCap, clear_tag);
   RETIRE_SUCCESS
 }
@@ -317,7 +318,7 @@ function clause execute(YMODEW(rd, rs1, rs2)) = {
   let rs1_cap = Y(rs1);
   let mode = pointer_mode_encdec(X(rs2)[0 .. 0]);
 
-  let cond = capIsSealed(rs1_cap) | capIsMalformed(rs1_cap);
+  let cond = capIsSealed(rs1_cap) | (not(sys_cheri_minimal_integrity_checks) & capIsMalformed(rs1_cap));
   let rs1_cap = clearTagIf(rs1_cap, cond);
 
   let hasMode = canX(rs1_cap);
@@ -452,7 +453,7 @@ function clause execute (YBNDSRW(rd, rs1, rs2)) = {
   let (_, newCap) : (bool, Capability) =
     setCapBounds(rs1_cap, newBase, newTop);
   let cond = not(inBounds) |
-             capIsMalformed(newCap) |
+             capBoundsCheckMalformed(newCap) |
              capIsSealed(newCap);
   Y(rd) = clearTagIf(newCap, cond);
   RETIRE_SUCCESS
@@ -493,7 +494,7 @@ function clause execute (YBNDSWI(rd, rs1, uimm9)) = {
     setCapBounds(rs1_cap, newBase, newTop);
   let cond = not(inBounds) |
              not(exact) |
-             capIsMalformed(newCap) |
+             capBoundsCheckMalformed(newCap) |
              capIsSealed(newCap);
   Y(rd) = clearTagIf(newCap, cond);
   RETIRE_SUCCESS
@@ -527,7 +528,7 @@ function clause execute (YBNDSW(rd, rs1, rs2)) = {
   let (exact, newCap) : (bool, Capability) =
     setCapBounds(rs1_cap, newBase, newTop);
   let cond = not(inBounds & exact) |
-             capIsMalformed(newCap) |
+             capBoundsCheckMalformed(newCap) |
              capIsSealed(newCap);
   Y(rd) = clearTagIf(newCap, cond);
   RETIRE_SUCCESS
@@ -699,7 +700,7 @@ union clause instruction = YSEALE : (regidx, regidx)
 function clause execute (YSEALE(rd, rs2)) = {
   let rs2_cap = Y(rs2);
   let rs2_cap =
-    clearTagIf(rs2_cap, capIsSealed(rs2_cap) | capIsMalformed(rs2_cap));
+    clearTagIf(rs2_cap, capIsSealed(rs2_cap) | (not(sys_cheri_minimal_integrity_checks) & capIsMalformed(rs2_cap)));
   Y(rd) = sealCap(rs2_cap);
   RETIRE_SUCCESS
 }

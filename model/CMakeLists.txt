@@ -635,6 +635,33 @@ foreach (variant IN ITEMS "" "smt" "rocq" "rmem" "lean" "lem" "isabelle")
                             ${sail_srcs}
                     )
                     add_custom_target(generated_lean_rv64d_no_zylg DEPENDS "${no_zylg_dir}/Lean_RV64D/LeanRV64D.lean")
+
+                    set(minimal_integrity_config "${CMAKE_SOURCE_DIR}/config/rv64d_minimal_integrity.json")
+                    set(minimal_integrity_dir "${CMAKE_CURRENT_BINARY_DIR}/minimal_integrity")
+                    add_custom_command(
+                        DEPENDS
+                            ${sail_srcs}
+                            ${minimal_integrity_config}
+                            ${CMAKE_SOURCE_DIR}/handwritten_support/RiscvExtras.lean
+                        VERBATIM
+                        OUTPUT "${minimal_integrity_dir}/Lean_RV64D/LeanRV64D.lean"
+                        COMMENT "Building Lean definitions from Sail model (rv64d with minimal_integrity_checks)"
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${minimal_integrity_dir}"
+                        COMMAND
+                            ${SAIL_BIN}
+                            ${sail_common}
+                            --config ${minimal_integrity_config}
+                            --lean
+                            --memo-z3
+                            --memo-z3-path "${CMAKE_CURRENT_BINARY_DIR}/sail_smt_cache_rv64d_minimal_integrity"
+                            --lean-output-dir "${minimal_integrity_dir}"
+                            --lean-force-output
+                            --lean-non-beq-type instruction
+                            ${lean_sail_default}
+                            ${sail_srcs}
+                    )
+                    add_custom_target(generated_lean_rv64d_minimal_integrity DEPENDS "${minimal_integrity_dir}/Lean_RV64D/LeanRV64D.lean")
                 endif()
             endif()
 

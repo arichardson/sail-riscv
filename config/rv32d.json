@@ -81,7 +81,8 @@
     },
     "Y": {
       "supported": true,
-      "accurate_tag_clearing": false
+      "accurate_tag_clearing": false,
+      "minimal_integrity_checks": false
     },
     "Zylg": {
       "supported": true

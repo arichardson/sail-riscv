@@ -179,6 +179,7 @@ function is_root (c : Capability) -> bool = {
   c.tag &
   not(c.sealed) &
   capBoundsInfinite(c) &
+  capReservedValid(c) &
   c.sd_perms == ones() &
   c.g == (if sys_cheri_zylg then ones() else zeros()) &
   c.ap_p == root_ap_p
