@@ -20,5 +20,6 @@ roots = [
   "TestSentryDiscipline",
   "TestMemAndFetchSafety",
   "TestAsrAndCsrIsolation",
+  "TestLoadStoreAndPte",
   "TestInvalidAddr",
 ]
