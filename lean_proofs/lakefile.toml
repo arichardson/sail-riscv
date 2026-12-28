@@ -30,4 +30,5 @@ roots = [
   "TestSvaduIntegrity",
   "TestInvalidAddr",
   "TestSealedCaps",
+  "TestAxiomsAndStatements",
 ]
