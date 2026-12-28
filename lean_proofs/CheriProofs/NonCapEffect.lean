@@ -34,27 +34,48 @@ open physaddr
 
 /-! ### 1. `NonCapStep`, `NonCapRel`, & `NonCapRelME` -/
 
-/-- Value predicate for non-privileged, non-`PCC`, non-`utidc` capability registers:
-    untagged and 129-bit `CapCanonical` (e.g., results of `wX_bits` / `wX` or `ddc` writes). -/
+/-- Value predicate for GPR capability registers (`x1`–`x31`):
+    untagged and 129-bit `CapCanonical` (e.g., results of `wX_bits` / `wX`). -/
 def RegValUntaggedCanon : (r : Register) → RegisterType r → Prop
   | .x1, c | .x2, c | .x3, c | .x4, c | .x5, c | .x6, c | .x7, c | .x8, c
   | .x9, c | .x10, c | .x11, c | .x12, c | .x13, c | .x14, c | .x15, c | .x16, c
   | .x17, c | .x18, c | .x19, c | .x20, c | .x21, c | .x22, c | .x23, c | .x24, c
-  | .x25, c | .x26, c | .x27, c | .x28, c | .x29, c | .x30, c | .x31, c
-  | .nextPCC, c | .ddc, c => c.tag = false ∧ CapCanonical c
+  | .x25, c | .x26, c | .x27, c | .x28, c | .x29, c | .x30, c | .x31, c =>
+    c.tag = false ∧ CapCanonical c
   | _, _ => False
 
+/-- `true` for the 31 mutable integer/capability GPR registers (`x1`–`x31`). -/
+def isGprCapReg : Register → Bool
+  | .x1 | .x2 | .x3 | .x4 | .x5 | .x6 | .x7 | .x8
+  | .x9 | .x10 | .x11 | .x12 | .x13 | .x14 | .x15 | .x16
+  | .x17 | .x18 | .x19 | .x20 | .x21 | .x22 | .x23 | .x24
+  | .x25 | .x26 | .x27 | .x28 | .x29 | .x30 | .x31 => true
+  | _ => false
+
+/-- Value predicate asserting a GPR register value is untagged (`tag = false`). -/
+def RegValUntagged : (r : Register) → RegisterType r → Prop
+  | .x1, c | .x2, c | .x3, c | .x4, c | .x5, c | .x6, c | .x7, c | .x8, c
+  | .x9, c | .x10, c | .x11, c | .x12, c | .x13, c | .x14, c | .x15, c | .x16, c
+  | .x17, c | .x18, c | .x19, c | .x20, c | .x21, c | .x22, c | .x23, c | .x24, c
+  | .x25, c | .x26, c | .x27, c | .x28, c | .x29, c | .x30, c | .x31, c =>
+    c.tag = false
+  | _, _ => True
+
+/-- Every mutable GPR (`x1`–`x31`) present in `s` has `tag = false`. -/
+def AllGprsUntagged (s : State) : Prop :=
+  ∀ r, isGprCapReg r = true → ∀ v : RegisterType r, s.regs.get? r = some v → RegValUntagged r v
+
 /-- Registers whose values cannot be changed by `NonCapStep` except for untagged
-    canonical writes to GPRs, `nextPCC`, and `ddc`: all 43 capability registers plus
-    `debug_mode_active`, `true_cur_privilege`, and `hart_state`. -/
+    canonical writes to GPRs (`x1`–`x31`): all 43 capability registers plus
+    `debug_mode_active`, `true_cur_privilege`, `hart_state`, and `PC`. -/
 def isCapOrModeReg (r : Register) : Bool :=
   isCapReg r || (r == Register.debug_mode_active) ||
     (r == Register.true_cur_privilege) || (r == Register.hart_state) ||
     (r == Register.PC)
 
 /-- Reflexive, transitive state relation capturing every non-capability instruction:
-    1. Every capability register either keeps its exact prior value or (for GPRs,
-       `nextPCC`, and `ddc`) holds an untagged `CapCanonical` capability.
+    1. Every capability register either keeps its exact prior value or (for GPRs
+       `x1`–`x31`) holds an untagged `CapCanonical` capability.
     2. `debug_mode_active`, `true_cur_privilege`, and `hart_state` are unchanged.
     3. Every 16-byte aligned RAM slot that remains tagged in `s'` was already tagged in
        `s` with the exact same 16 bytes.
@@ -77,6 +98,33 @@ theorem NonCapStep.utidc_eq {s s' : State} (h : NonCapStep s s') :
   rcases h.1 Register.utidc rfl with heq | ⟨_, _, huc⟩
   · exact heq
   · exact False.elim huc
+
+theorem NonCapStep.pcc_eq {s s' : State} (h : NonCapStep s s') :
+    s'.regs.get? Register.PCC = s.regs.get? Register.PCC := by
+  rcases h.1 Register.PCC rfl with heq | ⟨_, _, huc⟩
+  · exact heq
+  · exact False.elim huc
+
+theorem NonCapStep.nextPcc_eq {s s' : State} (h : NonCapStep s s') :
+    s'.regs.get? Register.nextPCC = s.regs.get? Register.nextPCC := by
+  rcases h.1 Register.nextPCC rfl with heq | ⟨_, _, huc⟩
+  · exact heq
+  · exact False.elim huc
+
+theorem NonCapStep.ddc_eq {s s' : State} (h : NonCapStep s s') :
+    s'.regs.get? Register.ddc = s.regs.get? Register.ddc := by
+  rcases h.1 Register.ddc rfl with heq | ⟨_, _, huc⟩
+  · exact heq
+  · exact False.elim huc
+
+theorem NonCapStep.preserves_allGprsUntagged {s s' : State} (h : NonCapStep s s')
+    (hg : AllGprsUntagged s) : AllGprsUntagged s' := by
+  intro r hr v hget
+  have hcap : isCapReg r = true := by cases r <;> simp [isGprCapReg, isCapReg] at hr ⊢
+  rcases h.1 r hcap with heq | ⟨v', hv', huc⟩
+  · exact hg r hr v (heq ▸ hget)
+  · rw [hv'] at hget; cases hget
+    cases r <;> simp [isGprCapReg, RegValUntagged, RegValUntaggedCanon] at hr huc ⊢ <;> exact huc.1
 
 theorem NonCapStep.pc_eq {s s' : State} (h : NonCapStep s s') :
     s'.regs.get? Register.PC = s.regs.get? Register.PC := h.2.2.2

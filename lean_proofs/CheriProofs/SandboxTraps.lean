@@ -185,7 +185,7 @@ private theorem PreTrapState.writeReg_nonCtrl {SandboxPAddr : BitVec 64 → Prop
       · exact hpre.regs_bounded r' v' (heq ▸ hget)
       · rw [hget] at hget0; cases hget0
         cases r' with
-        | nextPCC => exact capWellFormed_of_tag_false huc.1
+        | nextPCC => exact False.elim huc
         | _ => first | exact False.elim huc | exact Auth.untagged v' huc.1
   · cases hcap : isCapReg r' with
     | false => cases r' <;> first | trivial | (simp [isCapReg] at hcap)

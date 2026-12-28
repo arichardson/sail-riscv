@@ -1190,7 +1190,7 @@ theorem try_step_sealed_discipline (Auth : AuthoritySet)
       fun c hg => by
         rcases hnc.1 Register.nextPCC rfl with h | ⟨v0, hg0, huc⟩
         · exact ho7.nextPccBounded c (h ▸ hg)
-        · rw [hg] at hg0; cases hg0; exact Or.inl (Auth.untagged _ huc.1),
+        · exact False.elim huc,
       fun c hg => ho7.pccBounded c (by rcases hnc.1 Register.PCC rfl with h | ⟨_, _, hf⟩; exact h ▸ hg; exact False.elim hf),
       fun r v hg => by
         cases hr : isCapReg r with

@@ -21,11 +21,11 @@ open Privilege PointerMode ExecutionResult Step
 
 /-! ### 6. Unified `try_step` Decomposition & Mode-Parameterized Trichotomy -/
 
-private theorem pureCtrlStep_to_ctrlTlbMem (htag : TagRamContract) {s s' : State}
+theorem pureCtrlStep_to_ctrlTlbMem (htag : TagRamContract) {s s' : State}
     (h : PureCtrlStep s s') : (UnprivCapInv.ctrlTlbMem htag s).inv s' :=
   ⟨h.ctrl, h.tlb, h.memTags, h.nonCap.utidc_eq⟩
 
-private theorem coreSandboxInv_tick_pc {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
+theorem coreSandboxInv_tick_pc {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
     {s0 s s' : State} (htag : TagRamContract)
     (hinv : CoreSandboxInv Auth SandboxPAddr s0 s)
     (htick : (tick_pc ()).run s = .ok () s') :
@@ -75,8 +75,18 @@ private theorem pccTagged_of_noncap {s s' : State} (hnc : NonCapStep s s') (hp :
   · exact hp c (heq ▸ hget)
   · exact False.elim huc
 
+/-- Decode provenance for an instruction executed by `try_step`: it came from either
+    `ext_decode` (32-bit base) or `ext_decode_compressed` (16-bit compressed) run from
+    a state reachable from `s` by a `PureCtrlStep` (so mode, `CRE`, `PCC`, and control
+    CSRs match `s`). -/
+def DecodedFrom (s : State) (inst : instruction) : Prop :=
+  (∃ (w : BitVec 32) (s_f s_dec : State),
+    PureCtrlStep s s_f ∧ (ext_decode w).run s_f = .ok inst s_dec) ∨
+  (∃ (h : BitVec 16) (s_f s_dec : State),
+    PureCtrlStep s s_f ∧ (ext_decode_compressed h).run s_f = .ok inst s_dec)
+
 /-- Outcome classification for a single succeeding `try_step` call. -/
-private inductive TryStepCase (s s' : State) (b : Bool) : Prop
+inductive TryStepCase (s s' : State) (b : Bool) : Prop
   | waiting_stay :
       PureCtrlStep s s' → TryStepCase s s' b
   | waiting_retire (s1 s2 s_tick : State) :
@@ -123,11 +133,12 @@ private inductive TryStepCase (s s' : State) (b : Bool) : Prop
       PccTagged s_npc →
       (execute inst).run s_npc = .ok res s_ex →
       (tryStepDispatch (.Step_Execute (res, instbits))).run s_ex = .ok b s' →
+      DecodedFrom s inst →
       TryStepCase s s' b
 
 /-- Decomposes any succeeding `try_step` from a non-debug state into one of the eight
     `TryStepCase` constructors, using `run_hart_waiting_spec` and `fetch_rvc_or_base_requires_pcc_bounds`. -/
-private theorem try_step_decompose
+theorem try_step_decompose
     (hSvade : Functions.plat_enable_dirty_update = false)
     (htag : TagRamContract) (hplat : PlatformExterns)
     (step_no : Nat) (exit_wait : Bool) (s s' : State) (b : Bool)
@@ -225,7 +236,7 @@ private theorem try_step_decompose
           sail_step hstep_val => res, s_ex, hex
           obtain ⟨hstep_eq, hs2_eq⟩ := pure_ok_iff.mp hstep_val; subst hstep_eq; subst hs2_eq
           exact .executed inst res (zero_extend h) s_npc s_ex hvalid (hpc_dec.trans hpc_n)
-            hha_s (pccTagged_of_noncap hpc_n.nonCap hpcc_dec) hex hrun
+            hha_s (pccTagged_of_noncap hpc_n.nonCap hpcc_dec) hex hrun (Or.inr ⟨h, s_f, s_dec, hpc_f, hdec⟩)
       | F_Base w =>
         obtain ⟨hcap_eq, _, _, _, pcc_f, _, hpcc_get, hpcc_nm, _, _, _, _⟩ := hfetch_b
         have hpcc_f : PccTagged s_f := by
@@ -244,7 +255,7 @@ private theorem try_step_decompose
         sail_step hstep_val => res, s_ex, hex
         obtain ⟨hstep_eq, hs2_eq⟩ := pure_ok_iff.mp hstep_val; subst hstep_eq; subst hs2_eq
         exact .executed inst res (zero_extend w) s_npc s_ex hvalid (hpc_dec.trans hpc_n)
-          hha_s (pccTagged_of_noncap hpc_n.nonCap hpcc_dec) hex hrun
+          hha_s (pccTagged_of_noncap hpc_n.nonCap hpcc_dec) hex hrun (Or.inl ⟨w, s_f, s_dec, hpc_f, hdec⟩)
 
 /-- Mode-specific policy plugging U-mode and S-mode (without `PCC.ASR`) into the shared
     `try_step_sandbox_trichotomy_core` proof. -/
@@ -306,7 +317,7 @@ private theorem try_step_sandbox_trichotomy_core
     have hpre := PreTrapState.ofCore (M.toCore (M.ofPureCtrl hinv hpc_f)) hha_f
     have hres := handle_mem_exception_try_step_tail htag hplat hpre va e b h3 htail
     exact Or.inr (Or.inr ⟨hres.2.1, M.utidc_trans (M.utidc_of_eq hres.2.2) (M.utidc_of_eq hpc_f.nonCap.utidc_eq)⟩)
-  | executed inst res instbits s_npc s_ex hvalid hpre_ctrl hha_s hpcc_npc hex hdisp =>
+  | executed inst res instbits s_npc s_ex hvalid hpre_ctrl hha_s hpcc_npc hex hdisp _ =>
     have hinv_pre := M.ofPureCtrl hinv hpre_ctrl
     have hfull_pre := hpre_ctrl.nonCap.preserves_fullUnprivOn (M.toCore hinv).toFullUnprivSelf
     have hcm_pre := pureCtrlStep_to_ctrlTlbMem htag hpre_ctrl
@@ -507,7 +518,7 @@ theorem try_step_user_no_asr_preserves_utidc
   | fetch_mem_err s_f s3 va e hpc_f hha_f h3 htail =>
     have hpre := PreTrapState.ofCore (hinv.ofPureCtrlStep hpc_f).core hha_f
     exact (handle_mem_exception_try_step_tail ctx.tagRam ctx.plat hpre va e b h3 htail).2.2.trans hpc_f.nonCap.utidc_eq
-  | executed inst res instbits s_npc s_ex hvalid hpc_npc hha_s hpcc_pre hex hdisp =>
+  | executed inst res instbits s_npc s_ex hvalid hpc_npc hha_s hpcc_pre hex hdisp _ =>
     have hinv_pre := hinv.ofPureCtrlStep hpc_npc
     have hu_ex : s_ex.regs.get? Register.utidc = s.regs.get? Register.utidc :=
       (execute_user_no_asr_preserves_utidc SandboxVAddr SandboxPAddr Auth s0
@@ -758,7 +769,7 @@ private theorem try_step_core_preserves_ramGlobalOn
     exact htail_g false s3 s' b (hcheri_trap ty va s_f () s3 (hpc_f.nonCap.preserves_ramCapsPredOn hram) h3).1 htail
   | fetch_mem_err s_f s3 va e hpc_f _ h3 htail =>
     exact htail_g false s3 s' b (hmem_trap va e s_f () s3 (hpc_f.nonCap.preserves_ramCapsPredOn hram) h3).1 htail
-  | executed inst res instbits s_npc s_ex _ hpc_pre _ _ hex htail_all =>
+  | executed inst res instbits s_npc s_ex _ hpc_pre _ _ hex htail_all _ =>
     have hinv_pre := hinv.ofPureCtrlStep hpc_pre
     have hram_pre := hpc_pre.nonCap.preserves_ramCapsPredOn hram
     have hram_ex := execute_all_preserves_ramGlobalOn Auth s_npc
@@ -816,7 +827,7 @@ private theorem try_step_core_preserves_ramGlobalOn
 
 /-- Shared induction turning a single-step `try_step` trichotomy into a raw `TryStepTrace`
     containment-until-first-exit theorem. -/
-private theorem try_step_trace_until_exit_of_trichotomy
+theorem try_step_trace_until_exit_of_trichotomy
     {Inv : State → Prop} {Exit : State → State → Prop}
     (htri : ∀ step_no exit_wait s b s',
       Inv s → (try_step step_no exit_wait).run s = .ok b s' → Inv s' ∨ Exit s s')
@@ -857,7 +868,7 @@ private theorem sandbox_local_non_leakage_step
   · exact htrap_loc s_trap s' (htry step_no exit_wait s b s_trap hinv hglob hrun) hrel
 
 /-- Generic trace induction preserving `Inv` and an auxiliary predicate `Extra` together. -/
-private theorem sandbox_trace_preserves_pair
+theorem sandbox_trace_preserves_pair
     (Inv : State → Prop) (Step : State → State → Prop)
     (Trace : State → State → Prop) (Extra : State → Prop)
     (hstep_inv : ∀ {s s'}, Inv s → Step s s' → Inv s')
@@ -1148,7 +1159,7 @@ structure SupervisorSandboxInv (Auth : AuthoritySet) (SandboxPAddr : BitVec 64 �
   stidcBounded : ∀ c, s.regs.get? Register.stidc = some c → Auth.holds c
   utidcEq : s.regs.get? Register.utidc = s0.regs.get? Register.utidc
 
-private theorem SupervisorSandboxInv.ofStep {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
+theorem SupervisorSandboxInv.ofStep {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
     {s0 s s' : State} (h : SupervisorSandboxInv Auth SandboxPAddr s0 s)
     (hstep : FullUnprivInvOn SandboxPAddr Auth s s')
     (hctrl : CtrlRegsEq s s')
@@ -1161,20 +1172,20 @@ private theorem SupervisorSandboxInv.ofStep {Auth : AuthoritySet} {SandboxPAddr 
    fun c hg => h.stidcBounded c ((hstep.unpriv.privCapCsrs .stidc rfl).symm.trans hg),
    hutidc.trans h.utidcEq⟩
 
-private theorem SupervisorSandboxInv.ofRegionCtrlStep {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
+theorem SupervisorSandboxInv.ofRegionCtrlStep {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
     {s0 s s' : State} (h : SupervisorSandboxInv Auth SandboxPAddr s0 s)
     (hstep : RegionCtrlStep SandboxPAddr s s') :
     SupervisorSandboxInv Auth SandboxPAddr s0 s' :=
   h.ofStep (hstep.nonCap.preserves_fullUnprivOn h.core.toFullUnprivSelf) hstep.ctrl
     (h.core.tlbSub.trans hstep.tlb.toSubset) hstep.memOutside hstep.nonCap.utidc_eq
 
-private theorem SupervisorSandboxInv.ofPureCtrlStep {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
+theorem SupervisorSandboxInv.ofPureCtrlStep {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
     {s0 s s' : State} (h : SupervisorSandboxInv Auth SandboxPAddr s0 s)
     (hstep : PureCtrlStep s s') :
     SupervisorSandboxInv Auth SandboxPAddr s0 s' :=
   h.ofRegionCtrlStep (hstep.toRegion SandboxPAddr)
 
-private theorem SupervisorSandboxInv.insert_hart_state {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
+theorem SupervisorSandboxInv.insert_hart_state {Auth : AuthoritySet} {SandboxPAddr : BitVec 64 → Prop}
     {s0 s : State} (htag : TagRamContract) (hinv : SupervisorSandboxInv Auth SandboxPAddr s0 s)
     (hs : HartState) :
     SupervisorSandboxInv Auth SandboxPAddr s0 { s with regs := s.regs.insert Register.hart_state hs } :=
@@ -1236,7 +1247,7 @@ theorem TrapEntryStateOn.toSupervisorSandboxInv_of_stayed {SandboxPAddr : BitVec
   | nextPCC => exact hstayed.nextPcc v hget
   | _ => exact hr
 
-private theorem execute_SRET_no_asr_illegal {Auth : AuthoritySet}
+theorem execute_SRET_no_asr_illegal {Auth : AuthoritySet}
     (hno_asr : AuthHasNoASR Auth)
     (arg : Unit) (s : State) (res : ExecutionResult) (s' : State)
     (hb : StateBoundedBy Auth s) (hpcc_tag : PccTagged s)
@@ -1274,7 +1285,7 @@ private theorem execute_SRET_no_asr_illegal {Auth : AuthoritySet}
       rw [ext_check_system_priv_eq, h] at ha
       cases ha
 
-private theorem execute_SFENCE_VMA_supervisor_preserves (htag : TagRamContract)
+theorem execute_SFENCE_VMA_supervisor_preserves (htag : TagRamContract)
     (s0 : State) (rs1 rs2 : regidx) (s : State) (res : ExecutionResult) (s' : State)
     (hpriv : s.regs.get? Register.true_cur_privilege = some .Supervisor)
     (hdbg : s.regs.get? Register.debug_mode_active = some false)
@@ -1296,7 +1307,7 @@ private theorem execute_SFENCE_VMA_supervisor_preserves (htag : TagRamContract)
 
 /-- In S-mode without `PCC.ASR`, `doCSR` preserves `FullUnprivInvOn`, `CtrlRegsEq`, `TlbEq`,
     `MemTagsEq`, and `utidc`. -/
-private theorem doCSR_supervisor_no_asr_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
+theorem doCSR_supervisor_no_asr_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
     (hSvade : Functions.plat_enable_dirty_update = false)
     (htag : TagRamContract) (hplat : PlatformExterns)
     (hno_asr : AuthHasNoASR Auth)

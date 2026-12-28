@@ -1084,7 +1084,7 @@ private theorem execute_cheri_caponly_ctrlTlbMem (htag : TagRamContract) (s_base
 
 /-- Reusable `RegionStoreCtx` builder for `execute_all_non_priv_non_cap_non_sfence_regionCtrlRel`
     over any `CoreSandboxInv`. -/
-private theorem mkRegionStoreCtx {Auth : AuthoritySet}
+theorem mkRegionStoreCtx {Auth : AuthoritySet}
     {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {s0 : State}
     (hSvade : Functions.plat_enable_dirty_update = false)
     (htag : TagRamContract) (hplat : PlatformExterns)
@@ -1113,7 +1113,7 @@ theorem execute_MRET_non_machine_illegal (p : Privilege) (hp : (bne p .Machine) 
   simp only [pure_bind, _root_.orM, toBool, esm_bind_ok hcur, hp, ↓reduceIte, pure_ok_iff] at hrun
   exact ⟨hrun.1.symm, hrun.2.symm⟩
 
-private theorem execute_SRET_user_illegal (arg : Unit) (s : State) (res : ExecutionResult) (s' : State)
+theorem execute_SRET_user_illegal (arg : Unit) (s : State) (res : ExecutionResult) (s' : State)
     (hpriv : s.regs.get? Register.true_cur_privilege = some .User)
     (hdbg : s.regs.get? Register.debug_mode_active = some false)
     (hrun : (execute_SRET arg).run s = .ok res s') :
@@ -1158,7 +1158,7 @@ theorem execute_SFENCE_VMA_inner (rs1 rs2 : regidx) (s : State) (res : Execution
       exact ⟨_, _, hrun⟩
     · exact ⟨_, _, hrun⟩
 
-private theorem execute_SFENCE_VMA_user_illegal (rs1 rs2 : regidx) (s : State) (res : ExecutionResult) (s' : State)
+theorem execute_SFENCE_VMA_user_illegal (rs1 rs2 : regidx) (s : State) (res : ExecutionResult) (s' : State)
     (hpriv : s.regs.get? Register.true_cur_privilege = some .User)
     (hdbg : s.regs.get? Register.debug_mode_active = some false)
     (hrun : (execute_SFENCE_VMA rs1 rs2).run s = .ok res s') :
@@ -1446,7 +1446,7 @@ private theorem handle_csr_op_utidc_preserves {SandboxPAddr : BitVec 64 → Prop
 
 /-- In U-mode, `doCSR` preserves `FullUnprivInvOn`, `CtrlRegsEq`, `TlbEq`, and `MemTagsEq`,
     and preserves `utidc` for every CSR access other than writing `utidc` (`0x07F`). -/
-private theorem doCSR_user_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
+theorem doCSR_user_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
     (hSvade : Functions.plat_enable_dirty_update = false)
     (htag : TagRamContract) (hplat : PlatformExterns)
     (csr : BitVec 12) (rs1 rd : regidx) (op : csrop) (isW isImm : Bool)
@@ -1855,7 +1855,7 @@ theorem PureCtrlStep.preserves_sentryEntryStateOn {SandboxPAddr : BitVec 64 → 
       · rw [hget] at hget0; cases hget0
         cases r with
         | PCC => exact False.elim huc
-        | nextPCC => exact Or.inl (Auth.untagged v huc.1)
+        | nextPCC => exact False.elim huc
         | _ =>
           first | exact False.elim huc | exact Auth.untagged v huc.1
   · rcases hstep.1 Register.PCC rfl with heq | ⟨_, _, huc⟩

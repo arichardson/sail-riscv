@@ -630,7 +630,7 @@ theorem pureSail_setCapMode (cap : Capability) (mode : PointerMode) :
        | true => Or.inl rfl)
     exact archPermsLeq_trans (legalizePermsAndMode_sub p mode) h1
 
-private theorem pureSail_capBoundsEqual (c1 c2 : Capability) :
+theorem pureSail_capBoundsEqual (c1 c2 : Capability) :
     PureSail (capBoundsEqual c1 c2)
       (fun eq => eq = true → ∃ base top, capBounds c1 = some (base, top) ∧ capBounds c2 = some (base, top)) := by
   unfold capBoundsEqual
