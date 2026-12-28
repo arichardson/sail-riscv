@@ -24,3 +24,4 @@ import CheriProofs.TrapAndXret
 import CheriProofs.SentryDiscipline
 import CheriProofs.NoMalformedTag
 import CheriProofs.CapMonotonicity
+import CheriProofs.MemAndFetchSafety

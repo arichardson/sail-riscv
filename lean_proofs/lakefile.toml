@@ -18,5 +18,7 @@ roots = [
   "TestNoMalformedTag",
   "TestCapMonotonicity",
   "TestSentryDiscipline",
+  "TestMemAndFetchSafety",
+  "TestAsrAndCsrIsolation",
   "TestInvalidAddr",
 ]
