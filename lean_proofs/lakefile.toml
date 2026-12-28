@@ -22,5 +22,6 @@ roots = [
   "TestAsrAndCsrIsolation",
   "TestLoadStoreAndPte",
   "TestYbldSpec",
+  "TestStepAndDecode",
   "TestInvalidAddr",
 ]
