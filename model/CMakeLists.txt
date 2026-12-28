@@ -662,6 +662,33 @@ foreach (variant IN ITEMS "" "smt" "rocq" "rmem" "lean" "lem" "isabelle")
                             ${sail_srcs}
                     )
                     add_custom_target(generated_lean_rv64d_minimal_integrity DEPENDS "${minimal_integrity_dir}/Lean_RV64D/LeanRV64D.lean")
+
+                    set(svadu_config "${CMAKE_SOURCE_DIR}/config/rv64d_svadu.json")
+                    set(svadu_dir "${CMAKE_CURRENT_BINARY_DIR}/svadu")
+                    add_custom_command(
+                        DEPENDS
+                            ${sail_srcs}
+                            ${svadu_config}
+                            ${CMAKE_SOURCE_DIR}/handwritten_support/RiscvExtras.lean
+                        VERBATIM
+                        OUTPUT "${svadu_dir}/Lean_RV64D/LeanRV64D.lean"
+                        COMMENT "Building Lean definitions from Sail model (rv64d with Svadu dirty_update enabled)"
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${svadu_dir}"
+                        COMMAND
+                            ${SAIL_BIN}
+                            ${sail_common}
+                            --config ${svadu_config}
+                            --lean
+                            --memo-z3
+                            --memo-z3-path "${CMAKE_CURRENT_BINARY_DIR}/sail_smt_cache_rv64d_svadu"
+                            --lean-output-dir "${svadu_dir}"
+                            --lean-force-output
+                            --lean-non-beq-type instruction
+                            ${lean_sail_default}
+                            ${sail_srcs}
+                    )
+                    add_custom_target(generated_lean_rv64d_svadu DEPENDS "${svadu_dir}/Lean_RV64D/LeanRV64D.lean")
                 endif()
             endif()
 

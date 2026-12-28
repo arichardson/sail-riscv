@@ -1,0 +1,15 @@
+name = "cheri_proofs_svadu"
+defaultTargets = ["TestSvadu"]
+moreLeanArgs = ["--tstack=400000"]
+
+[[require]]
+name = "Lean_RV64D"
+path = "../build/model/svadu/Lean_RV64D"
+
+[[lean_lib]]
+name = "CheriProofs"
+srcDir = "../lean_proofs"
+
+[[lean_lib]]
+name = "TestSvadu"
+roots = ["TestSvadu"]

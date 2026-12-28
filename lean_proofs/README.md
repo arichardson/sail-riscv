@@ -310,8 +310,9 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | `lean_proofs_rv32/` | RV32D (64-bit capability codec & compression) | `./tests/test_rv32.sh` |
 | `lean_proofs_no_zylg/` | RV64D (`Zylg = false`, strict sealed-cap immutability) | `./test_no_zylg.sh` |
 | `lean_proofs_minimal_integrity/` | RV64D (`minimal_integrity_checks = true`) | `./test_minimal_integrity.sh` |
+| `lean_proofs_svadu/` | RV64D (`dirty_update = true`, Svadu) | `./test_svadu.sh` |
 
-All four packages enforce zero `sorry`/`admit`/`native_decide`/`implemented_by`/`unsafe`/`skipKernelTC`,
+All five packages enforce zero `sorry`/`admit`/`native_decide`/`implemented_by`/`unsafe`/`skipKernelTC`,
 zero user-declared `axiom`s, and automated `Lean.collectAxioms` trust-boundary audits.
 
 ---
@@ -404,6 +405,7 @@ Prerequisites:
 (cd lean_proofs_rv32 && ./tests/test_rv32.sh)
 (cd lean_proofs_no_zylg && ./test_no_zylg.sh)
 (cd lean_proofs_minimal_integrity && ./test_minimal_integrity.sh)
+(cd lean_proofs_svadu && ./test_svadu.sh)
 ```
 
 Or build the pure proof library or test suites individually with Lake:
