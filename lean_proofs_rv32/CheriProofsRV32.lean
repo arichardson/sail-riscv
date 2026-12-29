@@ -1,2 +1,3 @@
 import CheriProofsRV32.PermsAndEncoding
 import CheriProofsRV32.Compression64
+import CheriProofsRV32.AuipcYaddiRepresentable

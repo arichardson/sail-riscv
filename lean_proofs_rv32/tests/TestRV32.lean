@@ -102,7 +102,11 @@ run_cmd do
     ``root_cap_tagged_not_malformed_rv32,
     ``buggy_legalizePermsAndMode_32_caught,
     ``reserved_bits_malformed_rv32,
-    ``rv32_LE_extra_precision_exact
+    ``rv32_LE_extra_precision_exact,
+    ``rv32_pcrel_hi20_lo12_exact,
+    ``rv32_auipc_yaddi_representable,
+    ``rv32_execute_auipc_yaddi_preserves_tag,
+    ``isav9_auipc_yaddi_fails_witness
   ]
   for thm in thms do
     let deps ← Lean.Elab.Command.liftCoreM (Lean.collectAxioms thm)
