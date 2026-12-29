@@ -33,5 +33,6 @@ roots = [
   "TestIntPtrSandboxing",
   "TestResetBaseCase",
   "TestDebugAndDisableY",
+  "TestBoundsAndArithExact",
   "TestAxiomsAndStatements",
 ]

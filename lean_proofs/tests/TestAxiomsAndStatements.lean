@@ -121,7 +121,20 @@ private def headlineTheorems : List Name := [
   ``doCSR_misa_preserves_Y_when_non_root,
   ``ext_data_get_addr_cre_false_root_ddc_ok,
   ``cheri_fetch_addr_check_root_pcc_ok,
-  ``cre_false_baseline_rv64_compatible
+  ``cre_false_baseline_rv64_compatible,
+  ``encdec_ybndsw_imm_forwards_exact,
+  ``execute_YBNDSWI_spec,
+  ``execute_YBNDSW_exact_bounds,
+  ``execute_YBNDSWI_exact_bounds,
+  ``execute_YBNDSRW_enclosing_bounds,
+  ``execute_YADDRW_spec,
+  ``execute_YADDI_spec,
+  ``execute_YADD_spec,
+  ``execute_ZBA_Y_RTYPE_spec,
+  ``execute_ZBA_Y_RTYPEUW_spec,
+  ``execute_AUIPC_capmode_spec,
+  ``capIsSubset_true_iff,
+  ``execute_YSS_true_implies_capLeq
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -1866,6 +1879,201 @@ example :
         (cheri_fetch_addr_check start_addr addr root_cap len).run s =
           .ok (.Ext_FetchAddr_OK (virtaddr.Virtaddr addr)) s) :=
   cre_false_baseline_rv64_compatible
+
+example :
+    ∀ (uimm9 : BitVec 9) (s : State),
+      (encdec_ybndsw_imm_forwards uimm9).run s = .ok (ybndswImmVal uimm9) s ∧
+      1 ≤ (ybndswImmVal uimm9).toNat ∧ (ybndswImmVal uimm9).toNat ≤ 4096 :=
+  encdec_ybndsw_imm_forwards_exact
+
+example :
+    ∀ (rd rs1 : regidx) (uimm9 : BitVec 9) (s s' : State)
+      (rs1_cap : Capability) (inBounds : Bool),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (inCapBoundsNoWrap rs1_cap rs1_cap.address
+        (Sail.BitVec.toNatInt (zero_extend (m := 65) (ybndswImmVal uimm9)))).run s = .ok inBounds s →
+      (execute_YBNDSWI rd rs1 uimm9).run s = .ok RETIRE_SUCCESS s' →
+      let length : CapLenBits := zero_extend (m := 65) (ybndswImmVal uimm9)
+      let newTop : CapLenBits := zero_extend (m := 65) rs1_cap.address + length
+      let (exact, newCap) := setCapBounds rs1_cap rs1_cap.address newTop
+      let outCap := clearTagIf newCap (!inBounds || (!exact || (capBoundsCheckMalformed newCap || newCap.sealed)))
+      (wY_bits rd outCap).run s = .ok () s' ∧
+      (outCap.tag = true ↔
+        newCap.tag = true ∧ inBounds = true ∧ exact = true ∧
+        capBoundsCheckMalformed newCap = false ∧ newCap.sealed = false) :=
+  execute_YBNDSWI_spec
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State)
+      (rs1_cap : Capability) (len : BitVec 64) (inBounds : Bool),
+      capWellFormed rs1_cap →
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (rX_bits rs2).run s = .ok len s →
+      (inCapBoundsNoWrap rs1_cap rs1_cap.address (Sail.BitVec.toNatInt len)).run s = .ok inBounds s →
+      (execute_YBNDSW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' →
+      let newTop : CapLenBits := zero_extend (m := 65) rs1_cap.address + zero_extend (m := 65) len
+      let (exact, newCap) := setCapBounds rs1_cap rs1_cap.address newTop
+      let outCap := clearTagIf newCap (!(inBounds && exact) || (capBoundsCheckMalformed newCap || newCap.sealed))
+      (wY_bits rd outCap).run s = .ok () s' ∧
+      (outCap.tag = true →
+        capIsMalformed outCap = false ∧
+        capBounds outCap = some (rs1_cap.address.toNat, rs1_cap.address.toNat + len.toNat)) :=
+  execute_YBNDSW_exact_bounds
+
+example :
+    ∀ (rd rs1 : regidx) (uimm9 : BitVec 9) (s s' : State)
+      (rs1_cap : Capability) (inBounds : Bool),
+      capWellFormed rs1_cap →
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (inCapBoundsNoWrap rs1_cap rs1_cap.address
+        (Sail.BitVec.toNatInt (zero_extend (m := 65) (ybndswImmVal uimm9)))).run s = .ok inBounds s →
+      (execute_YBNDSWI rd rs1 uimm9).run s = .ok RETIRE_SUCCESS s' →
+      let length : CapLenBits := zero_extend (m := 65) (ybndswImmVal uimm9)
+      let newTop : CapLenBits := zero_extend (m := 65) rs1_cap.address + length
+      let (exact, newCap) := setCapBounds rs1_cap rs1_cap.address newTop
+      let outCap := clearTagIf newCap (!inBounds || (!exact || (capBoundsCheckMalformed newCap || newCap.sealed)))
+      (wY_bits rd outCap).run s = .ok () s' ∧
+      (outCap.tag = true →
+        capIsMalformed outCap = false ∧
+        capBounds outCap = some (rs1_cap.address.toNat, rs1_cap.address.toNat + (ybndswImmVal uimm9).toNat)) :=
+  execute_YBNDSWI_exact_bounds
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State)
+      (rs1_cap : Capability) (len : BitVec 64) (inBounds : Bool),
+      CapCanonical rs1_cap → capWellFormed rs1_cap →
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (rX_bits rs2).run s = .ok len s →
+      (inCapBoundsNoWrap rs1_cap rs1_cap.address (Sail.BitVec.toNatInt len)).run s = .ok inBounds s →
+      (execute_YBNDSRW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' →
+      let newTop : CapLenBits := zero_extend (m := 65) rs1_cap.address + zero_extend (m := 65) len
+      let newCap := (setCapBounds rs1_cap rs1_cap.address newTop).2
+      let outCap := clearTagIf newCap (!inBounds || (capBoundsCheckMalformed newCap || newCap.sealed))
+      (wY_bits rd outCap).run s = .ok () s' ∧
+      (outCap.tag = true →
+        capIsMalformed outCap = false ∧
+        ∃ b' t' b1 t1,
+          capBounds outCap = some (b', t') ∧
+          capBounds rs1_cap = some (b1, t1) ∧
+          b' ≤ rs1_cap.address.toNat ∧
+          rs1_cap.address.toNat + len.toNat ≤ t' ∧
+          b1 ≤ b' ∧ t' ≤ t1) :=
+  execute_YBNDSRW_enclosing_bounds
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State)
+      (rs1_cap : Capability) (rs2_val : BitVec 64),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (rX_bits rs2).run s = .ok rs2_val s →
+      (execute_YADDRW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' →
+      ∃ (rep : Bool) (outCap : Capability),
+        (capBoundsEqual rs1_cap { rs1_cap with address := rs2_val }).run s = .ok rep s ∧
+        (wY_bits rd outCap).run s = .ok () s' ∧
+        outCap.address = rs2_val ∧
+        (outCap.tag = true ↔
+          rs1_cap.tag = true ∧ rep = true ∧
+          rs1_cap.sealed = false ∧ capBoundsCheckMalformed rs1_cap = false) :=
+  execute_YADDRW_spec
+
+example :
+    ∀ (rd rs1 : regidx) (imm : BitVec 12) (s s' : State) (rs1_cap : Capability),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (execute_YADDI rd rs1 imm).run s = .ok RETIRE_SUCCESS s' →
+      let target := rs1_cap.address + sign_extend (m := 64) imm
+      ∃ (rep : Bool) (outCap : Capability),
+        (capBoundsEqual rs1_cap { rs1_cap with address := target }).run s = .ok rep s ∧
+        (wY_bits rd outCap).run s = .ok () s' ∧
+        outCap.address = target ∧
+        (outCap.tag = true ↔
+          rs1_cap.tag = true ∧ rep = true ∧
+          rs1_cap.sealed = false ∧ capBoundsCheckMalformed rs1_cap = false) :=
+  execute_YADDI_spec
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State)
+      (rs1_cap : Capability) (rs2_val : BitVec 64),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (rX_bits rs2).run s = .ok rs2_val s →
+      (execute_YADD rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' →
+      let target := rs1_cap.address + rs2_val
+      ∃ (rep : Bool) (outCap : Capability),
+        (capBoundsEqual rs1_cap { rs1_cap with address := target }).run s = .ok rep s ∧
+        (wY_bits rd outCap).run s = .ok () s' ∧
+        outCap.address = target ∧
+        (outCap.tag = true ↔
+          rs1_cap.tag = true ∧ rep = true ∧
+          rs1_cap.sealed = false ∧ capBoundsCheckMalformed rs1_cap = false) :=
+  execute_YADD_spec
+
+example :
+    ∀ (rs2 rs1 rd : regidx) (op : brop_zba_y) (s s' : State)
+      (rs1_val : BitVec 64) (rs2_cap : Capability),
+      (rX_bits rs1).run s = .ok rs1_val s →
+      (rY_bits rs2).run s = .ok rs2_cap s →
+      (execute_ZBA_Y_RTYPE rs2 rs1 rd op).run s = .ok RETIRE_SUCCESS s' →
+      let target := rs2_cap.address + shiftl rs1_val (zbaYShift op)
+      ∃ (rep : Bool) (outCap : Capability),
+        (capBoundsEqual rs2_cap { rs2_cap with address := target }).run s = .ok rep s ∧
+        (wY_bits rd outCap).run s = .ok () s' ∧
+        outCap.address = target ∧
+        (outCap.tag = true ↔
+          rs2_cap.tag = true ∧ rep = true ∧
+          rs2_cap.sealed = false ∧ capBoundsCheckMalformed rs2_cap = false) :=
+  execute_ZBA_Y_RTYPE_spec
+
+example :
+    ∀ (rs2 rs1 rd : regidx) (op : bropw_zba_y) (s s' : State)
+      (rs1_val : BitVec 64) (rs2_cap : Capability),
+      (rX_bits rs1).run s = .ok rs1_val s →
+      (rY_bits rs2).run s = .ok rs2_cap s →
+      (execute_ZBA_Y_RTYPEUW rs2 rs1 rd op).run s = .ok RETIRE_SUCCESS s' →
+      let target := rs2_cap.address +
+        shiftl (zero_extend (m := 64) (Sail.BitVec.extractLsb rs1_val 31 0)) (zbaYWShift op)
+      ∃ (rep : Bool) (outCap : Capability),
+        (capBoundsEqual rs2_cap { rs2_cap with address := target }).run s = .ok rep s ∧
+        (wY_bits rd outCap).run s = .ok () s' ∧
+        outCap.address = target ∧
+        (outCap.tag = true ↔
+          rs2_cap.tag = true ∧ rep = true ∧
+          rs2_cap.sealed = false ∧ capBoundsCheckMalformed rs2_cap = false) :=
+  execute_ZBA_Y_RTYPEUW_spec
+
+example :
+    ∀ (imm : BitVec 20) (rd : regidx) (s s' : State)
+      (pcc : Capability) (pc : BitVec 64),
+      s.regs.get? Register.PCC = some pcc →
+      s.regs.get? Register.PC = some pc →
+      (execute_AUIPC_capmode imm rd).run s = .ok RETIRE_SUCCESS s' →
+      let target := pc + sign_extend (m := 64) (imm +++ 0x000#12)
+      ∃ (rep : Bool),
+        (capBoundsEqual pcc { pcc with address := target }).run s = .ok rep s ∧
+        let outCap := clearTagIf { pcc with address := target } (!rep)
+        (wY_bits rd outCap).run s = .ok () s' ∧
+        outCap.address = target ∧
+        (outCap.tag = true ↔ pcc.tag = true ∧ rep = true) :=
+  execute_AUIPC_capmode_spec
+
+example :
+    ∀ (c0 c1 : Capability) (s : State),
+      (capIsSubset c0 c1).run s = .ok true s ↔
+        capIsMalformed c0 = false ∧ capIsMalformed c1 = false ∧
+        (∃ b0 t0 b1 t1, capBounds c0 = some (b0, t0) ∧ capBounds c1 = some (b1, t1) ∧ b1 ≤ b0 ∧ t0 ≤ t1) ∧
+        (∃ p0 p1, capPackedPerms c0 = some p0 ∧ capPackedPerms c1 = some p1 ∧ permsLeq p0 p1) ∧
+        c0.g.toNat ≤ c1.g.toNat :=
+  capIsSubset_true_iff
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State)
+      (rs1_cap rs2_cap : Capability) (sub : Bool),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (rY_bits rs2).run s = .ok rs2_cap s →
+      (capIsSubset rs2_cap rs1_cap).run s = .ok sub s →
+      (if (rs1_cap.tag == rs2_cap.tag) && sub then 1#64 else 0#64) = 1#64 →
+      (wX_bits rd 1#64).run s = .ok () s' →
+      rs1_cap.tag = true → rs1_cap.sealed = false →
+      (execute_YSS rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧
+      rs2_cap.tag = true ∧ capWellFormed rs2_cap ∧ capLeq rs2_cap rs1_cap :=
+  execute_YSS_true_implies_capLeq
 
 end StatementPinning
 
