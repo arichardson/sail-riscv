@@ -31,5 +31,6 @@ roots = [
   "TestInvalidAddr",
   "TestSealedCaps",
   "TestIntPtrSandboxing",
+  "TestResetBaseCase",
   "TestAxiomsAndStatements",
 ]

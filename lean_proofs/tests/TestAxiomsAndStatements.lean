@@ -107,7 +107,13 @@ private def headlineTheorems : List Name := [
   ``int_ptr_locked_user_sandbox_trace,
   ``int_ptr_locked_supervisor_sandbox_trace,
   ``int_ptr_locked_user_trace_until_exit,
-  ``int_ptr_locked_supervisor_trace_until_exit
+  ``int_ptr_locked_supervisor_trace_until_exit,
+  ``ext_reset_cheri_establishes_wf,
+  ``ext_reset_cheri_allow_disable_Y,
+  ``reset_establishes_wf,
+  ``cold_boot_establishes_invariants,
+  ``try_step_trace_full_wf_from_cold_boot,
+  ``try_step_trace_monotonicity_from_cold_boot
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -1681,6 +1687,89 @@ example :
           TrapEntryStateOn SandboxPAddr Auth s0 s_trap ∧
           TryStepTrace s_trap s' :=
   @int_ptr_locked_supervisor_trace_until_exit
+
+example :
+    ∀ (s s' : State),
+      (ext_reset_cheri ()).run s = .ok () s' →
+      ExtResetCheriPost s s' :=
+  ext_reset_cheri_establishes_wf
+
+example :
+    ∀ {s s' : State},
+      ExtResetCheriPost s s' →
+      (ext_allow_disable_Y ()).run s' = .ok true s' :=
+  @ext_reset_cheri_allow_disable_Y
+
+example :
+    ∀ (htag : TagRamContract) (hplat : PlatformExterns)
+      (htvec : ∀ s s', (cancel_reservation ()).run s = .ok () s' →
+        s'.regs.get? .mtvec = s.regs.get? .mtvec ∧ s'.regs.get? .stvec = s.regs.get? .stvec)
+      (s s' : State), (reset ()).run s = .ok () s' →
+      s'.mem = s.mem ∧
+      (∀ ta b, (read_tag_bool ta).run s' = .ok b s' ↔ (read_tag_bool ta).run s = .ok b s) ∧
+      StateWellFormed s' ∧ PccUnsealed s' ∧
+      RegPredInv (RegCapProp (derivableFrom (fun c => c = root_cap)).holds
+                             (derivableFrom (fun c => c = root_cap)).holds) s' ∧
+      (ext_allow_disable_Y ()).run s' = .ok true s' ∧
+      s'.regs.get? .true_cur_privilege = some Privilege.Machine ∧
+      s'.regs.get? .debug_mode_active = s.regs.get? .debug_mode_active ∧
+      s'.regs.get? .hart_state = s.regs.get? .hart_state ∧
+      ((∀ c, s.regs.get? .sscratch_y = some c → CapCanonical c) →
+       (∀ c, s.regs.get? .mscratch_y = some c → CapCanonical c) →
+       (∀ c, s.regs.get? .mtidc = some c → CapCanonical c) →
+       (∀ c, s.regs.get? .stidc = some c → CapCanonical c) →
+       (∀ c, s.regs.get? .utidc = some c → CapCanonical c) →
+       StateCanonical s') ∧
+      (ValidTvec s' ↔
+        (∃ am ast, s.regs.get? .mtvec = some am ∧ s.regs.get? .stvec = some ast ∧
+          (_get_Mtvec_Mode (Mk_Mtvec am) = 0b00#2 ∨ _get_Mtvec_Mode (Mk_Mtvec am) = 0b01#2) ∧
+          (_get_Mtvec_Mode (Mk_Mtvec ast) = 0b00#2 ∨ _get_Mtvec_Mode (Mk_Mtvec ast) = 0b01#2))) ∧
+      (PcPccCoupled s' ↔ (∀ pc, s.regs.get? .PC = some pc → pc = 0#64)) :=
+  reset_establishes_wf
+
+example :
+    ∀ (htag : TagRamContract) (hplat : PlatformExterns)
+      (htvec : ∀ s s', (cancel_reservation ()).run s = .ok () s' →
+        s'.regs.get? .mtvec = s.regs.get? .mtvec ∧ s'.regs.get? .stvec = s.regs.get? .stvec)
+      (s0 s_boot : State),
+      (sail_model_init () >>= fun _ => init_model "").run s0 = .ok () s_boot →
+      s_boot.mem = s0.mem ∧
+      (∀ ta b, (read_tag_bool ta).run s_boot = .ok b s_boot ↔ (read_tag_bool ta).run s0 = .ok b s0) ∧
+      StateWellFormed s_boot ∧ StateCanonical s_boot ∧ ValidTvec s_boot ∧
+      PcPccCoupled s_boot ∧ PccUnsealed s_boot ∧
+      (ext_allow_disable_Y ()).run s_boot = .ok true s_boot ∧
+      s_boot.regs.get? .debug_mode_active = some false ∧
+      s_boot.regs.get? .true_cur_privilege = some Privilege.Machine ∧
+      s_boot.regs.get? .hart_state = some (HartState.HART_ACTIVE ()) ∧
+      (RamCapsWellFormed s0 → FullWellFormed s_boot) ∧
+      (RamCapsPredOn (fun _ => True) (derivableFrom (fun c => c = root_cap)).holds s0 →
+        FullCapStateInv (derivableFrom (fun c => c = root_cap)) s_boot) :=
+  cold_boot_establishes_invariants
+
+example :
+    ∀ (htag : TagRamContract) (hplat : PlatformExterns)
+      (htvec : ∀ s s', (cancel_reservation ()).run s = .ok () s' →
+        s'.regs.get? .mtvec = s.regs.get? .mtvec ∧ s'.regs.get? .stvec = s.regs.get? .stvec)
+      {s0 s_boot s' : State},
+      (sail_model_init () >>= fun _ => init_model "").run s0 = .ok () s_boot →
+      RamCapsWellFormed s0 →
+      TryStepTrace s_boot s' →
+      FullWellFormed s' :=
+  @try_step_trace_full_wf_from_cold_boot
+
+example :
+    ∀ (Auth : AuthoritySet),
+      Auth.holds root_cap →
+      (∀ c, Auth.holds c → Auth.holds (unsealCap c)) →
+      ∀ (htag : TagRamContract) (hplat : PlatformExterns)
+        (htvec : ∀ s s', (cancel_reservation ()).run s = .ok () s' →
+          s'.regs.get? .mtvec = s.regs.get? .mtvec ∧ s'.regs.get? .stvec = s.regs.get? .stvec)
+        {s0 s_boot s' : State},
+        (sail_model_init () >>= fun _ => init_model "").run s0 = .ok () s_boot →
+        RamCapsPredOn (fun _ => True) Auth.holds s0 →
+        TryStepTrace s_boot s' →
+        FullCapStateInv Auth s' :=
+  @try_step_trace_monotonicity_from_cold_boot
 
 end StatementPinning
 

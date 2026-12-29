@@ -38,6 +38,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 14  | **Error-Freedom & Totality (`MRET`/`SRET`, YLEN CSRs, Svade Translation)** | `CheriProofs/Totality.lean`              | `execute_MRET_total`, `execute_SRET_total`, `doCSR_ylen_total`, `translateAddr_svade_total`                       | `tests/TestTotality.lean`                                                            |
 | 15  | **RV32 64-Bit Capability Codec & Compression**      | `../lean_proofs_rv32/CheriProofsRV32/`   | `legalizePermsAndMode_32_encodable`/`_idempotent`/`_monotonic`, `ap_p_encdec_32_roundtrip`, `metadata_decode_canonical32`, `metadata_roundtrip_rv32`, `setCapBounds_rv32_preserves_fields` | `../lean_proofs_rv32/tests/TestRV32.lean`                                            |
 | 16  | **Integer Pointer Mode (`IntPtrMode`) Sandboxing (Hybrid & Locked `CRE = 0`)** | `CheriProofs/IntPtrSandboxing.lean`      | `ext_data_get_addr_int_ptr_mode`, `ext_decode_int_ptr_mode_no_sentry`, `ext_decode_cre_false_no_cheri`, `execute_YMODESW_exact`, `try_step_user_int_ptr_no_direct_sentry`, `try_step_supervisor_int_ptr_no_direct_sentry`, `int_ptr_user_sandbox_trace`, `int_ptr_user_wx_sandbox_trace`, `int_ptr_supervisor_sandbox_trace`, `try_step_user_int_ptr_locked_dichotomy`, `try_step_supervisor_int_ptr_locked_dichotomy`, `int_ptr_locked_user_sandbox_trace`, `int_ptr_locked_supervisor_sandbox_trace`, `int_ptr_locked_user_trace_until_exit`, `int_ptr_locked_supervisor_trace_until_exit` | `tests/TestIntPtrSandboxing.lean`, `tests/TestAxiomsAndStatements.lean`              |
+| 17  | **Reset & Cold-Boot Base Case Invariants**          | `CheriProofs/ResetBaseCase.lean`         | `ext_reset_cheri_establishes_wf`, `ext_reset_cheri_allow_disable_Y`, `reset_establishes_wf`, `cold_boot_establishes_invariants`, `try_step_trace_full_wf_from_cold_boot`, `try_step_trace_monotonicity_from_cold_boot` | `tests/TestResetBaseCase.lean`, `tests/TestAxiomsAndStatements.lean`                 |
 
 ### What Each Property Means in Plain English
 
@@ -156,11 +157,19 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
    stay byte-for-byte unchanged, `PCC` preserves its metadata (hence stays in `IntPtrMode`), all
    GPRs (`x1`–`x31`) remain untagged, and no new capability tags enter RAM (`RamTagsSubset`).
 
+10. **Reset & Cold-Boot Base Case (`ResetBaseCase.lean`)**:
+    Closes the induction base case directly over Sail's `ext_reset_cheri`, `reset`, and cold boot
+    (`sail_model_init () >>= fun _ => init_model ""`), establishing `StateWellFormed`,
+    `StateCanonical`, `ValidTvec`, `PcPccCoupled`, `PccUnsealed`, `debug_mode_active = false`,
+    `true_cur_privilege = Machine`, `hart_state = HART_ACTIVE ()`, `ext_allow_disable_Y () = true`,
+    and `FullCapStateInv (derivableFrom (fun c => c = root_cap))` (plus `try_step` trace closures
+    `try_step_trace_full_wf_from_cold_boot` and `try_step_trace_monotonicity_from_cold_boot`).
+
 ---
 
 ## Module Structure
 
-### `CheriProofs` Library (38 Pure Proof Modules)
+### `CheriProofs` Library (39 Pure Proof Modules)
 
 - **Layer 1 — Foundations & Pure Capability Algebra**:
   - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
@@ -281,6 +290,10 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     `try_step_{user,supervisor}_int_ptr_no_direct_sentry`, `int_ptr_{user,user_wx,supervisor}_sandbox_trace`,
     `IntPtrLockedExtra`, `try_step_{user,supervisor}_int_ptr_locked_dichotomy`,
     `int_ptr_locked_{user,supervisor}_{sandbox_trace,trace_until_exit}`).
+  - `CheriProofs/ResetBaseCase.lean`: `ext_reset_cheri`, `reset`, and cold-boot base case
+    invariants (`ExtResetCheriPost`, `ext_reset_cheri_establishes_wf`,
+    `ext_reset_cheri_allow_disable_Y`, `reset_establishes_wf`, `cold_boot_establishes_invariants`,
+    `try_step_trace_full_wf_from_cold_boot`, `try_step_trace_monotonicity_from_cold_boot`).
 
 ### `Tests` Library (`tests/Test*.lean`) & Negative Rejection Tests (`tests/negative/`)
 
@@ -317,9 +330,12 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
   U-mode `IntPtrMode` witnesses, `ext_decode` rejection of `YMODESW` when `CRE = 0`, in-bounds
   vs out-of-bounds `ddc` checks in `ext_data_get_addr`, `IntPtrLockedUserInv` non-vacuity, and
   `YMODESW CapPtrMode` vs base `JALR` mode-transition witnesses.
+- `tests/TestResetBaseCase.lean`: Warm-reset scrubbing of malformed tagged GPRs and `utidc`,
+  `ext_allow_disable_Y = true`, and tightness witnesses for non-zero `PC` and reserved `mtvec`
+  mode `0b10#2`.
 - `tests/TestAxiomsAndStatements.lean`: Whole-library `Lean.collectAxioms` trust-boundary allowlist
   across every `CheriProofs.*` module (verifying `bv_decide` trust-boundary declarations by exact
-  `verifyBVExpr` type) and exact statement/field pinning (124 `example` checks covering every
+  `verifyBVExpr` type) and exact statement/field pinning (130 `example` checks covering every
   headline theorem and core contract/specification structure).
 - `tests/negative/Test*BugRejected.lean`: All 6 compile-failure regression tests verifying Lean
   rejects proof attempts on buggy implementations at the exact bug site:
