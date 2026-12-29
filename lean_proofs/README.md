@@ -39,6 +39,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 15  | **RV32 64-Bit Capability Codec & Compression**      | `../lean_proofs_rv32/CheriProofsRV32/`   | `legalizePermsAndMode_32_encodable`/`_idempotent`/`_monotonic`, `ap_p_encdec_32_roundtrip`, `metadata_decode_canonical32`, `metadata_roundtrip_rv32`, `setCapBounds_rv32_preserves_fields` | `../lean_proofs_rv32/tests/TestRV32.lean`                                            |
 | 16  | **Integer Pointer Mode (`IntPtrMode`) Sandboxing (Hybrid & Locked `CRE = 0`)** | `CheriProofs/IntPtrSandboxing.lean`      | `ext_data_get_addr_int_ptr_mode`, `ext_decode_int_ptr_mode_no_sentry`, `ext_decode_cre_false_no_cheri`, `execute_YMODESW_exact`, `try_step_user_int_ptr_no_direct_sentry`, `try_step_supervisor_int_ptr_no_direct_sentry`, `int_ptr_user_sandbox_trace`, `int_ptr_user_wx_sandbox_trace`, `int_ptr_supervisor_sandbox_trace`, `try_step_user_int_ptr_locked_dichotomy`, `try_step_supervisor_int_ptr_locked_dichotomy`, `int_ptr_locked_user_sandbox_trace`, `int_ptr_locked_supervisor_sandbox_trace`, `int_ptr_locked_user_trace_until_exit`, `int_ptr_locked_supervisor_trace_until_exit` | `tests/TestIntPtrSandboxing.lean`, `tests/TestAxiomsAndStatements.lean`              |
 | 17  | **Reset & Cold-Boot Base Case Invariants**          | `CheriProofs/ResetBaseCase.lean`         | `ext_reset_cheri_establishes_wf`, `ext_reset_cheri_allow_disable_Y`, `reset_establishes_wf`, `cold_boot_establishes_invariants`, `try_step_trace_full_wf_from_cold_boot`, `try_step_trace_monotonicity_from_cold_boot` | `tests/TestResetBaseCase.lean`, `tests/TestAxiomsAndStatements.lean`                 |
+| 18  | **Debug Root CSR Isolation, `misa.Y` Disable Soundness, & `CRE = 0` Compatibility** | `CheriProofs/DebugAndDisableY.lean` | `is_CSR_defined_debug_cheri_false`, `doCSR_debug_cheri_illegal`, `ext_allow_disable_Y_false_of_non_root`, `write_CSR_misa_blocks_disable_Y`, `doCSR_misa_preserves_Y_when_non_root`, `ext_data_get_addr_cre_false_root_ddc_ok`, `cheri_fetch_addr_check_root_pcc_ok`, `cre_false_baseline_rv64_compatible` | `tests/TestDebugAndDisableY.lean`, `tests/TestAxiomsAndStatements.lean` |
 
 ### What Each Property Means in Plain English
 
@@ -165,11 +166,20 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     and `FullCapStateInv (derivableFrom (fun c => c = root_cap))` (plus `try_step` trace closures
     `try_step_trace_full_wf_from_cold_boot` and `try_step_trace_monotonicity_from_cold_boot`).
 
+11. **Debug Root CSR Isolation, `misa.Y` Disable Soundness, & `CRE = 0` Compatibility (`DebugAndDisableY.lean`)**:
+    Proves that the debug-only capability root CSRs (`drootcsel`, `drootc`, `dddc`) are undefined and
+    always raise `Illegal_Instruction` without state mutation outside debug mode (even in Machine mode
+    with `PCC.ASR = true`), that disabling `misa.Y` through `write_CSR` or any `doCSR` operation is
+    blocked whenever any of the six architectural capability CSRs (`PCC`, `ddc`, `mepc_y`, `mtvec_y`,
+    `sepc_y`, `stvec_y`) is non-root, and that when `CRE = 0` with root `ddc`/`PCC`, data and fetch
+    checks succeed with zero spurious CHERI faults (complementing CHERI decode suppression in
+    `IntPtrSandboxing.lean`).
+
 ---
 
 ## Module Structure
 
-### `CheriProofs` Library (39 Pure Proof Modules)
+### `CheriProofs` Library (40 Pure Proof Modules)
 
 - **Layer 1 — Foundations & Pure Capability Algebra**:
   - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
@@ -294,6 +304,12 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     invariants (`ExtResetCheriPost`, `ext_reset_cheri_establishes_wf`,
     `ext_reset_cheri_allow_disable_Y`, `reset_establishes_wf`, `cold_boot_establishes_invariants`,
     `try_step_trace_full_wf_from_cold_boot`, `try_step_trace_monotonicity_from_cold_boot`).
+  - `CheriProofs/DebugAndDisableY.lean`: Debug root CSR isolation (`drootcsel`, `drootc`, `dddc`),
+    end-to-end `misa.Y` disable soundness through `write_CSR`/`doCSR`, and `CRE = 0` root
+    data/fetch compatibility (`is_CSR_defined_debug_cheri_false`, `doCSR_debug_cheri_illegal`,
+    `ext_allow_disable_Y_false_of_non_root`, `write_CSR_misa_blocks_disable_Y`,
+    `doCSR_misa_preserves_Y_when_non_root`, `ext_data_get_addr_cre_false_root_ddc_ok`,
+    `cheri_fetch_addr_check_root_pcc_ok`, `cre_false_baseline_rv64_compatible`).
 
 ### `Tests` Library (`tests/Test*.lean`) & Negative Rejection Tests (`tests/negative/`)
 
@@ -333,9 +349,12 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 - `tests/TestResetBaseCase.lean`: Warm-reset scrubbing of malformed tagged GPRs and `utidc`,
   `ext_allow_disable_Y = true`, and tightness witnesses for non-zero `PC` and reserved `mtvec`
   mode `0b10#2`.
+- `tests/TestDebugAndDisableY.lean`: Concrete M-mode witnesses for debug-only CSR rejection
+  outside debug mode, `write_CSR misa` preserving `misa.Y` with untagged `ddc`, and fault-free
+  root data/fetch checks when `CRE = 0`.
 - `tests/TestAxiomsAndStatements.lean`: Whole-library `Lean.collectAxioms` trust-boundary allowlist
   across every `CheriProofs.*` module (verifying `bv_decide` trust-boundary declarations by exact
-  `verifyBVExpr` type) and exact statement/field pinning (130 `example` checks covering every
+  `verifyBVExpr` type) and exact statement/field pinning (138 `example` checks covering every
   headline theorem and core contract/specification structure).
 - `tests/negative/Test*BugRejected.lean`: All 6 compile-failure regression tests verifying Lean
   rejects proof attempts on buggy implementations at the exact bug site:

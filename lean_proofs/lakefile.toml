@@ -32,5 +32,6 @@ roots = [
   "TestSealedCaps",
   "TestIntPtrSandboxing",
   "TestResetBaseCase",
+  "TestDebugAndDisableY",
   "TestAxiomsAndStatements",
 ]

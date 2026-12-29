@@ -113,7 +113,15 @@ private def headlineTheorems : List Name := [
   ``reset_establishes_wf,
   ``cold_boot_establishes_invariants,
   ``try_step_trace_full_wf_from_cold_boot,
-  ``try_step_trace_monotonicity_from_cold_boot
+  ``try_step_trace_monotonicity_from_cold_boot,
+  ``is_CSR_defined_debug_cheri_false,
+  ``doCSR_debug_cheri_illegal,
+  ``ext_allow_disable_Y_false_of_non_root,
+  ``write_CSR_misa_blocks_disable_Y,
+  ``doCSR_misa_preserves_Y_when_non_root,
+  ``ext_data_get_addr_cre_false_root_ddc_ok,
+  ``cheri_fetch_addr_check_root_pcc_ok,
+  ``cre_false_baseline_rv64_compatible
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -1770,6 +1778,94 @@ example :
         TryStepTrace s_boot s' →
         FullCapStateInv Auth s' :=
   @try_step_trace_monotonicity_from_cold_boot
+
+example :
+    ∀ (csr : BitVec 12) (s s1 : State) (b : Bool),
+      isDebugCheriCsr csr →
+      s.regs.get? Register.debug_mode_active = some false →
+      (is_CSR_defined csr).run s = .ok b s1 →
+      b = false ∧ s1 = s :=
+  is_CSR_defined_debug_cheri_false
+
+example :
+    ∀ (csr : BitVec 12) (rs1 rd : regidx) (op : csrop)
+      (isWrite isImm : Bool) (s : State) (res : ExecutionResult) (s' : State),
+      isDebugCheriCsr csr →
+      s.regs.get? Register.debug_mode_active = some false →
+      (doCSR csr rs1 rd op isWrite isImm).run s = .ok res s' →
+      res = .Illegal_Instruction () ∧ s' = s :=
+  doCSR_debug_cheri_illegal
+
+example :
+    ∀ (s : State),
+      ((∃ c, s.regs.get? Register.PCC = some c ∧ (is_root c).run s = .ok false s) ∨
+       (∃ c, s.regs.get? Register.ddc = some c ∧ (is_root c).run s = .ok false s) ∨
+       (∃ c, s.regs.get? Register.mepc_y = some c ∧ (is_root c).run s = .ok false s) ∨
+       (∃ c, s.regs.get? Register.mtvec_y = some c ∧ (is_root c).run s = .ok false s) ∨
+       (∃ c, s.regs.get? Register.sepc_y = some c ∧ (is_root c).run s = .ok false s) ∨
+       (∃ c, s.regs.get? Register.stvec_y = some c ∧ (is_root c).run s = .ok false s)) →
+      ∀ (b : Bool) (s' : State),
+        (ext_allow_disable_Y ()).run s = .ok b s' →
+        b = false ∧ s' = s :=
+  ext_allow_disable_Y_false_of_non_root
+
+example :
+    ∀ (m v npc : BitVec 64) (s : State),
+      s.regs.get? Register.misa = some m →
+      _get_Misa_Y m = 1#1 →
+      _get_Misa_Y v = 0#1 →
+      s.regs.get? Register.nextPC = some npc →
+      (ext_allow_disable_Y ()).run s = .ok false s →
+      (write_CSR 0x301#12 v).run s = .ok (.Ok m) (setReg s Register.misa m) :=
+  write_CSR_misa_blocks_disable_Y
+
+example :
+    ∀ (rs1 rd : regidx) (op : csrop) (isWrite isImm : Bool)
+      (m npc : BitVec 64) (s s' : State) (res : ExecutionResult),
+      s.regs.get? Register.misa = some m →
+      _get_Misa_Y m = 1#1 →
+      s.regs.get? Register.nextPC = some npc →
+      (ext_allow_disable_Y ()).run s = .ok false s →
+      (doCSR 0x301#12 rs1 rd op isWrite isImm).run s = .ok res s' →
+      ∃ m', s'.regs.get? Register.misa = some m' ∧ _get_Misa_Y m' = 1#1 :=
+  doCSR_misa_preserves_Y_when_non_root
+
+example :
+    ∀ (base_reg : regidx) (offset : BitVec 64) (acc : AccessType ext_access_type)
+      (width : Nat) (base_val : BitVec 64) (s : State),
+      isValidDataAccessType acc →
+      (effective_cheri_mode ()).run s = .ok .IntPtrMode s →
+      s.regs.get? Register.ddc = some root_cap →
+      (rX_bits base_reg).run s = .ok base_val s →
+      0 < width →
+      (ext_data_get_addr base_reg offset acc width).run s =
+        .ok (.Ext_DataAddr_OK (virtaddr.Virtaddr (base_val + offset))) s :=
+  ext_data_get_addr_cre_false_root_ddc_ok
+
+example :
+    ∀ (start_addr addr : BitVec 64) (len : Nat) (s : State),
+      (∃ d, s.regs.get? Register.debug_mode_active = some d) →
+      (cheri_fetch_addr_check start_addr addr root_cap len).run s =
+        .ok (.Ext_FetchAddr_OK (virtaddr.Virtaddr addr)) s :=
+  cheri_fetch_addr_check_root_pcc_ok
+
+example :
+    ∀ (s : State),
+      (cheri_registers_enabled ()).run s = .ok false s →
+      s.regs.get? Register.ddc = some root_cap →
+      (∃ d, s.regs.get? Register.debug_mode_active = some d) →
+      (effective_cheri_mode ()).run s = .ok .IntPtrMode s ∧
+      (∀ (base_reg : regidx) (offset base_val : BitVec 64)
+         (acc : AccessType ext_access_type) (width : Nat),
+        isValidDataAccessType acc →
+        (rX_bits base_reg).run s = .ok base_val s →
+        0 < width →
+        (ext_data_get_addr base_reg offset acc width).run s =
+          .ok (.Ext_DataAddr_OK (virtaddr.Virtaddr (base_val + offset))) s) ∧
+      (∀ (start_addr addr : BitVec 64) (len : Nat),
+        (cheri_fetch_addr_check start_addr addr root_cap len).run s =
+          .ok (.Ext_FetchAddr_OK (virtaddr.Virtaddr addr)) s) :=
+  cre_false_baseline_rv64_compatible
 
 end StatementPinning
 
