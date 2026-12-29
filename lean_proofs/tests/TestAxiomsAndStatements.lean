@@ -134,7 +134,11 @@ private def headlineTheorems : List Name := [
   ``execute_ZBA_Y_RTYPEUW_spec,
   ``execute_AUIPC_capmode_spec,
   ``capIsSubset_true_iff,
-  ``execute_YSS_true_implies_capLeq
+  ``execute_YSS_true_implies_capLeq,
+  ``cap_mem_standard_errors_priority,
+  ``ext_data_get_addr_error_exact,
+  ``handle_cheri_exception_exact,
+  ``ext_handle_fetch_check_error_exact
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -2074,6 +2078,70 @@ example :
       (execute_YSS rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧
       rs2_cap.tag = true ∧ capWellFormed rs2_cap ∧ capLeq rs2_cap rs1_cap :=
   execute_YSS_true_implies_capLeq
+
+-- `CheriExceptions` headline theorems
+example :
+    ∀ (auth_val : Capability) (vaddr : virtaddr)
+      (acc_type : CapAccessType) (auth : Bool) (s : State),
+      (cap_mem_access_authorised auth_val vaddr acc_type).run s = .ok auth s →
+      (cap_mem_standard_errors auth_val vaddr acc_type).run s =
+        .ok (if !auth then
+               some (ExecutionResult.CHERI_Exception (expectedCapMemCause acc_type, vaddr))
+             else if !is_aligned_vaddr vaddr Functions.cap_size.toNat then
+               some (ExecutionResult.Memory_Exception (vaddr, expectedCapAlignFault acc_type))
+             else none) s :=
+  cap_mem_standard_errors_priority
+
+example :
+    ∀ (base_reg : regidx) (offset : BitVec 64)
+      (acc : AccessType ext_access_type) (width : Nat)
+      (auth_val : Capability) (base : BitVec 64) (err : ExtDataErr) (s s' : State),
+      isValidDataAccessType acc →
+      (get_cheri_mode_cap_addr base_reg offset).run s = .ok (auth_val, .Virtaddr (base + offset)) s →
+      (ext_data_get_addr base_reg offset acc width).run s = .ok (.Ext_DataAddr_Error err) s' →
+      s' = s ∧ err = expectedDataErr acc base offset :=
+  ext_data_get_addr_error_exact
+
+example :
+    ∀ (cc : CapCheckType) (addr pc : BitVec 64)
+      (cur_priv del_priv : Privilege) (s s' : State),
+      (cur_privilege ()).run s = .ok cur_priv s →
+      s.regs.get? Register.PC = some pc →
+      (exception_delegatee (.E_Extension (.EXC_CHERI cc)) cur_priv).run s = .ok del_priv s →
+      (handle_cheri_exception cc (.Virtaddr addr)).run s = .ok () s' →
+      (del_priv = .Machine →
+        (∃ c, s'.regs.get? Register.mcause = some c ∧
+          Sail.BitVec.extractLsb c 63 63 = 0#1 ∧
+          Sail.BitVec.extractLsb c 62 0 =
+            zero_extend (m := 63) (to_bits (l := 8) (num_of_ext_exc_type (.EXC_CHERI cc)))) ∧
+        s'.regs.get? Register.mtval = some (convertInvalidAddrBits addr)) ∧
+      (del_priv = .Supervisor →
+        (∃ c, s'.regs.get? Register.scause = some c ∧
+          Sail.BitVec.extractLsb c 63 63 = 0#1 ∧
+          Sail.BitVec.extractLsb c 62 0 =
+            zero_extend (m := 63) (to_bits (l := 8) (num_of_ext_exc_type (.EXC_CHERI cc)))) ∧
+        s'.regs.get? Register.stval = some (convertInvalidAddrBits addr)) ∧
+      (∀ r, isGprOrDdc r → s'.regs.get? r = s.regs.get? r) :=
+  handle_cheri_exception_exact
+
+example :
+    ∀ (pc : BitVec 64) (cur_priv del_priv : Privilege) (s s' : State),
+      (cur_privilege ()).run s = .ok cur_priv s →
+      s.regs.get? Register.PC = some pc →
+      (exception_delegatee (.E_Extension (.EXC_CHERI (.CapCheckType_Inst ()))) cur_priv).run s = .ok del_priv s →
+      (ext_handle_fetch_check_error ()).run s = .ok () s' →
+      (del_priv = .Machine →
+        (∃ c, s'.regs.get? Register.mcause = some c ∧
+          Sail.BitVec.extractLsb c 63 63 = 0#1 ∧
+          Sail.BitVec.extractLsb c 62 0 = zero_extend (m := 63) (to_bits (l := 8) 32)) ∧
+        s'.regs.get? Register.mtval = some 0#64) ∧
+      (del_priv = .Supervisor →
+        (∃ c, s'.regs.get? Register.scause = some c ∧
+          Sail.BitVec.extractLsb c 63 63 = 0#1 ∧
+          Sail.BitVec.extractLsb c 62 0 = zero_extend (m := 63) (to_bits (l := 8) 32)) ∧
+        s'.regs.get? Register.stval = some 0#64) ∧
+      (∀ r, isGprOrDdc r → s'.regs.get? r = s.regs.get? r) :=
+  ext_handle_fetch_check_error_exact
 
 end StatementPinning
 

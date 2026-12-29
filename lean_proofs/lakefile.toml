@@ -34,5 +34,6 @@ roots = [
   "TestResetBaseCase",
   "TestDebugAndDisableY",
   "TestBoundsAndArithExact",
+  "TestCheriExceptions",
   "TestAxiomsAndStatements",
 ]

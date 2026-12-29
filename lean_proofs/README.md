@@ -41,6 +41,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 17  | **Reset & Cold-Boot Base Case Invariants**          | `CheriProofs/ResetBaseCase.lean`         | `ext_reset_cheri_establishes_wf`, `ext_reset_cheri_allow_disable_Y`, `reset_establishes_wf`, `cold_boot_establishes_invariants`, `try_step_trace_full_wf_from_cold_boot`, `try_step_trace_monotonicity_from_cold_boot` | `tests/TestResetBaseCase.lean`, `tests/TestAxiomsAndStatements.lean`                 |
 | 18  | **Debug Root CSR Isolation, `misa.Y` Disable Soundness, & `CRE = 0` Compatibility** | `CheriProofs/DebugAndDisableY.lean` | `is_CSR_defined_debug_cheri_false`, `doCSR_debug_cheri_illegal`, `ext_allow_disable_Y_false_of_non_root`, `write_CSR_misa_blocks_disable_Y`, `doCSR_misa_preserves_Y_when_non_root`, `ext_data_get_addr_cre_false_root_ddc_ok`, `cheri_fetch_addr_check_root_pcc_ok`, `cre_false_baseline_rv64_compatible` | `tests/TestDebugAndDisableY.lean`, `tests/TestAxiomsAndStatements.lean` |
 | 19  | **Exact Bounds, Address Arithmetic, & `YSS` (`capLeq`) Semantics** | `CheriProofs/BoundsAndArithExact.lean` | `encdec_ybndsw_imm_forwards_exact`, `execute_YBNDSWI_spec`, `execute_YBNDSW_exact_bounds`, `execute_YBNDSWI_exact_bounds`, `execute_YBNDSRW_enclosing_bounds`, `execute_YADDRW_spec`, `execute_YADDI_spec`, `execute_YADD_spec`, `execute_ZBA_Y_RTYPE_spec`, `execute_ZBA_Y_RTYPEUW_spec`, `execute_AUIPC_capmode_spec`, `capIsSubset_true_iff`, `execute_YSS_true_implies_capLeq` | `tests/TestBoundsAndArithExact.lean`, `tests/TestAxiomsAndStatements.lean` |
+| 20  | **CHERI Exception Priority & Trap CSR Exactness** | `CheriProofs/CheriExceptions.lean` | `cap_mem_standard_errors_priority`, `ext_data_get_addr_error_exact`, `handle_cheri_exception_exact`, `ext_handle_fetch_check_error_exact` | `tests/TestCheriExceptions.lean`, `tests/TestAxiomsAndStatements.lean` |
 
 ### What Each Property Means in Plain English
 
@@ -184,11 +185,20 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     characterization of `capIsSubset` and that a true `YSS` on an unsealed tagged capability implies
     `Authority.capLeq`.
 
+13. **CHERI Exception Priority & Trap CSR Exactness (`CheriExceptions.lean`)**:
+    Proves that CHERI authorization failure strictly takes precedence over 16-byte alignment in
+    `cap_mem_standard_errors`, gives exact `cause` and faulting virtual address (with offset
+    stripped for all three CBO cache operations) for `ext_data_get_addr` errors, and traces
+    `handle_cheri_exception` / `ext_handle_fetch_check_error` through `trap_handler` for both
+    Machine and Supervisor delegation to prove exact `mcause`/`scause` (interrupt bit `0`, code
+    `32..36`), exact `mtval`/`stval` (`convertInvalidAddrBits addr`, `0#64` for fetch), and
+    preservation of all GPRs (`x1`–`x31`) and `ddc`.
+
 ---
 
 ## Module Structure
 
-### `CheriProofs` Library (41 Pure Proof Modules)
+### `CheriProofs` Library (42 Pure Proof Modules)
 
 - **Layer 1 — Foundations & Pure Capability Algebra**:
   - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
@@ -322,6 +332,11 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
   - `CheriProofs/BoundsAndArithExact.lean`: Exact `YBNDSW`/`YBNDSWI`/`YBNDSRW` decoded bounds,
     `encdec_ybndsw_imm_forwards_exact`, exact address arithmetic (`YADDRW`, `YADDI`, `YADD`,
     `ZBA_Y`, `AUIPC_capmode`), `capIsSubset_true_iff`, and `execute_YSS_true_implies_capLeq`.
+  - `CheriProofs/CheriExceptions.lean`: CHERI authorization-before-alignment priority
+    (`cap_mem_standard_errors_priority`), exact `ext_data_get_addr` error causes and CBO offset
+    stripping (`ext_data_get_addr_error_exact`), and end-to-end `handle_cheri_exception` /
+    `ext_handle_fetch_check_error` trap CSR exactness (`mcause`/`scause`, `mtval`/`stval`, GPR/`ddc`
+    preservation).
 
 ### `Tests` Library (`tests/Test*.lean`) & Negative Rejection Tests (`tests/negative/`)
 
@@ -367,9 +382,12 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 - `tests/TestBoundsAndArithExact.lean`: Concrete witnesses for `YBNDSWI` immediate decoding,
   exact vs rounded bounds (`YBNDSW` vs `YBNDSRW`), representable vs unrepresentable `YADDI`/`YADD`,
   `ZBA_Y` shift-adds, and `YSS` implying `capLeq`.
+- `tests/TestCheriExceptions.lean`: Concrete witnesses for CHERI exception priority over
+  alignment, CBO offset stripping in `ext_data_get_addr`, and exact `mcause`/`mtval`/GPR/`ddc`
+  behavior in `handle_cheri_exception`.
 - `tests/TestAxiomsAndStatements.lean`: Whole-library `Lean.collectAxioms` trust-boundary allowlist
   across every `CheriProofs.*` module (verifying `bv_decide` trust-boundary declarations by exact
-  `verifyBVExpr` type) and exact statement/field pinning (151 `example` checks covering every
+  `verifyBVExpr` type) and exact statement/field pinning (155 `example` checks covering every
   headline theorem and core contract/specification structure).
 - `tests/negative/Test*BugRejected.lean`: All 6 compile-failure regression tests verifying Lean
   rejects proof attempts on buggy implementations at the exact bug site:
