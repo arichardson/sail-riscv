@@ -175,7 +175,16 @@ private def headlineTheorems : List Name := [
   ``user_sandbox_confidentiality_until_exit,
   ``supervisor_sandbox_confidentiality_until_exit,
   ``user_sandbox_confidentiality_with_handlers,
-  ``user_sandbox_bare_confidentiality
+  ``user_sandbox_bare_confidentiality,
+  ``two_comp_step_isolation,
+  ``two_comp_step_confidentiality,
+  ``two_comp_phase_isolation_and_confidentiality,
+  ``two_comp_call_return_roundtrip,
+  ``two_comp_bare_call_return_roundtrip,
+  ``two_comp_mutual_integrity_trace,
+  ``two_comp_multi_round_confidentiality,
+  ``regClearingSwitch_satisfies_contract,
+  ``detRegClearingSwitch_lowEq
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -2674,6 +2683,190 @@ example :
           LowEq SecretPAddr s1_exit s2_exit ∧
           TryStepRun sched2 s1_exit s1' :=
   user_sandbox_bare_confidentiality
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 s s' : State} {cid : CompId}
+      (ctx : MutualDistrustCtx sys s0),
+      s0.regs.get? Register.debug_mode_active = some false →
+      s0.regs.get? Register.true_cur_privilege = some .User →
+      CtrlRegsEq s0 s → TlbSubset s0 s → MemTagsEqOutside sys.unionPAddr s0 s →
+      TwoCompInv sys cid s →
+      ∀ (step_no : Nat) (exit_wait b : Bool),
+        (try_step step_no exit_wait).run s = .ok b s' →
+        (TwoCompInv sys cid s' ∨
+         SentryEntryStateOn (sys.comp cid).paddr (sys.comp cid).auth s s' ∨
+         TrapEntryStateOn (sys.comp cid).paddr (sys.comp cid).auth s s') ∧
+        MemTagsEqOn (sys.comp cid.other).paddr s s' ∧
+        RamCapsBoundedOn (sys.comp cid.other).paddr (sys.comp cid.other).auth s' ∧
+        MemTagsEqOutside sys.unionPAddr s s' ∧
+        TlbSubset s0 s' :=
+  two_comp_step_isolation
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 s1 s2 s1' : State} {cid : CompId}
+      (ctx : MutualDistrustCtx sys s0),
+      s0.regs.get? Register.debug_mode_active = some false →
+      s0.regs.get? Register.true_cur_privilege = some .User →
+      CtrlRegsEq s0 s1 → TlbSubset s0 s1 → MemTagsEqOutside sys.unionPAddr s0 s1 →
+      TwoCompInv sys cid s1 →
+      LowEq (sys.comp cid.other).paddr s1 s2 →
+      ∀ (step_no : Nat) (exit_wait b : Bool),
+        (try_step step_no exit_wait).run s1 = .ok b s1' →
+        ∃ s2', (try_step step_no exit_wait).run s2 = .ok b s2' ∧
+          LowEq (sys.comp cid.other).paddr s1' s2' :=
+  two_comp_step_confidentiality
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 s1 s2 s1' : State} {cid : CompId}
+      {sched : List (Nat × Bool × Bool)}
+      (ctx : MutualDistrustCtx sys s0),
+      s0.regs.get? Register.debug_mode_active = some false →
+      s0.regs.get? Register.true_cur_privilege = some .User →
+      CtrlRegsEq s0 s1 → TlbSubset s0 s1 → MemTagsEqOutside sys.unionPAddr s0 s1 →
+      TwoCompInv sys cid s1 →
+      LowEq (sys.comp cid.other).paddr s1 s2 →
+      TryStepRun sched s1 s1' →
+      (TwoCompInv sys cid s1' ∧
+       CtrlRegsEq s0 s1' ∧ TlbSubset s0 s1' ∧
+       MemTagsEqOutside sys.unionPAddr s0 s1' ∧
+       MemTagsEqOn (sys.comp cid.other).paddr s1 s1' ∧
+       ∃ s2', TryStepRun sched s2 s2' ∧ LowEq (sys.comp cid.other).paddr s1' s2') ∨
+      ∃ sched1 sched2 s1_prev s1_exit s2_exit,
+        sched = sched1 ++ sched2 ∧
+        CtrlRegsEq s0 s1_prev ∧ TlbSubset s0 s1_prev ∧
+        MemTagsEqOutside sys.unionPAddr s0 s1_prev ∧
+        TwoCompInv sys cid s1_prev ∧
+        (SentryEntryStateOn (sys.comp cid).paddr (sys.comp cid).auth s1_prev s1_exit ∨
+         TrapEntryStateOn (sys.comp cid).paddr (sys.comp cid).auth s1_prev s1_exit) ∧
+        TryStepRun sched1 s1 s1_exit ∧
+        TryStepRun sched1 s2 s2_exit ∧
+        LowEq (sys.comp cid.other).paddr s1_exit s2_exit ∧
+        MemTagsEqOn (sys.comp cid.other).paddr s1 s1_exit ∧
+        RamCapsBoundedOn (sys.comp cid.other).paddr (sys.comp cid.other).auth s1_exit ∧
+        MemTagsEqOutside sys.unionPAddr s0 s1_exit ∧
+        TlbSubset s0 s1_exit ∧
+        TryStepRun sched2 s1_exit s1' :=
+  two_comp_phase_isolation_and_confidentiality
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 s_a s_a_entry s_b_entry s_b_exit s_a_after : State}
+      {schedA schedB : List (Nat × Bool × Bool)}
+      (ctx : MutualDistrustCtx sys s0)
+      (callRel retRel : State → State → Prop),
+      SwitcherContract sys s0 .A .B callRel →
+      SwitcherContract sys s0 .B .A retRel →
+      s0.regs.get? Register.debug_mode_active = some false →
+      s0.regs.get? Register.true_cur_privilege = some .User →
+      CtrlRegsEq s0 s_a → TlbSubset s0 s_a → MemTagsEqOutside sys.unionPAddr s0 s_a →
+      TwoCompInv sys .A s_a →
+      PhaseToSentryExit sys .A schedA s_a s_a_entry →
+      callRel s_a_entry s_b_entry →
+      PhaseToSentryExit sys .B schedB s_b_entry s_b_exit →
+      retRel s_b_exit s_a_after →
+      TwoCompInv sys .A s_a_after ∧
+      MemTagsEqOn sys.compA.paddr s_a_entry s_a_after ∧
+      MemTagsEqOn sys.compB.paddr s_a s_a_entry ∧
+      RamCapsBoundedOn sys.compA.paddr sys.compA.auth s_a_after ∧
+      RamCapsBoundedOn sys.compB.paddr sys.compB.auth s_a_after ∧
+      (∀ s_b_alt, LowEq sys.compA.paddr s_b_entry s_b_alt →
+        ∃ s_b_exit_alt, TryStepRun schedB s_b_alt s_b_exit_alt ∧
+          LowEq sys.compA.paddr s_b_exit s_b_exit_alt) :=
+  two_comp_call_return_roundtrip
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 s_a s_a_entry s_b_entry s_b_exit s_a_after : State}
+      {schedA schedB : List (Nat × Bool × Bool)},
+      Functions.plat_enable_dirty_update = false →
+      TagRamContract → PlatformExterns →
+      GranuleClosed sys.compA.paddr → GranuleClosed sys.compB.paddr →
+      sys.compA.vaddr = sys.compA.paddr → sys.compB.vaddr = sys.compB.paddr →
+      (∀ p, (translationMode p).run s0 = .ok .Bare s0) →
+      AuthBoundedToVAddr sys.compA.auth sys.compA.vaddr →
+      AuthWriteBoundedToVAddr sys.compA.auth sys.compA.vaddr →
+      AuthReadFetchBoundedToVAddr sys.compA.auth sys.compA.vaddr →
+      AuthBoundedToVAddr sys.compB.auth sys.compB.vaddr →
+      AuthWriteBoundedToVAddr sys.compB.auth sys.compB.vaddr →
+      AuthReadFetchBoundedToVAddr sys.compB.auth sys.compB.vaddr →
+      ExternNonInterf sys.compA.paddr → ExternNonInterf sys.compB.paddr →
+      ∀ (callRel retRel : State → State → Prop),
+        SwitcherContract sys s0 .A .B callRel →
+        SwitcherContract sys s0 .B .A retRel →
+        s0.regs.get? Register.debug_mode_active = some false →
+        s0.regs.get? Register.true_cur_privilege = some .User →
+        CtrlRegsEq s0 s_a → TlbSubset s0 s_a → MemTagsEqOutside sys.unionPAddr s0 s_a →
+        TwoCompInv sys .A s_a →
+        PhaseToSentryExit sys .A schedA s_a s_a_entry →
+        callRel s_a_entry s_b_entry →
+        PhaseToSentryExit sys .B schedB s_b_entry s_b_exit →
+        retRel s_b_exit s_a_after →
+        TwoCompInv sys .A s_a_after ∧
+        MemTagsEqOn sys.compA.paddr s_a_entry s_a_after ∧
+        MemTagsEqOn sys.compB.paddr s_a s_a_entry ∧
+        RamCapsBoundedOn sys.compA.paddr sys.compA.auth s_a_after ∧
+        RamCapsBoundedOn sys.compB.paddr sys.compB.auth s_a_after ∧
+        (∀ s_b_alt, LowEq sys.compA.paddr s_b_entry s_b_alt →
+          ∃ s_b_exit_alt, TryStepRun schedB s_b_alt s_b_exit_alt ∧
+            LowEq sys.compA.paddr s_b_exit s_b_exit_alt) :=
+  two_comp_bare_call_return_roundtrip
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 s s' : State} {cid cid_end : CompId}
+      {evs : List MutualEvent}
+      (ctx : MutualDistrustCtx sys s0)
+      (callRel : CompId → CompId → State → State → Prop)
+      (trapRel : CompId → State → State → Prop),
+      (∀ c, SwitcherContract sys s0 c c.other (callRel c c.other)) →
+      (∀ c, MutualTrapContract sys s0 c (trapRel c)) →
+      s0.regs.get? Register.debug_mode_active = some false →
+      s0.regs.get? Register.true_cur_privilege = some .User →
+      CtrlRegsEq s0 s → TlbSubset s0 s → MemTagsEqOutside sys.unionPAddr s0 s →
+      TwoCompInv sys cid s →
+      MutualDistrustTrace sys callRel trapRel cid cid_end evs s s' →
+      TwoCompInv sys cid_end s' ∧
+      CtrlRegsEq s0 s' ∧ TlbSubset s0 s' ∧
+      MemTagsEqOutside sys.unionPAddr s0 s' ∧
+      RamCapsBoundedOn sys.compA.paddr sys.compA.auth s' ∧
+      RamCapsBoundedOn sys.compB.paddr sys.compB.auth s' :=
+  two_comp_mutual_integrity_trace
+
+example :
+    ∀ {sys : TwoCompSystem} {SecretPAddr : BitVec 64 → Prop}
+      {s0 s1 s2 s1' : State} {cid cid_end : CompId} {evs : List MutualEvent}
+      (ctx : MutualDistrustCtx sys s0),
+      DisjointPAddr sys.compA.paddr SecretPAddr →
+      DisjointPAddr sys.compB.paddr SecretPAddr →
+      PtTreeProtected SecretPAddr s0 →
+      ExternNonInterf SecretPAddr →
+      ∀ (callRel : CompId → CompId → State → State → Prop)
+        (trapRel : CompId → State → State → Prop),
+        (∀ c, SwitcherContract sys s0 c c.other (callRel c c.other)) →
+        (∀ c, MutualTrapContract sys s0 c (trapRel c)) →
+        (∀ c, LowEqRelProp SecretPAddr (callRel c c.other)) →
+        (∀ c, LowEqRelProp SecretPAddr (trapRel c)) →
+        s0.regs.get? Register.debug_mode_active = some false →
+        s0.regs.get? Register.true_cur_privilege = some .User →
+        CtrlRegsEq s0 s1 → TlbSubset s0 s1 → MemTagsEqOutside sys.unionPAddr s0 s1 →
+        TwoCompInv sys cid s1 →
+        LowEq SecretPAddr s1 s2 →
+        MutualDistrustTrace sys callRel trapRel cid cid_end evs s1 s1' →
+        TwoCompInv sys cid_end s1' ∧
+        ∃ s2', MutualDistrustRun callRel trapRel cid evs s2 s2' ∧
+          LowEq SecretPAddr s1' s2' :=
+  two_comp_multi_round_confidentiality
+
+example :
+    ∀ {sys : TwoCompSystem} {s0 : State} {src dst : CompId},
+      TagRamContract →
+      GranuleClosed (sys.comp src.other).paddr →
+      SwitcherContract sys s0 src dst (RegClearingSwitch sys dst) :=
+  regClearingSwitch_satisfies_contract
+
+example :
+    ∀ (SecretPAddr : BitVec 64 → Prop),
+      TagRamContract →
+      ∀ (clearFn : ∀ r : Register, RegisterType r → RegisterType r),
+        LowEqRelProp SecretPAddr (DetRegClearingSwitch clearFn) :=
+  detRegClearingSwitch_lowEq
 
 end StatementPinning
 

@@ -38,5 +38,6 @@ roots = [
   "TestVmemCapLoadStorePmp",
   "TestCheriExactSpecsAndTotality",
   "TestSandboxConfidentiality",
+  "TestMutualDistrust",
   "TestAxiomsAndStatements",
 ]
