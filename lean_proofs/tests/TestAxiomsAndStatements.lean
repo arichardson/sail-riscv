@@ -138,7 +138,22 @@ private def headlineTheorems : List Name := [
   ``cap_mem_standard_errors_priority,
   ``ext_data_get_addr_error_exact,
   ``handle_cheri_exception_exact,
-  ``ext_handle_fetch_check_error_exact
+  ``ext_handle_fetch_check_error_exact,
+  ``update_pte_preserves_cap_load_behaviour,
+  ``translateAddr_ok_ptw_spec,
+  ``translateAddr_ok_YRGE0_cor,
+  ``translateAddr_ok_YRGE1_cor,
+  ``execute_LoadResCap_CapLoadClear_no_tag,
+  ``execute_AMOSwapCap_CapLoadClear_no_tag,
+  ``execute_LoadCapImm_CapLoadTrap_rejects_tagged,
+  ``execute_LoadResCap_CapLoadTrap_rejects_tagged,
+  ``ext_pma_check_spec,
+  ``pmpCheck_first_match_sound,
+  ``pmpCheck_no_match_denies_non_machine,
+  ``pmaCheck_rejects_untaggable_or_unmapped,
+  ``phys_access_check_propagates_fault,
+  ``mem_read_cap_err_of_phys_access_fault,
+  ``mem_write_cap_err_of_phys_access_fault
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -2142,6 +2157,227 @@ example :
         s'.regs.get? Register.stval = some 0#64) ∧
       (∀ r, isGprOrDdc r → s'.regs.get? r = s.regs.get? r) :=
   ext_handle_fetch_check_error_exact
+
+-- `VmemCapLoadStorePmp` headline theorems
+example :
+    ∀ (pte_width : Nat) (pteAddr : physaddr)
+      (pte : BitVec (pte_width * 8)) (ac : AccessType ext_access_type)
+      (ptw : ext_ptw) (res : Result (Option (BitVec (pte_width * 8))) PTW_Error) (ptw' : ext_ptw)
+      (s s' : State),
+      (update_pte pte_width pteAddr pte ac ptw).run s = .ok (res, ptw') s' →
+      ptw'.cap_load_behaviour = ptw.cap_load_behaviour ∧
+      (∀ u, res = .Ok u → ptw' = ptw) :=
+  update_pte_preserves_cap_load_behaviour
+
+example :
+    ∀ (vAddr : virtaddr) (ac : AccessType ext_access_type)
+      (s s' : State) (cp effPriv : Privilege) (mode : SATPMode) (ms : BitVec 64)
+      (paddr : physaddr) (pbmt : PBMT) (ptw : ext_ptw),
+      s.regs.get? Register.mstatus = some ms →
+      (cur_privilege ()).run s = .ok cp s →
+      (effectivePrivilege ac ms cp).run s = .ok effPriv s →
+      (translationMode effPriv).run s = .ok mode s →
+      (mode = .Sv39 ∨ mode = .Sv48 ∨ mode = .Sv57) →
+      (translateAddr vAddr ac).run s = .ok (.Ok (paddr, pbmt, ptw)) s' →
+      ∃ (pte : BitVec 64),
+        let mxr := (_get_Mstatus_MXR ms == 1#1)
+        let do_sum := (_get_Mstatus_SUM ms == 1#1)
+        (pte_permission_ok ac effPriv mxr do_sum (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0))
+          (some (Mk_PTE_Ext (Sail.BitVec.extractLsb pte 63 54))) init_ext_ptw).run s =
+          .ok (true, ptw) s :=
+  translateAddr_ok_ptw_spec
+
+example :
+    ∀ (vAddr : virtaddr) (ac : AccessType ext_access_type)
+      (s s' : State) (cp effPriv : Privilege) (mode : SATPMode) (ms : BitVec 64)
+      (paddr : physaddr) (pbmt : PBMT) (ptw : ext_ptw),
+      s.regs.get? Register.mstatus = some ms →
+      _get_Mstatus_YRGE ms = 0#1 →
+      (cur_privilege ()).run s = .ok cp s →
+      (effectivePrivilege ac ms cp).run s = .ok effPriv s →
+      (translationMode effPriv).run s = .ok mode s →
+      (mode = .Sv39 ∨ mode = .Sv48 ∨ mode = .Sv57) →
+      (translateAddr vAddr ac).run s = .ok (.Ok (paddr, pbmt, ptw)) s' →
+      ∃ pte : BitVec 64,
+        let flags := Sail.BitVec.extractLsb pte 7 0
+        let y := _get_PTE_RVY_Y (Mk_PTE_RVY (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb pte 63 54))))
+        (y = 0#1 →
+          ptw.cap_load_behaviour = (if isTaggedRead ac then CapLoadBehaviour.CapLoadClear else CapLoadBehaviour.CapLoadOk) ∧
+          (pteUOk ac effPriv (_get_Mstatus_SUM ms == 1#1) flags && isTaggedWrite ac) = false) ∧
+        (y = 1#1 → ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadOk) :=
+  translateAddr_ok_YRGE0_cor
+
+example :
+    ∀ (vAddr : virtaddr) (ac : AccessType ext_access_type)
+      (s s' : State) (cp effPriv : Privilege) (mode : SATPMode) (ms : BitVec 64)
+      (paddr : physaddr) (pbmt : PBMT) (ptw : ext_ptw),
+      s.regs.get? Register.mstatus = some ms →
+      _get_Mstatus_YRGE ms = 1#1 →
+      (cur_privilege ()).run s = .ok cp s →
+      (effectivePrivilege ac ms cp).run s = .ok effPriv s →
+      (translationMode effPriv).run s = .ok mode s →
+      (mode = .Sv39 ∨ mode = .Sv48 ∨ mode = .Sv57) →
+      (translateAddr vAddr ac).run s = .ok (.Ok (paddr, pbmt, ptw)) s' →
+      ∃ pte : BitVec 64,
+        let flags := Sail.BitVec.extractLsb pte 7 0
+        let rvy := Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb pte 63 54)))
+        let yw := _get_PTE_RVY_SVYRG_YW rvy
+        let yr := _get_PTE_RVY_SVYRG_YR rvy
+        let yrg := _get_PTE_RVY_SVYRG_YRG rvy
+        let xYRG := if _get_PTE_Flags_U flags == 1#1 then _get_Mstatus_UYRG ms else _get_Mstatus_SYRG ms
+        ((pteUOk ac effPriv (_get_Mstatus_SUM ms == 1#1) flags && isTaggedWrite ac) && (yw == 0#1)) = false ∧
+        (isTaggedRead ac = true → yr = 0#1 → yrg = 0#1 → ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadClear) ∧
+        (isTaggedRead ac = true → yr = 1#1 → yrg ≠ xYRG → ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadTrap) :=
+  translateAddr_ok_YRGE1_cor
+
+example :
+    ∀ (rd rs1 : regidx) (aq rl : Bool) (s s' : State)
+      (auth_val : Capability) (vaddr : virtaddr) (bC : Bool) (addr : physaddr) (pbmt : PBMT)
+      (ptw : ext_ptw) (s1 s2 s3 : State),
+      (get_cheri_mode_cap_addr rs1 (zeros (n := 64))).run s = .ok (auth_val, vaddr) s1 →
+      (cap_mem_standard_errors auth_val vaddr CapAccessType.Cap_Read).run s1 = .ok none s2 →
+      (canC auth_val).run s2 = .ok bC s2 →
+      (translateAddr vaddr (AccessType.Read (if bC then ext_access_type.Tagged else ext_access_type.Data))).run s2 =
+        .ok (.Ok (addr, pbmt, ptw)) s3 →
+      ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadClear →
+      (execute_LoadResCap rd rs1 aq rl).run s = .ok RETIRE_SUCCESS s' →
+      ∀ out s'', (rY_bits rd).run s' = .ok out s'' → out.tag = false :=
+  execute_LoadResCap_CapLoadClear_no_tag
+
+example :
+    ∀ (rd rs2 rs1 : regidx) (aq rl : Bool) (s s' : State)
+      (auth_val rs2_cap : Capability) (vaddr : virtaddr) (typ : AccessType ext_access_type)
+      (addr : physaddr) (pbmt : PBMT) (ptw : ext_ptw) (s1 s2 s3 s4 : State),
+      (get_cheri_mode_cap_addr rs1 (zeros (n := 64))).run s = .ok (auth_val, vaddr) s1 →
+      (cap_mem_standard_errors auth_val vaddr CapAccessType.Cap_ReadWrite).run s1 = .ok none s2 →
+      (do let c ← rY_bits rs2
+          let c ← pure (clearTagIf c (Functions.not (← canC auth_val)))
+          let c ← legalizeStoredPermissions c auth_val
+          let t ← pure (AccessType.ReadWrite (← if ← canC auth_val then pure ext_access_type.Tagged else pure ext_access_type.Data,
+                                              if c.tag then ext_access_type.Tagged else ext_access_type.Data))
+          pure (c, t)).run s2 = .ok (rs2_cap, typ) s3 →
+      (translateAddr vaddr typ).run s3 = .ok (.Ok (addr, pbmt, ptw)) s4 →
+      ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadClear →
+      (execute_AMOSwapCap rd rs2 rs1 aq rl).run s = .ok RETIRE_SUCCESS s' →
+      ∀ out s'', (rY_bits rd).run s' = .ok out s'' → out.tag = false :=
+  execute_AMOSwapCap_CapLoadClear_no_tag
+
+example :
+    ∀ (rd rs1 : regidx) (imm : BitVec 12)
+      (s : State) (res : ExecutionResult) (s' : State)
+      (auth_val v : Capability) (vaddr : virtaddr) (bC : Bool) (addr : physaddr) (pbmt : PBMT)
+      (ptw : ext_ptw) (s1 s2 s3 s4 : State),
+      (get_cheri_mode_cap_addr rs1 (sign_extend (m := 64) imm)).run s = .ok (auth_val, vaddr) s1 →
+      (cap_mem_standard_errors auth_val vaddr CapAccessType.Cap_Read).run s1 = .ok none s2 →
+      (canC auth_val).run s2 = .ok bC s2 →
+      (translateAddr vaddr (AccessType.Read (if bC then ext_access_type.Tagged else ext_access_type.Data))).run s2 =
+        .ok (.Ok (addr, pbmt, ptw)) s3 →
+      (mem_read_cap (AccessType.Read ext_access_type.Data) addr pbmt false false false).run s3 =
+        .ok (.Ok v) s4 →
+      ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadTrap →
+      v.tag = true →
+      (execute_LoadCapImm rd rs1 imm).run s = .ok res s' →
+      res = ExecutionResult.Translate_Exception (vaddr, ExceptionType.E_Extension (ext_exc_type.EXC_CHERI (CapCheckType.CapCheckType_Pte CheriPageAccess.CheriPage_Ld)), ptw) ∧
+      s' = s4 :=
+  execute_LoadCapImm_CapLoadTrap_rejects_tagged
+
+example :
+    ∀ (rd rs1 : regidx) (aq rl : Bool)
+      (s : State) (res : ExecutionResult) (s' : State)
+      (auth_val v : Capability) (vaddr : virtaddr) (bC : Bool) (addr : physaddr) (pbmt : PBMT)
+      (ptw : ext_ptw) (s1 s2 s3 s4 : State),
+      (get_cheri_mode_cap_addr rs1 (zeros (n := 64))).run s = .ok (auth_val, vaddr) s1 →
+      (cap_mem_standard_errors auth_val vaddr CapAccessType.Cap_Read).run s1 = .ok none s2 →
+      (canC auth_val).run s2 = .ok bC s2 →
+      (translateAddr vaddr (AccessType.Read (if bC then ext_access_type.Tagged else ext_access_type.Data))).run s2 =
+        .ok (.Ok (addr, pbmt, ptw)) s3 →
+      (mem_read_cap (AccessType.Read ext_access_type.Data) addr pbmt aq (aq && rl) true).run s3 =
+        .ok (.Ok v) s4 →
+      ptw.cap_load_behaviour = CapLoadBehaviour.CapLoadTrap →
+      v.tag = true →
+      (execute_LoadResCap rd rs1 aq rl).run s = .ok res s' →
+      res = ExecutionResult.Translate_Exception (vaddr, ExceptionType.E_Extension (ext_exc_type.EXC_CHERI (CapCheckType.CapCheckType_Pte CheriPageAccess.CheriPage_Ld)), ptw) ∧
+      s' = s4 :=
+  execute_LoadResCap_CapLoadTrap_rejects_tagged
+
+example :
+    ∀ (acc : AccessType ext_access_type) (attrs : LeanRV64D.PMA),
+      ext_pma_check acc attrs = false ↔
+        attrs.taggable = false ∧ attrs.taggableAccessFaults = true ∧ isTaggedWrite acc = true :=
+  ext_pma_check_spec
+
+example :
+    ∀ (addr : physaddr) (width : Nat)
+      (acc : AccessType ext_access_type) (priv : Privilege)
+      (s : State) (res : Option ExceptionType) (s' : State),
+      (pmpCheck addr width acc priv).run s = .ok res s' →
+      s' = s ∧
+      ((∃ i, i < 64 ∧ (∀ j, j < i → pmpEntryMatches addr width acc priv j s none) ∧
+          pmpEntryMatches addr width acc priv i s (some res)) ∨
+       ((∀ j, j < 64 → pmpEntryMatches addr width acc priv j s none) ∧
+          ((priv = Privilege.Machine ∧ res = none) ∨
+           (priv ≠ Privilege.Machine ∧ ∃ f, (accessToFault acc).run s = .ok f s ∧ res = some f)))) :=
+  pmpCheck_first_match_sound
+
+example :
+    ∀ (addr : physaddr) (width : Nat)
+      (acc : AccessType ext_access_type) (priv : Privilege)
+      (s : State) (res : Option ExceptionType) (s' : State),
+      priv ≠ Privilege.Machine →
+      (∀ j, j < 64 → pmpEntryMatches addr width acc priv j s none) →
+      (pmpCheck addr width acc priv).run s = .ok res s' →
+      s' = s ∧ ∃ f, (accessToFault acc).run s = .ok f s ∧ res = some f :=
+  pmpCheck_no_match_denies_non_machine
+
+example :
+    ∀ (pbmt : PBMT) (paddr : physaddr) (width : Nat)
+      (accTy : AccessType ext_access_type) (res_or_con : Bool)
+      (pmas : List PMA_Region) (s : State) (res : Option ExceptionType) (s' : State),
+      s.regs.get? Register.pma_regions = some pmas →
+      (pmaCheck pbmt paddr width accTy res_or_con).run s = .ok res s' →
+      s' = s ∧
+      (matching_pma pmas paddr width = none → res = some (accessFaultFromAccessType accTy)) ∧
+      (∀ reg, matching_pma pmas paddr width = some reg →
+        ext_pma_check accTy (resolve_pma_pbmt reg.attributes pbmt) = false →
+        res = some (accessFaultFromAccessType accTy) ∨
+        res = some (alignmentFaultFromAccessType accTy)) :=
+  pmaCheck_rejects_untaggable_or_unmapped
+
+example :
+    ∀ (typ : AccessType ext_access_type) (priv : Privilege)
+      (pbmt : PBMT) (paddr : physaddr) (width : Nat) (res_or_con : Bool)
+      (s : State) (res : Option ExceptionType) (s' : State),
+      (phys_access_check typ priv pbmt paddr width res_or_con).run s = .ok res s' →
+      s' = s ∧
+      ((Functions.sys_pmp_count ≠ 0 ∧ ∃ e, (pmpCheck paddr width typ priv).run s = .ok (some e) s) ∨
+       (∃ e, (pmaCheck pbmt paddr width typ res_or_con).run s = .ok (some e) s) →
+       ∃ e, res = some e) :=
+  phys_access_check_propagates_fault
+
+example :
+    ∀ (typ : AccessType ext_access_type) (addr : physaddr)
+      (pbmt : PBMT) (aq rl res : Bool) (ms : BitVec 64) (cp priv : Privilege)
+      (s s' : State) (e : ExceptionType) (r : Result Capability ExceptionType),
+      s.regs.get? Register.mstatus = some ms →
+      (cur_privilege ()).run s = .ok cp s →
+      (effectivePrivilege typ ms cp).run s = .ok priv s →
+      (phys_access_check typ priv pbmt addr Functions.cap_size.toNat res).run s = .ok (some e) s →
+      (mem_read_cap typ addr pbmt aq rl res).run s = .ok r s' →
+      ∃ e', r = .Err e' :=
+  mem_read_cap_err_of_phys_access_fault
+
+example :
+    ∀ (addr : physaddr) (pbmt : PBMT) (cap : Capability)
+      (aq rl con : Bool) (ms : BitVec 64) (cp priv : Privilege)
+      (s s' : State) (e : ExceptionType) (r : Result Bool ExceptionType),
+      s.regs.get? Register.mstatus = some ms →
+      (cur_privilege ()).run s = .ok cp s →
+      (effectivePrivilege (AccessType.Write (if cap.tag then ext_access_type.Tagged else ext_access_type.Data)) ms cp).run s = .ok priv s →
+      (phys_access_check (AccessType.Write (if cap.tag then ext_access_type.Tagged else ext_access_type.Data))
+        priv pbmt addr Functions.cap_size.toNat con).run s = .ok (some e) s →
+      (mem_write_cap addr pbmt cap aq rl con).run s = .ok r s' →
+      ∃ e', r = .Err e' :=
+  mem_write_cap_err_of_phys_access_fault
 
 end StatementPinning
 

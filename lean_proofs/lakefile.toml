@@ -35,5 +35,6 @@ roots = [
   "TestDebugAndDisableY",
   "TestBoundsAndArithExact",
   "TestCheriExceptions",
+  "TestVmemCapLoadStorePmp",
   "TestAxiomsAndStatements",
 ]

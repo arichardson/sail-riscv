@@ -42,6 +42,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 18  | **Debug Root CSR Isolation, `misa.Y` Disable Soundness, & `CRE = 0` Compatibility** | `CheriProofs/DebugAndDisableY.lean` | `is_CSR_defined_debug_cheri_false`, `doCSR_debug_cheri_illegal`, `ext_allow_disable_Y_false_of_non_root`, `write_CSR_misa_blocks_disable_Y`, `doCSR_misa_preserves_Y_when_non_root`, `ext_data_get_addr_cre_false_root_ddc_ok`, `cheri_fetch_addr_check_root_pcc_ok`, `cre_false_baseline_rv64_compatible` | `tests/TestDebugAndDisableY.lean`, `tests/TestAxiomsAndStatements.lean` |
 | 19  | **Exact Bounds, Address Arithmetic, & `YSS` (`capLeq`) Semantics** | `CheriProofs/BoundsAndArithExact.lean` | `encdec_ybndsw_imm_forwards_exact`, `execute_YBNDSWI_spec`, `execute_YBNDSW_exact_bounds`, `execute_YBNDSWI_exact_bounds`, `execute_YBNDSRW_enclosing_bounds`, `execute_YADDRW_spec`, `execute_YADDI_spec`, `execute_YADD_spec`, `execute_ZBA_Y_RTYPE_spec`, `execute_ZBA_Y_RTYPEUW_spec`, `execute_AUIPC_capmode_spec`, `capIsSubset_true_iff`, `execute_YSS_true_implies_capLeq` | `tests/TestBoundsAndArithExact.lean`, `tests/TestAxiomsAndStatements.lean` |
 | 20  | **CHERI Exception Priority & Trap CSR Exactness** | `CheriProofs/CheriExceptions.lean` | `cap_mem_standard_errors_priority`, `ext_data_get_addr_error_exact`, `handle_cheri_exception_exact`, `ext_handle_fetch_check_error_exact` | `tests/TestCheriExceptions.lean`, `tests/TestAxiomsAndStatements.lean` |
+| 21  | **End-to-End Vmem Cap Load/Store, PMP, & PMA Enforcement** | `CheriProofs/VmemCapLoadStorePmp.lean` | `update_pte_preserves_cap_load_behaviour`, `translateAddr_ok_ptw_spec`, `translateAddr_ok_YRGE0_cor`, `translateAddr_ok_YRGE1_cor`, `execute_LoadResCap_CapLoadClear_no_tag`, `execute_AMOSwapCap_CapLoadClear_no_tag`, `execute_LoadCapImm_CapLoadTrap_rejects_tagged`, `execute_LoadResCap_CapLoadTrap_rejects_tagged`, `ext_pma_check_spec`, `pmpCheck_first_match_sound`, `pmpCheck_no_match_denies_non_machine`, `pmaCheck_rejects_untaggable_or_unmapped`, `phys_access_check_propagates_fault`, `mem_read_cap_err_of_phys_access_fault`, `mem_write_cap_err_of_phys_access_fault` | `tests/TestVmemCapLoadStorePmp.lean`, `tests/TestAxiomsAndStatements.lean` |
 
 ### What Each Property Means in Plain English
 
@@ -194,11 +195,20 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     `32..36`), exact `mtval`/`stval` (`convertInvalidAddrBits addr`, `0#64` for fetch), and
     preservation of all GPRs (`x1`–`x31`) and `ddc`.
 
+14. **End-to-End Vmem Cap Load/Store, PMP, & PMA Enforcement (`VmemCapLoadStorePmp.lean`)**:
+    Connects full non-Bare `translateAddr` (`Sv39`/`Sv48`/`Sv57`, both TLB hit and miss, Svade and
+    Svadu) to `pte_permission_ok` and the `YRGE = 0`/`1` capability load/store rules, proves
+    `CapLoadClear` tag clearing on `LR.Y`/`AMOSWAP.Y` and `CapLoadTrap` rejection on `LY`/`LR.Y`,
+    characterizes `ext_pma_check` exactly (tagged writes to non-taggable PMAs with
+    `taggableAccessFaults = true`), proves first-match soundness and non-Machine denial for the
+    64-entry `pmpCheck` loop, and propagates PMP/PMA faults through `phys_access_check`,
+    `mem_read_cap`, and `mem_write_cap`.
+
 ---
 
 ## Module Structure
 
-### `CheriProofs` Library (42 Pure Proof Modules)
+### `CheriProofs` Library (43 Pure Proof Modules)
 
 - **Layer 1 — Foundations & Pure Capability Algebra**:
   - `CheriProofs/Basic.lean`: `capWellFormed`, `CapCanonical`, `StateWellFormed`, `StateCanonical`,
@@ -337,6 +347,11 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     stripping (`ext_data_get_addr_error_exact`), and end-to-end `handle_cheri_exception` /
     `ext_handle_fetch_check_error` trap CSR exactness (`mcause`/`scause`, `mtval`/`stval`, GPR/`ddc`
     preservation).
+  - `CheriProofs/VmemCapLoadStorePmp.lean`: End-to-end `translateAddr` (`Sv39`/`Sv48`/`Sv57`,
+    TLB hit & miss, Svade & Svadu) → `pte_permission_ok`, `LR.Y`/`AMOSWAP.Y`/`LY`
+    `CapLoadClear`/`CapLoadTrap` enforcement, `ext_pma_check_spec`, 64-entry `pmpCheck`
+    first-match soundness and non-Machine denial, and PMP/PMA fault propagation through
+    `phys_access_check`, `mem_read_cap`, and `mem_write_cap`.
 
 ### `Tests` Library (`tests/Test*.lean`) & Negative Rejection Tests (`tests/negative/`)
 
@@ -385,9 +400,12 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 - `tests/TestCheriExceptions.lean`: Concrete witnesses for CHERI exception priority over
   alignment, CBO offset stripping in `ext_data_get_addr`, and exact `mcause`/`mtval`/GPR/`ddc`
   behavior in `handle_cheri_exception`.
+- `tests/TestVmemCapLoadStorePmp.lean`: Concrete witnesses for `ext_pma_check` rejecting tagged
+  writes to non-taggable PMAs, all-`OFF` PMP denying User loads while permitting Machine loads,
+  and `CapLoadClear`/`CapLoadTrap` behavior on `LR.Y` and `LY`.
 - `tests/TestAxiomsAndStatements.lean`: Whole-library `Lean.collectAxioms` trust-boundary allowlist
   across every `CheriProofs.*` module (verifying `bv_decide` trust-boundary declarations by exact
-  `verifyBVExpr` type) and exact statement/field pinning (155 `example` checks covering every
+  `verifyBVExpr` type) and exact statement/field pinning (170 `example` checks covering every
   headline theorem and core contract/specification structure).
 - `tests/negative/Test*BugRejected.lean`: All 6 compile-failure regression tests verifying Lean
   rejects proof attempts on buggy implementations at the exact bug site:
