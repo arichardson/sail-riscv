@@ -68,69 +68,142 @@ def PteNonAdYdEq32 (a b : BitVec 32) : Prop :=
 def PteNonAdYdEq64 (a b : BitVec 64) : Prop :=
   (a ^^^ b) &&& ~~~((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)) = 0#64
 
+private theorem bv_getLsbD_of_and_not_eq_zero {n : Nat} {x mask : BitVec n}
+    (h : x &&& ~~~mask = 0#n) (i : Nat) (hi : i < n) (hm : mask.getLsbD i = false) :
+    x.getLsbD i = false := by
+  have h0 := congrArg (fun v => v.getLsbD i) h
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+             hi, hm, decide_true, Bool.not_false, Bool.and_true] at h0
+  exact h0
+
+private theorem bv_getLsbD_eq_of_xor_mask {n : Nat} {a b mask : BitVec n}
+    (h : (a ^^^ b) &&& ~~~mask = 0#n) (i : Nat) (hi : i < n) (hm : mask.getLsbD i = false) :
+    a.getLsbD i = b.getLsbD i := by
+  have h0 := bv_getLsbD_of_and_not_eq_zero h i hi hm
+  simp only [BitVec.getLsbD_xor] at h0
+  cases ha : a.getLsbD i <;> cases hb : b.getLsbD i <;> simp_all
+
+private theorem bv_extractLsb_eq_of_xor_mask {n hi lo : Nat} {a b mask : BitVec n}
+    (h : (a ^^^ b) &&& ~~~mask = 0#n)
+    (hm : ∀ k, k < hi - lo + 1 → lo + k < n → mask.getLsbD (lo + k) = false) :
+    BitVec.extractLsb hi lo a = BitVec.extractLsb hi lo b := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  simp only [BitVec.extractLsb, BitVec.getLsbD_extractLsb', hk, decide_true, Bool.true_and]
+  by_cases hlt : lo + k < n
+  · exact bv_getLsbD_eq_of_xor_mask h (lo + k) hlt (hm k hk hlt)
+  · have hge : n ≤ lo + k := Nat.le_of_not_lt hlt
+    rw [BitVec.getLsbD_of_ge a (lo + k) hge, BitVec.getLsbD_of_ge b (lo + k) hge]
+
+private theorem one_shiftLeft_getLsbD_false {n k i : Nat} (hne : i ≠ k) :
+    (1#n <<< k).getLsbD i = false := by
+  rw [BitVec.getLsbD_shiftLeft]
+  by_cases hi : i < n
+  · by_cases hik : i < k
+    · simp [hik]
+    · have hne0 : i - k ≠ 0 := by omega
+      simp [hi, hik, BitVec.getLsbD_one, hne0]
+  · simp [hi]
+
 theorem PteNonAdYdEq32.refl (a : BitVec 32) : PteNonAdYdEq32 a a := by
-  unfold PteNonAdYdEq32; bv_decide
+  unfold PteNonAdYdEq32; simp [BitVec.xor_self]
 
 theorem PteNonAdYdEq32.symm {a b : BitVec 32} (h : PteNonAdYdEq32 a b) : PteNonAdYdEq32 b a := by
-  unfold PteNonAdYdEq32 at h ⊢; bv_decide
+  unfold PteNonAdYdEq32 at h ⊢; rwa [BitVec.xor_comm]
 
 theorem PteNonAdYdEq32.trans {a b c : BitVec 32}
     (h1 : PteNonAdYdEq32 a b) (h2 : PteNonAdYdEq32 b c) : PteNonAdYdEq32 a c := by
-  unfold PteNonAdYdEq32 at h1 h2 ⊢; bv_decide
+  unfold PteNonAdYdEq32 at h1 h2 ⊢
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_not, hi, decide_true, Bool.true_and, BitVec.getLsbD_zero]
+  cases hm : ((1#32 <<< 6) ||| (1#32 <<< 7)).getLsbD i
+  · rw [bv_getLsbD_eq_of_xor_mask h1 i hi hm, bv_getLsbD_eq_of_xor_mask h2 i hi hm]; simp
+  · simp
 
 theorem PteNonAdYdEq64.refl (a : BitVec 64) : PteNonAdYdEq64 a a := by
-  unfold PteNonAdYdEq64; bv_decide
+  unfold PteNonAdYdEq64; simp [BitVec.xor_self]
 
 theorem PteNonAdYdEq64.symm {a b : BitVec 64} (h : PteNonAdYdEq64 a b) : PteNonAdYdEq64 b a := by
-  unfold PteNonAdYdEq64 at h ⊢; bv_decide
+  unfold PteNonAdYdEq64 at h ⊢; rwa [BitVec.xor_comm]
 
 theorem PteNonAdYdEq64.trans {a b c : BitVec 64}
     (h1 : PteNonAdYdEq64 a b) (h2 : PteNonAdYdEq64 b c) : PteNonAdYdEq64 a c := by
-  unfold PteNonAdYdEq64 at h1 h2 ⊢; bv_decide
+  unfold PteNonAdYdEq64 at h1 h2 ⊢
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_not, hi, decide_true, Bool.true_and, BitVec.getLsbD_zero]
+  cases hm : ((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)).getLsbD i
+  · rw [bv_getLsbD_eq_of_xor_mask h1 i hi hm, bv_getLsbD_eq_of_xor_mask h2 i hi hm]; simp
+  · simp
+
+private theorem bv_toNonAdYdEq {n : Nat} {a b mask : BitVec n}
+    (h1 : (b &&& ~~~a) &&& ~~~mask = 0#n) (h2 : (a &&& ~~~b) = 0#n) :
+    (a ^^^ b) &&& ~~~mask = 0#n := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have e1 := congrArg (fun v => v.getLsbD i) h1
+  have e2 := congrArg (fun v => v.getLsbD i) h2
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_xor, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and] at e1 e2 ⊢
+  cases ha : a.getLsbD i <;> cases hb : b.getLsbD i <;> cases hm : mask.getLsbD i <;> simp_all
 
 theorem PteAdYdOnlyUpdate32.toNonAdYdEq {a b : BitVec 32}
-    (h : PteAdYdOnlyUpdate32 a b) : PteNonAdYdEq32 a b := by
-  obtain ⟨h1, h2⟩ := h
-  unfold PteNonAdYdEq32; bv_decide
+    (h : PteAdYdOnlyUpdate32 a b) : PteNonAdYdEq32 a b :=
+  bv_toNonAdYdEq h.1 h.2
 
 theorem PteAdYdOnlyUpdate64.toNonAdYdEq {a b : BitVec 64}
-    (h : PteAdYdOnlyUpdate64 a b) : PteNonAdYdEq64 a b := by
-  obtain ⟨h1, h2⟩ := h
-  unfold PteNonAdYdEq64; bv_decide
+    (h : PteAdYdOnlyUpdate64 a b) : PteNonAdYdEq64 a b :=
+  bv_toNonAdYdEq h.1 h.2
+
+private theorem mask32_getLsbD_false (i : Nat) (h6 : i ≠ 6) (h7 : i ≠ 7) :
+    ((1#32 <<< 6) ||| (1#32 <<< 7)).getLsbD i = false := by
+  simp only [BitVec.getLsbD_or, one_shiftLeft_getLsbD_false h6, one_shiftLeft_getLsbD_false h7, Bool.or_self]
+
+private theorem mask64_getLsbD_false (i : Nat) (h6 : i ≠ 6) (h7 : i ≠ 7) (h58 : i ≠ 58) :
+    ((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)).getLsbD i = false := by
+  simp only [BitVec.getLsbD_or, one_shiftLeft_getLsbD_false h6, one_shiftLeft_getLsbD_false h7,
+             one_shiftLeft_getLsbD_false h58, Bool.or_self]
 
 theorem PteNonAdYdEq32.ppn_eq {a b : BitVec 32} (h : PteNonAdYdEq32 a b) :
     PPN_of_PTE a = PPN_of_PTE b := by
   unfold PPN_of_PTE
   simp only [Sail.BitVec.length, show (32 == 32) = true from rfl, ↓reduceIte]
   congr 1
-  unfold PteNonAdYdEq32 at h
-  simp only [Sail.BitVec.extractLsb, BitVec.extractLsb]
-  bv_decide
+  exact bv_extractLsb_eq_of_xor_mask h (fun k hk _ => mask32_getLsbD_false (10 + k) (by omega) (by omega))
 
 theorem PteNonAdYdEq64.ppn_eq {a b : BitVec 64} (h : PteNonAdYdEq64 a b) :
     PPN_of_PTE a = PPN_of_PTE b := by
   unfold PPN_of_PTE
   simp only [Sail.BitVec.length, show (64 == 32) = false from rfl, Bool.false_eq_true, ↓reduceIte]
   congr 1
-  unfold PteNonAdYdEq64 at h
-  simp only [Sail.BitVec.extractLsb, BitVec.extractLsb]
-  bv_decide
+  exact bv_extractLsb_eq_of_xor_mask h (fun k hk _ => mask64_getLsbD_false (10 + k) (by omega) (by omega) (by omega))
 
 theorem PteNonAdYdEq32.is_ptr_eq {a b : BitVec 32} (h : PteNonAdYdEq32 a b) :
     pte_is_ptr (Mk_PTE_Flags (Sail.BitVec.extractLsb a 7 0)) =
     pte_is_ptr (Mk_PTE_Flags (Sail.BitVec.extractLsb b 7 0)) := by
-  unfold PteNonAdYdEq32 at h
+  have hbit : ∀ i : Nat, i ≤ 3 → BitVec.extractLsb i i a = BitVec.extractLsb i i b := fun i hi =>
+    bv_extractLsb_eq_of_xor_mask h (fun k hk _ => mask32_getLsbD_false (i + k) (by omega) (by omega))
+  have hnest : ∀ (x : BitVec 32) (i : Nat), i ≤ 7 →
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb x 7 0) i i = BitVec.extractLsb i i x := fun x i hi => by
+    apply BitVec.eq_of_getLsbD_eq; intro k hk
+    have hk0 : k = 0 := by omega
+    subst hk0
+    simp [Sail.BitVec.extractLsb, hi]
   unfold pte_is_ptr Mk_PTE_Flags _get_PTE_Flags_X _get_PTE_Flags_W _get_PTE_Flags_R
-  simp only [Sail.BitVec.extractLsb]
-  bv_decide
+  simp only [hnest a 1 (by omega), hnest b 1 (by omega), hnest a 2 (by omega), hnest b 2 (by omega),
+             hnest a 3 (by omega), hnest b 3 (by omega), hbit 1 (by omega), hbit 2 (by omega), hbit 3 (by omega)]
 
 theorem PteNonAdYdEq64.is_ptr_eq {a b : BitVec 64} (h : PteNonAdYdEq64 a b) :
     pte_is_ptr (Mk_PTE_Flags (Sail.BitVec.extractLsb a 7 0)) =
     pte_is_ptr (Mk_PTE_Flags (Sail.BitVec.extractLsb b 7 0)) := by
-  unfold PteNonAdYdEq64 at h
+  have hbit : ∀ i : Nat, i ≤ 3 → BitVec.extractLsb i i a = BitVec.extractLsb i i b := fun i hi =>
+    bv_extractLsb_eq_of_xor_mask h (fun k hk _ => mask64_getLsbD_false (i + k) (by omega) (by omega) (by omega))
+  have hnest : ∀ (x : BitVec 64) (i : Nat), i ≤ 7 →
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb x 7 0) i i = BitVec.extractLsb i i x := fun x i hi => by
+    apply BitVec.eq_of_getLsbD_eq; intro k hk
+    have hk0 : k = 0 := by omega
+    subst hk0
+    simp [Sail.BitVec.extractLsb, hi]
   unfold pte_is_ptr Mk_PTE_Flags _get_PTE_Flags_X _get_PTE_Flags_W _get_PTE_Flags_R
-  simp only [Sail.BitVec.extractLsb]
-  bv_decide
+  simp only [hnest a 1 (by omega), hnest b 1 (by omega), hnest a 2 (by omega), hnest b 2 (by omega),
+             hnest a 3 (by omega), hnest b 3 (by omega), hbit 1 (by omega), hbit 2 (by omega), hbit 3 (by omega)]
 
 theorem PteNonAdYdEq32.flags_vrwxu_eq {a b : BitVec 32} (h : PteNonAdYdEq32 a b) :
     let fa := Mk_PTE_Flags (Sail.BitVec.extractLsb a 7 0)
@@ -141,11 +214,29 @@ theorem PteNonAdYdEq32.flags_vrwxu_eq {a b : BitVec 32} (h : PteNonAdYdEq32 a b)
     _get_PTE_Flags_X fa = _get_PTE_Flags_X fb ∧
     _get_PTE_Flags_U fa = _get_PTE_Flags_U fb ∧
     _get_PTE_Flags_G fa = _get_PTE_Flags_G fb := by
-  unfold PteNonAdYdEq32 at h
+  have hbit : ∀ i : Nat, i ≤ 5 →
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb a 7 0) i i =
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb b 7 0) i i := fun i hi => by
+    apply BitVec.eq_of_getLsbD_eq; intro k hk
+    have hk0 : k = 0 := by omega
+    subst hk0
+    have hl : Sail.BitVec.extractLsb (Sail.BitVec.extractLsb a 7 0) i i = BitVec.extractLsb' i 1 a := by
+      apply BitVec.eq_of_getLsbD_eq; intro j hj
+      have hj0 : j = 0 := by omega
+      subst hj0
+      simp [Sail.BitVec.extractLsb, show i < 8 by omega]
+    have hr : Sail.BitVec.extractLsb (Sail.BitVec.extractLsb b 7 0) i i = BitVec.extractLsb' i 1 b := by
+      apply BitVec.eq_of_getLsbD_eq; intro j hj
+      have hj0 : j = 0 := by omega
+      subst hj0
+      simp [Sail.BitVec.extractLsb, show i < 8 by omega]
+    rw [hl, hr]
+    change (BitVec.extractLsb' i 1 a).getLsbD 0 = (BitVec.extractLsb' i 1 b).getLsbD 0
+    simp only [BitVec.getLsbD_extractLsb', show (0 : Nat) < 1 by omega, decide_true, Bool.true_and, Nat.add_zero]
+    exact bv_getLsbD_eq_of_xor_mask h i (by omega) (mask32_getLsbD_false i (by omega) (by omega))
   unfold Mk_PTE_Flags _get_PTE_Flags_V _get_PTE_Flags_R _get_PTE_Flags_W
          _get_PTE_Flags_X _get_PTE_Flags_U _get_PTE_Flags_G
-  simp only [Sail.BitVec.extractLsb]
-  refine ⟨by bv_decide, by bv_decide, by bv_decide, by bv_decide, by bv_decide, by bv_decide⟩
+  exact ⟨hbit 0 (by omega), hbit 1 (by omega), hbit 2 (by omega), hbit 3 (by omega), hbit 4 (by omega), hbit 5 (by omega)⟩
 
 /-- Field-by-field equality of all Sv39/Sv48/Sv57 PTE flags and RVY extension fields outside `{A, D, YD}`. -/
 structure Pte64StaticFieldsEq (a b : BitVec 64) : Prop where
@@ -180,16 +271,57 @@ structure Pte64StaticFieldsEq (a b : BitVec 64) : Prop where
 
 theorem PteNonAdYdEq64.fields_eq {a b : BitVec 64} (h : PteNonAdYdEq64 a b) :
     Pte64StaticFieldsEq a b := by
-  unfold PteNonAdYdEq64 at h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
-    (simp only [Mk_PTE_Flags, Mk_PTE_Ext, Mk_PTE_RVY, Mk_PTE_RVY_SVYRG,
-                _get_PTE_Flags_V, _get_PTE_Flags_R, _get_PTE_Flags_W, _get_PTE_Flags_X,
-                _get_PTE_Flags_U, _get_PTE_Flags_G,
-                _get_PTE_Ext_PBMT, _get_PTE_Ext_N, _get_PTE_Ext_res_hi, _get_PTE_Ext_res_lo,
-                _get_PTE_Ext_rvy, _get_PTE_RVY_reserved,
-                _get_PTE_RVY_SVYRG_YR, _get_PTE_RVY_SVYRG_YRG, _get_PTE_RVY_SVYRG_YW,
-                Sail.BitVec.extractLsb]
-     bv_decide)
+  have hbit : ∀ i : Nat, i ≤ 5 →
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb a 7 0) i i =
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb b 7 0) i i := fun i hi => by
+    apply BitVec.eq_of_getLsbD_eq; intro k hk
+    have hk0 : k = 0 := by omega
+    subst hk0
+    have hl : Sail.BitVec.extractLsb (Sail.BitVec.extractLsb a 7 0) i i = BitVec.extractLsb' i 1 a := by
+      apply BitVec.eq_of_getLsbD_eq; intro j hj
+      have hj0 : j = 0 := by omega
+      subst hj0
+      simp [Sail.BitVec.extractLsb, show i < 8 by omega]
+    have hr : Sail.BitVec.extractLsb (Sail.BitVec.extractLsb b 7 0) i i = BitVec.extractLsb' i 1 b := by
+      apply BitVec.eq_of_getLsbD_eq; intro j hj
+      have hj0 : j = 0 := by omega
+      subst hj0
+      simp [Sail.BitVec.extractLsb, show i < 8 by omega]
+    rw [hl, hr]
+    change (BitVec.extractLsb' i 1 a).getLsbD 0 = (BitVec.extractLsb' i 1 b).getLsbD 0
+    simp only [BitVec.getLsbD_extractLsb', show (0 : Nat) < 1 by omega, decide_true, Bool.true_and, Nat.add_zero]
+    exact bv_getLsbD_eq_of_xor_mask h i (by omega) (mask64_getLsbD_false i (by omega) (by omega) (by omega))
+  have hext : ∀ (hi lo : Nat), lo ≤ hi → hi ≤ 9 → (∀ k, k < hi - lo + 1 → 54 + lo + k ≠ 58) →
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb a 63 54) hi lo =
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb b 63 54) hi lo := fun hi lo hlo hhi hne => by
+    apply BitVec.eq_of_getLsbD_eq; intro k hk
+    have hlt10 : lo + k < 10 := by omega
+    change (BitVec.extractLsb' lo (hi - lo + 1) (BitVec.extractLsb' 54 10 a)).getLsbD k =
+           (BitVec.extractLsb' lo (hi - lo + 1) (BitVec.extractLsb' 54 10 b)).getLsbD k
+    simp only [BitVec.getLsbD_extractLsb', hk, hlt10, decide_true, Bool.true_and]
+    exact bv_getLsbD_eq_of_xor_mask h (54 + (lo + k)) (by omega)
+      (mask64_getLsbD_false _ (by omega) (by omega) (by have := hne k hk; omega))
+  have hrvy : ∀ (hi lo : Nat), lo ≤ hi → hi ≤ 3 → (∀ k, k < hi - lo + 1 → 55 + lo + k ≠ 58) →
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb (Sail.BitVec.extractLsb a 63 54) 4 1) hi lo =
+      Sail.BitVec.extractLsb (Sail.BitVec.extractLsb (Sail.BitVec.extractLsb b 63 54) 4 1) hi lo := fun hi lo hlo hhi hne => by
+    apply BitVec.eq_of_getLsbD_eq; intro k hk
+    have hlt4 : lo + k < 4 := by omega
+    have hlt10 : 1 + (lo + k) < 10 := by omega
+    change (BitVec.extractLsb' lo (hi - lo + 1) (BitVec.extractLsb' 1 4 (BitVec.extractLsb' 54 10 a))).getLsbD k =
+           (BitVec.extractLsb' lo (hi - lo + 1) (BitVec.extractLsb' 1 4 (BitVec.extractLsb' 54 10 b))).getLsbD k
+    simp only [BitVec.getLsbD_extractLsb', hk, hlt4, hlt10, decide_true, Bool.true_and]
+    exact bv_getLsbD_eq_of_xor_mask h (54 + (1 + (lo + k))) (by omega)
+      (mask64_getLsbD_false _ (by omega) (by omega) (by have := hne k hk; omega))
+  refine ⟨hbit 0 (by omega), hbit 1 (by omega), hbit 2 (by omega), hbit 3 (by omega),
+          hbit 4 (by omega), hbit 5 (by omega),
+          hext 8 7 (by omega) (by omega) (fun k hk => by omega),
+          hext 9 9 (by omega) (by omega) (fun k hk => by omega),
+          hext 6 5 (by omega) (by omega) (fun k hk => by omega),
+          hext 0 0 (by omega) (by omega) (fun k hk => by omega),
+          hrvy 2 0 (by omega) (by omega) (fun k hk => by omega),
+          hrvy 0 0 (by omega) (by omega) (fun k hk => by omega),
+          hrvy 1 1 (by omega) (by omega) (fun k hk => by omega),
+          hrvy 2 2 (by omega) (by omega) (fun k hk => by omega)⟩
 
 theorem PteNonAdYdEq32.leaf_invalid_eq {a b : BitVec 32} (h : PteNonAdYdEq32 a b)
     (hleaf : pte_is_ptr (Mk_PTE_Flags (Sail.BitVec.extractLsb a 7 0)) = false) (s : State) :
@@ -280,6 +412,92 @@ theorem PteNonAdYdEqW.is_ptr_eq {w : Nat} (hw : w = 4 ∨ w = 8) {a b : BitVec (
   · simp [PteNonAdYdEqW] at h; exact h.is_ptr_eq
   · simp [PteNonAdYdEqW] at h; exact h.is_ptr_eq
 
+private theorem pte_flags_set_ad (f : BitVec 8) (w : Bool) :
+    _update_PTE_Flags_D (_update_PTE_Flags_A (Mk_PTE_Flags f) 1#1)
+      (_get_PTE_Flags_D (Mk_PTE_Flags f) ||| bool_to_bits w) =
+    if w then f ||| (1#8 <<< 6) ||| (1#8 <<< 7) else f ||| (1#8 <<< 6) := by
+  cases w <;> (
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    unfold Mk_PTE_Flags _update_PTE_Flags_D _update_PTE_Flags_A _get_PTE_Flags_D
+           bool_to_bits bool_bits_forwards Sail.BitVec.updateSubrange Sail.BitVec.extractLsb BitVec.updateSubrange'
+    match i with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => simp)
+
+private theorem bv_ofNat_getLsbD_false_of_ge8 {n c i : Nat} (hc : c < 256) (h8 : 8 ≤ i) :
+    (BitVec.ofNat n c).getLsbD i = false := by
+  simp only [BitVec.getLsbD_ofNat]
+  rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hc (by
+    have := Nat.pow_le_pow_right (by omega : 0 < 2) h8
+    simpa using this)), Bool.and_false]
+
+private theorem updateSubrange_7_0_or_bits {n : Nat} (_hn : 8 ≤ n) (x : BitVec n) (w : Bool) :
+    Sail.BitVec.updateSubrange x 7 0
+      (if w then Sail.BitVec.extractLsb x 7 0 ||| (1#8 <<< 6) ||| (1#8 <<< 7)
+       else Sail.BitVec.extractLsb x 7 0 ||| (1#8 <<< 6)) =
+    if w then x ||| (1#n <<< 6) ||| (1#n <<< 7) else x ||| (1#n <<< 6) := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  unfold Sail.BitVec.updateSubrange BitVec.updateSubrange' Sail.BitVec.extractLsb
+  by_cases h8 : i < 8
+  · match i with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 =>
+      cases w <;> simp [hi]
+  · have hge : 8 ≤ i := Nat.le_of_not_lt h8
+    have h6 : i ≠ 6 := by omega
+    have h7 : i ≠ 7 := by omega
+    have hnot255 : (~~~(255#n)).getLsbD i = true := by
+      rw [BitVec.getLsbD_not, bv_ofNat_getLsbD_false_of_ge8 (by omega) hge]
+      simp [hi]
+    have hmask : ((~~~((BitVec.allOnes (7 - 0 + 1)).setWidth n <<< 0))).getLsbD i = true := by
+      have heq : (BitVec.allOnes (7 - 0 + 1)).setWidth n <<< 0 = (255#n) := by
+        apply BitVec.eq_of_getLsbD_eq; intro k hk
+        by_cases hk8 : k < 8
+        · match k with
+          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 =>
+            simp only [BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes,
+                       BitVec.getLsbD_ofNat, hk, decide_true, Bool.true_and]
+            decide
+        · simp [BitVec.getLsbD_setWidth, BitVec.getLsbD_of_ge _ _ (Nat.le_of_not_lt hk8),
+                bv_ofNat_getLsbD_false_of_ge8 (c := 255) (by omega) (Nat.le_of_not_lt hk8)]
+      rwa [heq]
+    have hge_ext : ∀ (v : BitVec 8), (v.setWidth n <<< 0).getLsbD i = false := fun v => by
+      simp [BitVec.getLsbD_setWidth, BitVec.getLsbD_of_ge v i hge]
+    cases w <;> (
+      simp only [Bool.false_eq_true, ite_true, ite_false, BitVec.getLsbD_or, BitVec.getLsbD_and,
+                 hmask, hge_ext, one_shiftLeft_getLsbD_false h6, one_shiftLeft_getLsbD_false h7,
+                 Bool.true_and, Bool.or_false])
+
+private theorem pte_or_ad_update_32 (pte : BitVec 32) (w : Bool) :
+    PteAdYdOnlyUpdate32 pte (if w then pte ||| (1#32 <<< 6) ||| (1#32 <<< 7) else pte ||| (1#32 <<< 6)) := by
+  unfold PteAdYdOnlyUpdate32
+  constructor <;> (
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    cases w <;> (
+      simp only [Bool.false_eq_true, ite_true, ite_false, BitVec.getLsbD_and, BitVec.getLsbD_not,
+                 BitVec.getLsbD_or, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and]
+      by_cases h6 : i = 6
+      · subst h6; simp
+      · by_cases h7 : i = 7
+        · subst h7; simp
+        · rw [one_shiftLeft_getLsbD_false h6]
+          try rw [one_shiftLeft_getLsbD_false h7]
+          cases pte.getLsbD i <;> simp))
+
+private theorem pte_or_ad_update_64 (pte : BitVec 64) (w : Bool) :
+    PteAdYdOnlyUpdate64 pte (if w then pte ||| (1#64 <<< 6) ||| (1#64 <<< 7) else pte ||| (1#64 <<< 6)) := by
+  unfold PteAdYdOnlyUpdate64
+  constructor <;> (
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    cases w <;> (
+      simp only [Bool.false_eq_true, ite_true, ite_false, BitVec.getLsbD_and, BitVec.getLsbD_not,
+                 BitVec.getLsbD_or, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and]
+      by_cases h6 : i = 6
+      · subst h6; simp
+      · by_cases h7 : i = 7
+        · subst h7; simp
+        · rw [one_shiftLeft_getLsbD_false h6]
+          try rw [one_shiftLeft_getLsbD_false h7]
+          cases pte.getLsbD i <;> simp))
+
 theorem updated_pte_bits_ad_only_32 (pte : BitVec 32) (ac : AccessType ext_access_type)
     (s : State) (pte1 : BitVec 32) (s' : State)
     (hrun : (updated_pte_bits pte ac).run s = .ok (some pte1) s') :
@@ -295,20 +513,14 @@ theorem updated_pte_bits_ad_only_32 (pte : BitVec 32) (ac : AccessType ext_acces
       | Inval | CleanFlush => exact False.elim (internal_error_not_ok hisw)
   subst s1
   dsimp only at hrun
-  split at hrun
+  rw [pte_flags_set_ad, updateSubrange_7_0_or_bits (by omega)] at hrun
+  cases is_w <;> simp only [Bool.false_eq_true, ite_true, ite_false] at hrun <;> split at hrun
   · obtain ⟨hval, hs'⟩ := pure_ok_iff.mp hrun
-    have hpte1 : pte1 = Sail.BitVec.updateSubrange pte 7 0
-        (_update_PTE_Flags_D (_update_PTE_Flags_A (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0)) 1#1)
-          ((_get_PTE_Flags_D (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0))) ||| bool_to_bits is_w)) :=
-      (Option.some.inj hval).symm
-    refine ⟨hs'.symm, ?_⟩
-    subst hpte1
-    cases is_w <;> (
-      unfold PteAdYdOnlyUpdate32 Mk_PTE_Flags _update_PTE_Flags_D _update_PTE_Flags_A
-             _get_PTE_Flags_D bool_to_bits Sail.BitVec.extractLsb Sail.BitVec.updateSubrange
-             BitVec.updateSubrange' bool_bits_forwards
-      refine ⟨by bv_decide, by bv_decide⟩)
-  · simp [Pure.pure, pure, EStateM.run, EStateM.pure] at hrun
+    exact ⟨hs'.symm, (Option.some.inj hval) ▸ pte_or_ad_update_32 pte false⟩
+  · cases hrun
+  · obtain ⟨hval, hs'⟩ := pure_ok_iff.mp hrun
+    exact ⟨hs'.symm, (Option.some.inj hval) ▸ pte_or_ad_update_32 pte true⟩
+  · cases hrun
 
 theorem updated_pte_bits_ad_only_64 (pte : BitVec 64) (ac : AccessType ext_access_type)
     (s : State) (pte1 : BitVec 64) (s' : State)
@@ -325,24 +537,31 @@ theorem updated_pte_bits_ad_only_64 (pte : BitVec 64) (ac : AccessType ext_acces
       | Inval | CleanFlush => exact False.elim (internal_error_not_ok hisw)
   subst s1
   dsimp only at hrun
-  split at hrun
+  rw [pte_flags_set_ad, updateSubrange_7_0_or_bits (by omega)] at hrun
+  cases is_w <;> simp only [Bool.false_eq_true, ite_true, ite_false] at hrun <;> split at hrun
   · obtain ⟨hval, hs'⟩ := pure_ok_iff.mp hrun
-    have hpte1 : pte1 = Sail.BitVec.updateSubrange pte 7 0
-        (_update_PTE_Flags_D (_update_PTE_Flags_A (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0)) 1#1)
-          ((_get_PTE_Flags_D (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0))) ||| bool_to_bits is_w)) :=
-      (Option.some.inj hval).symm
-    refine ⟨hs'.symm, ?_⟩
-    subst hpte1
-    cases is_w <;> (
-      unfold PteAdYdOnlyUpdate64 Mk_PTE_Flags _update_PTE_Flags_D _update_PTE_Flags_A
-             _get_PTE_Flags_D bool_to_bits Sail.BitVec.extractLsb Sail.BitVec.updateSubrange
-             BitVec.updateSubrange' bool_bits_forwards
-      refine ⟨by bv_decide, by bv_decide⟩)
-  · simp [Pure.pure, pure, EStateM.run, EStateM.pure] at hrun
+    exact ⟨hs'.symm, (Option.some.inj hval) ▸ pte_or_ad_update_64 pte false⟩
+  · cases hrun
+  · obtain ⟨hval, hs'⟩ := pure_ok_iff.mp hrun
+    exact ⟨hs'.symm, (Option.some.inj hval) ▸ pte_or_ad_update_64 pte true⟩
+  · cases hrun
 
 private theorem pte_or_ad_yd_update_64 (pte : BitVec 64) :
     PteAdYdOnlyUpdate64 pte (pte ||| (1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)) := by
-  unfold PteAdYdOnlyUpdate64; exact ⟨by bv_decide, by bv_decide⟩
+  unfold PteAdYdOnlyUpdate64
+  constructor <;> (
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_or,
+               BitVec.getLsbD_zero, hi, decide_true, Bool.true_and]
+    by_cases h6 : i = 6
+    · subst h6; simp
+    · by_cases h7 : i = 7
+      · subst h7; simp
+      · by_cases h58 : i = 58
+        · subst h58; simp
+        · simp only [one_shiftLeft_getLsbD_false h6, one_shiftLeft_getLsbD_false h7,
+                     one_shiftLeft_getLsbD_false h58, Bool.or_false]
+          cases pte.getLsbD i <;> simp)
 
 private theorem updated_cheri_pte_bits_32_none (pte : BitVec 32)
     (ac : AccessType ext_access_type) (s : State) :
@@ -393,15 +612,36 @@ private theorem sailME_pure_run {β : Type} (b : β) (s : State) :
 private theorem extractLsb_63_54_or_bits67 (pte : BitVec 64) :
     Sail.BitVec.extractLsb (pte ||| (1#64 <<< 6) ||| (1#64 <<< 7)) 63 54 =
     Sail.BitVec.extractLsb pte 63 54 := by
-  simp only [Sail.BitVec.extractLsb]; bv_decide
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  change (BitVec.extractLsb' 54 10 (pte ||| (1#64 <<< 6) ||| (1#64 <<< 7))).getLsbD i =
+         (BitVec.extractLsb' 54 10 pte).getLsbD i
+  simp only [BitVec.getLsbD_extractLsb', hi, decide_true, Bool.true_and,
+             BitVec.getLsbD_or, one_shiftLeft_getLsbD_false (show 54 + i ≠ 6 by omega),
+             one_shiftLeft_getLsbD_false (show 54 + i ≠ 7 by omega), Bool.or_false]
 
 private theorem pte_ad_only_preserves_yd (a b : BitVec 64) (h : PteAdYdOnlyUpdate64 a b) :
     _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb a 63 54)))) = 1#1 →
     _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb b 63 54)))) = 1#1 := by
-  unfold PteAdYdOnlyUpdate64 at h
-  unfold Mk_PTE_Ext Mk_PTE_RVY_SVYRG _get_PTE_Ext_rvy _get_PTE_RVY_SVYRG_YD
-  simp only [Sail.BitVec.extractLsb]
-  bv_decide
+  intro ha
+  have h58 : b.getLsbD 58 = a.getLsbD 58 := by
+    have h0 := congrArg (fun v => v.getLsbD 58) h.2
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+               show (58 : Nat) < 64 by omega, decide_true, Bool.true_and] at h0
+    simp only [Mk_PTE_Ext, Mk_PTE_RVY_SVYRG, _get_PTE_Ext_rvy, _get_PTE_RVY_SVYRG_YD,
+               Sail.BitVec.extractLsb] at ha
+    have ha58 : a.getLsbD 58 = true := by
+      have := congrArg (fun v => v.getLsbD 0) ha
+      simpa using this
+    cases hb : b.getLsbD 58 <;> simp_all
+  simp only [Mk_PTE_Ext, Mk_PTE_RVY_SVYRG, _get_PTE_Ext_rvy, _get_PTE_RVY_SVYRG_YD,
+             Sail.BitVec.extractLsb] at ha ⊢
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  have hk0 : k = 0 := by omega
+  subst hk0
+  have ha0 : a.getLsbD 58 = true := by
+    have := congrArg (fun v => v.getLsbD 0) ha
+    simpa using this
+  simp [BitVec.extractLsb, h58, ha0]
 
 private theorem updated_pte_bits_64_tagged_write (pte : BitVec 64)
     (ac : AccessType ext_access_type) (s : State) (htw : isTaggedWrite ac = true) :
@@ -412,9 +652,8 @@ private theorem updated_pte_bits_64_tagged_write (pte : BitVec 64)
       (_update_PTE_Flags_D (_update_PTE_Flags_A (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0)) 1#1)
         (_get_PTE_Flags_D (Mk_PTE_Flags (Sail.BitVec.extractLsb pte 7 0)) ||| bool_to_bits true)) =
       pte ||| (1#64 <<< 6) ||| (1#64 <<< 7) := by
-    unfold _update_PTE_Flags_D _update_PTE_Flags_A _get_PTE_Flags_D Mk_PTE_Flags
-           bool_to_bits bool_bits_forwards Sail.BitVec.updateSubrange Sail.BitVec.extractLsb BitVec.updateSubrange'
-    bv_decide
+    rw [pte_flags_set_ad, updateSubrange_7_0_or_bits (by omega)]
+    rfl
   cases ac with
   | Write _ | ReadWrite _ =>
     constructor <;> intro h <;> (unfold updated_pte_bits; simp only [pure_bind, hbits])

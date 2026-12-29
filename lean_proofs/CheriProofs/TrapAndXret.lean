@@ -1192,10 +1192,10 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
             BitVec.addInt z (c1 -i c2) = BitVec.addInt (BitVec.addInt z (-c2)) c1 := by
           intro z c1 c2 hc1 hc2
           rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl
-          · change z + BitVec.ofInt 64 0 = (z + BitVec.ofInt 64 0) + BitVec.ofInt 64 0; bv_decide
-          · change z + BitVec.ofInt 64 (-1) = (z + BitVec.ofInt 64 (-1)) + BitVec.ofInt 64 0; bv_decide
-          · change z + BitVec.ofInt 64 1 = (z + BitVec.ofInt 64 0) + BitVec.ofInt 64 1; bv_decide
-          · change z + BitVec.ofInt 64 0 = (z + BitVec.ofInt 64 (-1)) + BitVec.ofInt 64 1; bv_decide
+          · simp [BitVec.addInt]
+          · simp [BitVec.addInt]
+          · simp [BitVec.addInt]
+          · simp [BitVec.addInt, BitVec.add_assoc]
         have haHi_eq : aHi = if (x >>> e).setWidth 14 < R then 1 else 0 := by
           change (if zopz0zI_u ((x >>> tvec.E.toNat).setWidth 14) R then (1 : Int) else 0) = _
           rw [← he_def]

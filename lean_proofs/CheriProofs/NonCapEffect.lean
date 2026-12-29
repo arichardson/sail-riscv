@@ -436,6 +436,14 @@ theorem NonCapRel.cond_ctx {α : Type} {b : Bool} {t e : SailM α}
     (ht : b = true → NonCapRel t) (he : b = false → NonCapRel e) : NonCapRel (cond b t e) :=
   RelM.cond_ctx ht he
 
+theorem NonCapRel.option_casesOn {α β : Type}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (hn : NonCapRel n) (hs : ∀ a, NonCapRel (s a)) :
+    NonCapRel (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a
+
 theorem NonCapRel.seqRight {α β : Type} {m1 : SailM α} {m2 : SailM β}
     (h1 : NonCapRel m1) (h2 : NonCapRel m2) : NonCapRel (m1 *> m2) :=
   RelM.seqRight (R := NonCapStep) (fun _ _ _ => NonCapStep.trans) h1 h2

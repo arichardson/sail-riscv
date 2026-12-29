@@ -985,6 +985,20 @@ partial def proveNonCap (e : Expr) (isME : Bool) (ctx : Ctx) : MetaM Expr := do
   -- 4h0. Equality transport (`Eq.rec`, `Eq.ndrec`, `Eq.ndrec_symm`)
   if (c == ``Eq.rec || c == ``Eq.ndrec || c == ``Eq.ndrec_symm) && args.size ≥ 6 then
     return ← SailAuto.mkEqRecProof c fn.constLevels! args isME ctx.localProofs mkG proveBr proveEx
+  -- 4h0b. O(1) non-dependent `Option.casesOn` fast path for `SailM` decoders
+  if c == ``Option.casesOn && args.size == 5 && !isME then
+    if let .lam _ _ mBody _ := args[1]! then
+      if !mBody.hasLooseBVars && mBody.getAppFn.isConstOf ``LeanRV64D.SailM then
+        let optExpr := args[2]!
+        let noneBr := args[3]!
+        let someFn := args[4]!
+        let hn ← proveNonCap noneBr false ctx
+        let dom := args[0]!
+        let hs ← withLocalDeclD `a dom fun a => do
+          let pb ← proveNonCap (mkApp someFn a).headBeta false ctx
+          mkLambdaFVars #[a] pb
+        let lem := if ctx.mode == .pureCtrl then ``PureCtrlRel.option_casesOn else ``NonCapRel.option_casesOn
+        return ← mkAppOptM lem #[some dom, none, some optExpr, some noneBr, some someFn, some hn, some hs]
   -- 4h1. Direct `T.casesOn` proof-term synthesis (order: params, motive, indices, major, minors, extra)
   if isCasesOnRecursor env c then
     if let some (.inductInfo indVal) := env.find? c.getPrefix then

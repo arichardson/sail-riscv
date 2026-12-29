@@ -499,6 +499,22 @@ theorem ite_ctx {α : Type} {Q : α → Prop} (c : Prop) [Decidable c]
   · simpa [hc] using ht hc
   · simpa [hc] using he hc
 
+theorem option_casesOn {α β : Type} {Q : β → Prop}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (hn : PostSailCreFalse Q n) (hs : ∀ a, PostSailCreFalse Q (s a)) :
+    PostSailCreFalse Q (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a
+
+theorem option_casesOn_spec {α β : Type} {P : Option α → Prop} {Q : β → Prop}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (ho : P o) (hn : PostSailCreFalse Q n) (hs : ∀ a, P (some a) → PostSailCreFalse Q (s a)) :
+    PostSailCreFalse Q (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a ho
+
 theorem ite_cre_false {α : Type} {Q : α → Prop} (t e : SailM α)
     (he : PostSailCreFalse Q e) :
     PostSailCreFalse Q (do
@@ -972,6 +988,34 @@ private partial def proveDecodePred
               else pure (some (← proveOpt major instVars))
             else pure none
           else pure none
+        -- O(1) non-dependent `Option.casesOn` fast path for `SailM` decoders
+        if indName == ``Option && args.size == 5 then
+          if let .lam _ _ mBody _ := args[motiveIdx]! then
+            if !mBody.hasLooseBVars && mBody.getAppFn.isConstOf ``LeanRV64D.SailM then
+              let dom := args[0]!
+              let noneBr := args[3]!
+              let someFn := args[4]!
+              let hn ← proveDecodePred predConst optPredConst creFalseMode noneBr isOpt optVars instVars
+              let plainLem := if creFalseMode then ``PostSailCreFalse.option_casesOn else ``PostSail.option_casesOn
+              let specLem := if creFalseMode then ``PostSailCreFalse.option_casesOn_spec else ``PostSail.option_casesOn_spec
+              if let some ho := optHyp? then
+                let hs ← withLocalDeclD `a dom fun a => do
+                  let hOptSomeTy ← mkAppM optPredConst #[← mkAppOptM ``Option.some #[some dom, some a]]
+                  withLocalDeclD `_hopt hOptSomeTy fun hopt => do
+                    let instVars' := if dom.consumeMData.isConstOf ``LeanRV64D.instruction
+                                     then instVars.insert a.fvarId! hopt else instVars
+                    let pb ← proveDecodePred predConst optPredConst creFalseMode (mkApp someFn a).headBeta isOpt optVars instVars'
+                    mkLambdaFVars #[a, hopt] pb
+                return ← mkAppOptM specLem
+                  #[some dom, none, some (mkConst optPredConst), some (mkConst (if isOpt then optPredConst else predConst)),
+                    some major, some noneBr, some someFn, some ho, some hn, some hs]
+              else
+                let hs ← withLocalDeclD `a dom fun a => do
+                  let pb ← proveDecodePred predConst optPredConst creFalseMode (mkApp someFn a).headBeta isOpt optVars instVars
+                  mkLambdaFVars #[a] pb
+                return ← mkAppOptM plainLem
+                  #[some dom, none, some (mkConst (if isOpt then optPredConst else predConst)),
+                    some major, some noneBr, some someFn, some hn, some hs]
         if optHyp?.isNone then
           return ← SailAuto.mkCasesOnProof "decode_pred" c fn.constLevels! indVal args false {}
             (fun target _ => mkGoal target)

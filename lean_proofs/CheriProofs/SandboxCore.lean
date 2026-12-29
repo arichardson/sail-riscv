@@ -1009,7 +1009,6 @@ theorem execute_sentryJump_full_or_sentry (SandboxPAddr : BitVec 64 → Prop)
     | _ => exact Bool.noConfusion hns
   | _ => exact Bool.noConfusion hns
 
-set_option maxHeartbeats 2000000 in
 private theorem execute_all_non_priv_non_capmem_no_sentry (SandboxPAddr : BitVec 64 → Prop)
     (Auth : AuthoritySet) (s0 : State)
     (htag : TagRamContract) (hplat : PlatformExterns)
@@ -1025,7 +1024,9 @@ private theorem execute_all_non_priv_non_capmem_no_sentry (SandboxPAddr : BitVec
   all_goals first
     | exact execute_YPERMC_inv (UnprivCapInv.fullUnprivOn SandboxPAddr Auth s0 htag) (fun c1 c2 hc2 hm =>
         ⟨Auth.downward c1 c2 hc2.1 (hm.authorityLe (Auth.wellFormed c2 hc2.1) (Auth.hasBounds c2 hc2.1)), hm.preservesCanonical hc2.2⟩) _ _ _
-    | simp_all [isPrivInstr, isSentryJumpInstr, isCapMemInstr]
+    | exact Bool.noConfusion hNotPriv
+    | exact Bool.noConfusion hns
+    | exact Bool.noConfusion hcm
 
 /-- All 22 pure capability-register CHERI instructions preserve `CtrlRegsEq`, `TlbEq`,
     `MemTagsEq`, and `utidc`. -/

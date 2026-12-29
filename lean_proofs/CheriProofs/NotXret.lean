@@ -108,6 +108,22 @@ theorem PostSail.cond_ctx {α : Type} {P : α → Prop} {b : Bool} {t e : SailM 
   · exact he rfl
   · exact ht rfl
 
+theorem PostSail.option_casesOn {α β : Type} {P : β → Prop}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (hn : PostSail P n) (hs : ∀ a, PostSail P (s a)) :
+    PostSail P (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a
+
+theorem PostSail.option_casesOn_spec {α β : Type} {Q : Option α → Prop} {P : β → Prop}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (ho : Q o) (hn : PostSail P n) (hs : ∀ a, Q (some a) → PostSail P (s a)) :
+    PostSail P (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a ho
+
 theorem PostSail.internal_error {α : Type} {P : α → Prop} (f : String) (l : Int) (msg : String) :
     PostSail P (LeanRV64D.Functions.internal_error f l msg : SailM α) :=
   fun _ _ _ h => False.elim (internal_error_not_ok h)

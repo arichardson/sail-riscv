@@ -62,29 +62,48 @@ check_rejected() {
 }
 
 echo "=== [4/4] Verifying Lean rejects negative bug-injection proofs at exact bug sites ==="
-check_rejected "tests/negative/TestJalrBugRejected.lean" \
-  "setCapAddrChecked" \
-  "JALR setCapAddr vs setCapAddrChecked bug"
+NEG_TESTS=(
+  "tests/negative/TestJalrBugRejected.lean|setCapAddrChecked|JALR setCapAddr vs setCapAddrChecked bug|"
+  "tests/negative/TestCapMonotonicityBugRejected.lean|REFUSED forbidden capability-sensitive function.*wY_bits|NonCapAuto rejecting wY_bits capability leak in ITYPE|"
+  "tests/negative/TestNoMalformedTagBugRejected.lean|bitsToCap true|YHIW bitsToCap true vs false well-formedness bug|"
+  "tests/negative/TestAsrBugRejected.lean|exception_handler.*CTL_MRET|MRET missing ext_check_system_priv (ASR) check|"
+  "tests/negative/TestTvecBugRejected.lean|tvec_y_vector_range_check|set_mtvec_y missing tvec_y_vector_range_check|"
+  "tests/negative/TestSealedCapBugRejected.lean|unsolved goals|setCapAddrChecked missing capIsSealed guard allows modifying sealed cap|addr = address"
+)
 
-check_rejected "tests/negative/TestCapMonotonicityBugRejected.lean" \
-  "REFUSED forbidden capability-sensitive function.*wY_bits" \
-  "NonCapAuto rejecting wY_bits capability leak in ITYPE"
+JOBS="$(nproc 2>/dev/null || echo 2)"
+TMP_OUT_DIR="$(mktemp -d /tmp/cheri_neg_out.XXXXXX)"
+trap 'rm -rf "$TMP_OUT_DIR"' EXIT
+FAILED=0
+PIDS=()
+OUTS=()
+running=0
+idx=0
+for spec in "${NEG_TESTS[@]}"; do
+  IFS='|' read -r file pattern desc pattern2 <<< "$spec"
+  out="$TMP_OUT_DIR/$idx.out"
+  OUTS+=("$out")
+  idx=$((idx + 1))
+  (
+    check_rejected "$file" "$pattern" "$desc" "$pattern2"
+  ) >"$out" 2>&1 &
+  PIDS+=("$!")
+  running=$((running + 1))
+  if (( running >= JOBS )); then
+    wait "${PIDS[0]}" || FAILED=1
+    PIDS=("${PIDS[@]:1}")
+    running=$((running - 1))
+  fi
+done
 
-check_rejected "tests/negative/TestNoMalformedTagBugRejected.lean" \
-  "bitsToCap true" \
-  "YHIW bitsToCap true vs false well-formedness bug"
-
-check_rejected "tests/negative/TestAsrBugRejected.lean" \
-  "exception_handler.*CTL_MRET" \
-  "MRET missing ext_check_system_priv (ASR) check"
-
-check_rejected "tests/negative/TestTvecBugRejected.lean" \
-  "tvec_y_vector_range_check" \
-  "set_mtvec_y missing tvec_y_vector_range_check"
-
-check_rejected "tests/negative/TestSealedCapBugRejected.lean" \
-  "unsolved goals" \
-  "setCapAddrChecked missing capIsSealed guard allows modifying sealed cap" \
-  "addr = address"
+for pid in "${PIDS[@]}"; do
+  wait "$pid" || FAILED=1
+done
+for out in "${OUTS[@]}"; do
+  cat "$out"
+done
+if (( FAILED != 0 )); then
+  exit 1
+fi
 
 echo "=== ALL CHERI PROOF REGRESSION TESTS PASSED ==="

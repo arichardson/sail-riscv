@@ -89,6 +89,14 @@ theorem PureCtrlRel.cond_ctx {α : Type} {b : Bool} {t e : SailM α}
     PureCtrlRel (cond b t e) :=
   RelM.cond_ctx ht he
 
+theorem PureCtrlRel.option_casesOn {α β : Type}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (hn : PureCtrlRel n) (hs : ∀ a, PureCtrlRel (s a)) :
+    PureCtrlRel (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a
+
 theorem PureCtrlRel.seqRight {α β : Type} {m1 : SailM α} {m2 : SailM β}
     (h1 : PureCtrlRel m1) (h2 : PureCtrlRel m2) : PureCtrlRel (m1 *> m2) :=
   RelM.seqRight (R := PureCtrlStep) (fun _ _ _ => PureCtrlStep.trans) h1 h2

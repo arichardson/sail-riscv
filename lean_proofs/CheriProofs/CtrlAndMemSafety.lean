@@ -735,6 +735,32 @@ private partial def proveDecodeValidWidth (e : Expr) (isOpt : Bool)
               pure none
           else
             pure none
+        -- O(1) non-dependent `Option.casesOn` fast path for `SailM` decoders
+        if indName == ``Option && args.size == 5 then
+          if let .lam _ _ mBody _ := args[motiveIdx]! then
+            if !mBody.hasLooseBVars && mBody.getAppFn.isConstOf ``LeanRV64D.SailM then
+              let dom := args[0]!
+              let noneBr := args[3]!
+              let someFn := args[4]!
+              let hn ← proveDecodeValidWidth noneBr isOpt optVars instVars
+              if let some ho := optHyp? then
+                let hs ← withLocalDeclD `a dom fun a => do
+                  let hOptSomeTy ← mkAppM ``OptValidMemWidthInstr #[← mkAppOptM ``Option.some #[some dom, some a]]
+                  withLocalDeclD `_hopt hOptSomeTy fun hopt => do
+                    let instVars' := if dom.consumeMData.isConstOf ``LeanRV64D.instruction
+                                     then instVars.insert a.fvarId! hopt else instVars
+                    let pb ← proveDecodeValidWidth (mkApp someFn a).headBeta isOpt optVars instVars'
+                    mkLambdaFVars #[a, hopt] pb
+                return ← mkAppOptM ``PostSail.option_casesOn_spec
+                  #[some dom, none, some (mkConst ``OptValidMemWidthInstr), some (mkConst predConst),
+                    some major, some noneBr, some someFn, some ho, some hn, some hs]
+              else
+                let hs ← withLocalDeclD `a dom fun a => do
+                  let pb ← proveDecodeValidWidth (mkApp someFn a).headBeta isOpt optVars instVars
+                  mkLambdaFVars #[a] pb
+                return ← mkAppOptM ``PostSail.option_casesOn
+                  #[some dom, none, some (mkConst predConst),
+                    some major, some noneBr, some someFn, some hn, some hs]
         if optHyp?.isNone then
           return ← SailAuto.mkCasesOnProof "decode_valid_width" c fn.constLevels! indVal args false {}
             (fun target _ => mkGoal target)

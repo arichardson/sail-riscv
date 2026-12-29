@@ -100,7 +100,11 @@ theorem cheri_registers_enabled_spec (s : State) (dbg : Bool)
     sail_run_simp; simp only [hsenv]; rfl
   have hacc1 : ∀ b : BitVec 1, (BitVec.access b 0 == 1#1) = (b == 1#1) := by
     intro b
-    have hcases : b = 0#1 ∨ b = 1#1 := by bv_decide
+    have hcases : b = 0#1 ∨ b = 1#1 := by
+      have := b.isLt
+      rcases (show b.toNat = 0 ∨ b.toNat = 1 by omega) with h | h
+      · exact Or.inl (BitVec.eq_of_toNat_eq h)
+      · exact Or.inr (BitVec.eq_of_toNat_eq h)
     rcases hcases with rfl | rfl <;> rfl
   unfold cheri_registers_enabled
   rw [esm_bind_ok hrm_dbg]
@@ -215,15 +219,21 @@ theorem legalize_misa_blocks_disable_Y (m v : BitVec 64) (s : State) (npc : BitV
 
 private theorem get_update_MEnvcfg_Y (x : BitVec 64) (y : BitVec 1) :
     _get_MEnvcfg_Y (_update_MEnvcfg_Y x y) = y := by
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  have hk0 : k = 0 := by omega
+  subst hk0
   unfold _get_MEnvcfg_Y _update_MEnvcfg_Y Sail.BitVec.extractLsb
     Sail.BitVec.updateSubrange Sail.BitVec.updateSubrange'
-  bv_decide
+  simp
 
 private theorem get_update_SEnvcfg_Y (x : BitVec 64) (y : BitVec 1) :
     _get_SEnvcfg_Y (_update_SEnvcfg_Y x y) = y := by
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  have hk0 : k = 0 := by omega
+  subst hk0
   unfold _get_SEnvcfg_Y _update_SEnvcfg_Y Sail.BitVec.extractLsb
     Sail.BitVec.updateSubrange Sail.BitVec.updateSubrange'
-  bv_decide
+  simp
 
 /-- **Exact `Y` Bit Behavior of `legalize_menvcfg`**:
     `legalize_menvcfg o v` sets `menvcfg.Y` to `v.Y` if `currentlyEnabled Ext_Y = true`,
@@ -357,20 +367,46 @@ private theorem enc_dec_EncMetadata (m : BitVec 64) :
   simp only [Nat.reduceSub, Nat.reduceAdd]
   bv_decide
 
+private theorem bv_extract_append_hi {m n : Nat} (a : BitVec m) (b : BitVec n) :
+    BitVec.extractLsb' n m (BitVec.append a b) = a := by
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  simp [BitVec.getLsbD_append, hk]
+
+private theorem bv_extract_append_lo {m n : Nat} (a : BitVec m) (b : BitVec n) :
+    BitVec.extractLsb' 0 n (BitVec.append a b) = b := by
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  simp [BitVec.getLsbD_append, hk]
+
+private theorem bv_extract_append3_mid {p m n : Nat} (c : BitVec p) (a : BitVec m) (b : BitVec n) :
+    BitVec.extractLsb' n m (BitVec.append c (BitVec.append a b)) = a := by
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  have h1 : n + k < m + n := by omega
+  have h2 : ¬ (n + k < n) := by omega
+  have h3 : BitVec.append c (BitVec.append a b) = (c ++ (a ++ b)) := rfl
+  rw [h3, BitVec.getLsbD_extractLsb']
+  simp only [hk, decide_true, Bool.true_and, BitVec.getLsbD_append, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left]
+
+private theorem bv_extract_append3_lo {p m n : Nat} (c : BitVec p) (a : BitVec m) (b : BitVec n) :
+    BitVec.extractLsb' 0 n (BitVec.append c (BitVec.append a b)) = b := by
+  apply BitVec.eq_of_getLsbD_eq; intro k hk
+  have h1 : k < m + n := by omega
+  have h3 : BitVec.append c (BitVec.append a b) = (c ++ (a ++ b)) := rfl
+  rw [h3, BitVec.getLsbD_extractLsb']
+  simp only [hk, decide_true, Bool.true_and, Nat.zero_add, BitVec.getLsbD_append, h1, ↓reduceIte]
+
 private theorem extract_meta_roundtrip (tm : BitVec 9) (bm : BitVec 11) (tl bl te be : BitVec 3) :
     (∀ top2 : BitVec 2, Sail.BitVec.extractLsb (top2 +++ (tm +++ tl)) (Functions.cap_mantissa_width -i 3) Functions.cap_xe_width = tm) ∧
     Sail.BitVec.extractLsb (bm +++ bl) (Functions.cap_mantissa_width -i 1) Functions.cap_xe_width = bm ∧
     (∀ top2 : BitVec 2, Sail.BitVec.extractLsb (top2 +++ (tm +++ tl)) (Functions.cap_xe_width -i 1) 0 = tl) ∧
     Sail.BitVec.extractLsb (bm +++ bl) (Functions.cap_xe_width -i 1) 0 = bl ∧
     Sail.BitVec.extractLsb (te +++ be) ((Functions.cap_xe_width *i 2) -i 1) Functions.cap_xe_width = te ∧
-    Sail.BitVec.extractLsb (te +++ be) (Functions.cap_xe_width -i 1) 0 = be := by
-  refine ⟨fun top2 => ?_, ?_, fun top2 => ?_, ?_, ?_, ?_⟩
-  · change BitVec.extractLsb' 3 9 (BitVec.append top2 (BitVec.append tm tl)) = tm; bv_decide
-  · change BitVec.extractLsb' 3 11 (BitVec.append bm bl) = bm; bv_decide
-  · change BitVec.extractLsb' 0 3 (BitVec.append top2 (BitVec.append tm tl)) = tl; bv_decide
-  · change BitVec.extractLsb' 0 3 (BitVec.append bm bl) = bl; bv_decide
-  · change BitVec.extractLsb' 3 3 (BitVec.append te be) = te; bv_decide
-  · change BitVec.extractLsb' 0 3 (BitVec.append te be) = be; bv_decide
+    Sail.BitVec.extractLsb (te +++ be) (Functions.cap_xe_width -i 1) 0 = be :=
+  ⟨fun top2 => bv_extract_append3_mid top2 tm tl,
+   bv_extract_append_hi bm bl,
+   fun top2 => bv_extract_append3_lo top2 tm tl,
+   bv_extract_append_lo bm bl,
+   bv_extract_append_hi te be,
+   bv_extract_append_lo te be⟩
 
 private theorem capToMetadataBits_of_decoded (tag : Bool) (meta' : EncMetadata) (addr : BitVec 64)
     (hle : meta'.LE = Functions.zeros (n := 0)) :
@@ -430,10 +466,10 @@ private theorem capToMetadataBits_of_decoded (tag : Bool) (meta' : EncMetadata) 
 theorem capToMetadataBits_bitsToCap_roundtrip (tag : Bool) (hi lo : BitVec 64) :
     capToMetadataBits (bitsToCap tag (hi +++ lo)) = hi ∧
     (bitsToCap tag (hi +++ lo)).address = lo := by
-  have hhi : Sail.BitVec.extractLsb (hi +++ lo) ((Functions.xlen *i 2) -i 1) Functions.xlen = hi := by
-    change BitVec.extractLsb' 64 64 (BitVec.append hi lo) = hi; bv_decide
-  have hlo : Sail.BitVec.extractLsb (hi +++ lo) (Functions.xlen -i 1) 0 = lo := by
-    change BitVec.extractLsb' 0 64 (BitVec.append hi lo) = lo; bv_decide
+  have hhi : Sail.BitVec.extractLsb (hi +++ lo) ((Functions.xlen *i 2) -i 1) Functions.xlen = hi :=
+    bv_extract_append_hi hi lo
+  have hlo : Sail.BitVec.extractLsb (hi +++ lo) (Functions.xlen -i 1) 0 = lo :=
+    bv_extract_append_lo hi lo
   constructor
   · unfold bitsToCap
     rw [hhi]
