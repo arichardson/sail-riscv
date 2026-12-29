@@ -36,5 +36,6 @@ roots = [
   "TestBoundsAndArithExact",
   "TestCheriExceptions",
   "TestVmemCapLoadStorePmp",
+  "TestCheriExactSpecsAndTotality",
   "TestAxiomsAndStatements",
 ]

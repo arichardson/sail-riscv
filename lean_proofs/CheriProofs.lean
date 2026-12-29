@@ -46,3 +46,4 @@ import CheriProofs.DebugAndDisableY
 import CheriProofs.BoundsAndArithExact
 import CheriProofs.CheriExceptions
 import CheriProofs.VmemCapLoadStorePmp
+import CheriProofs.CheriExactSpecsAndTotality

@@ -153,7 +153,22 @@ private def headlineTheorems : List Name := [
   ``pmaCheck_rejects_untaggable_or_unmapped,
   ``phys_access_check_propagates_fault,
   ``mem_read_cap_err_of_phys_access_fault,
-  ``mem_write_cap_err_of_phys_access_fault
+  ``mem_write_cap_err_of_phys_access_fault,
+  ``execute_YBASER_spec,
+  ``execute_YTOPR_spec,
+  ``execute_YLENR_spec,
+  ``execute_YTAGR_spec,
+  ``execute_YTYPER_spec,
+  ``execute_YPERMR_spec,
+  ``execute_YMODER_spec,
+  ``execute_YHIR_spec,
+  ``execute_YEQ_spec,
+  ``execute_YMV_spec,
+  ``execute_C_YMV_spec,
+  ``execute_YSEALE_spec,
+  ``execute_YHIW_untagged_spec,
+  ``execute_YMODESW_spec,
+  ``cheri_reg_insts_total
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -2378,6 +2393,165 @@ example :
       (mem_write_cap addr pbmt cap aq rl con).run s = .ok r s' →
       ∃ e', r = .Err e' :=
   mem_write_cap_err_of_phys_access_fault
+
+-- `CheriExactSpecsAndTotality` headline theorems
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State)
+      (rs1_cap : Capability) (bopt : Option (BitVec 64 × BitVec 65)),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      ∀ (hb : (getCapBoundsBits rs1_cap).run s = .ok bopt s),
+        (execute_YBASER rd rs1).run s = .ok RETIRE_SUCCESS s' →
+        (wX_bits rd (match bopt, hb with | none, _ => 0#64 | some (base, _), _ => base)).run s = .ok () s' :=
+  execute_YBASER_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State)
+      (rs1_cap : Capability) (bopt : Option (Nat × Nat)),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      ∀ (hb : (getCapBounds rs1_cap).run s = .ok bopt s),
+        (execute_YTOPR rd rs1).run s = .ok RETIRE_SUCCESS s' →
+        let top := match bopt, hb with | none, _ => 0 | some (_, t), _ => t
+        (wX_bits rd (to_bits (l := Functions.xlen) (if top >b cap_max_addr.toNat then cap_max_addr.toNat else top))).run s =
+          .ok () s' :=
+  execute_YTOPR_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State)
+      (rs1_cap : Capability) (len : Nat),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (getCapLength rs1_cap).run s = .ok len s →
+      (execute_YLENR rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd (to_bits (l := Functions.xlen) (if len >b cap_max_addr then cap_max_addr else len))).run s =
+        .ok () s' :=
+  execute_YLENR_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State) (rs1_cap : Capability),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (execute_YTAGR rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd (if rs1_cap.tag then 1#64 else 0#64)).run s = .ok () s' :=
+  execute_YTAGR_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State) (rs1_cap : Capability),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (execute_YTYPER rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd (if rs1_cap.sealed then 1#64 else 0#64)).run s = .ok () s' :=
+  execute_YTYPER_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State)
+      (rs1_cap : Capability) (perms : BitVec 64),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (getCapPermsLegalized rs1_cap).run s = .ok perms s →
+      (execute_YPERMR rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd perms).run s = .ok () s' :=
+  execute_YPERMR_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State)
+      (rs1_cap : Capability) (m : PointerMode),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (getCapMode rs1_cap).run s = .ok m s →
+      (execute_YMODER rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd (zero_extend (m := 64) (pointer_mode_encdec_forwards m))).run s = .ok () s' :=
+  execute_YMODER_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State) (rs1_cap : Capability),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (execute_YHIR rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd (capToMetadataBits rs1_cap)).run s = .ok () s' :=
+  execute_YHIR_spec
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State) (rs1_cap rs2_cap : Capability),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (rY_bits rs2).run s = .ok rs2_cap s →
+      (execute_YEQ rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' →
+      (wX_bits rd (if (rs1_cap == rs2_cap) then 1#64 else 0#64)).run s = .ok () s' :=
+  execute_YEQ_spec
+
+example :
+    ∀ (rd rs1 : regidx) (s s' : State) (rs1_cap : Capability),
+      (rY_bits rs1).run s = .ok rs1_cap s →
+      (execute_YMV rd rs1).run s = .ok RETIRE_SUCCESS s' →
+      (wY_bits rd rs1_cap).run s = .ok () s' ∧
+      (rd ≠ .Regidx 0#5 → (rY_bits rd).run s' = .ok rs1_cap s') :=
+  execute_YMV_spec
+
+example :
+    ∀ (rd rs2 : regidx) (s s' : State) (rs2_cap : Capability),
+      (rY_bits rs2).run s = .ok rs2_cap s →
+      (execute_C_YMV rd rs2).run s = .ok RETIRE_SUCCESS s' →
+      (wY_bits rd rs2_cap).run s = .ok () s' ∧
+      (rd ≠ .Regidx 0#5 → (rY_bits rd).run s' = .ok rs2_cap s') :=
+  execute_C_YMV_spec
+
+example :
+    ∀ (rd rs2 : regidx) (s s' : State) (rs2_cap : Capability),
+      (rY_bits rs2).run s = .ok rs2_cap s →
+      (execute_YSEALE rd rs2).run s = .ok RETIRE_SUCCESS s' →
+      let cond := capIsSealed rs2_cap || (Functions.not sys_cheri_minimal_integrity_checks && capIsMalformed rs2_cap)
+      let out := sealCap (clearTagIf rs2_cap cond)
+      (wY_bits rd out).run s = .ok () s' ∧
+      out.sealed = true ∧
+      (out.tag = true ↔
+        rs2_cap.tag = true ∧ capIsSealed rs2_cap = false ∧
+        (sys_cheri_minimal_integrity_checks = true ∨ capIsMalformed rs2_cap = false)) :=
+  execute_YSEALE_spec
+
+example :
+    ∀ (rd rs1 rs2 : regidx) (s s' : State) (lo hi : BitVec 64),
+      (rX_bits rs1).run s = .ok lo s →
+      (rX_bits rs2).run s = .ok hi s →
+      (execute_YHIW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' →
+      let out := bitsToCap false (hi +++ lo)
+      (wY_bits rd out).run s = .ok () s' ∧ out.tag = false :=
+  execute_YHIW_untagged_spec
+
+example :
+    ∀ (mode : PointerMode) (s s' : State)
+      (pcc pcc' : Capability) (curMode : PointerMode),
+      s.regs.get? Register.PCC = some pcc →
+      (getCapMode pcc).run s = .ok curMode s →
+      (setCapMode pcc mode).run s = .ok pcc' s →
+      (execute_YMODESW mode).run s = .ok RETIRE_SUCCESS s' →
+      (curMode ≠ mode → (set_next_pcc pcc').run s = .ok () s') ∧
+      (curMode = mode → s' = s) :=
+  execute_YMODESW_spec
+
+example :
+    ∀ (s : State),
+      AllRegsPresent s → StateCanonical s →
+      (∀ rd rs1, ∃ s', (execute_YTYPER rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YTOPR rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YTAGR rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YSS rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs2, ∃ s', (execute_YSEALE rd rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YPERMR rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YPERMC rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YMV rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs2, ∃ s', (execute_C_YMV rd rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YMODEW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ mode, ∃ s', (execute_YMODESW mode).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YMODER rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YLENR rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YHIW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YHIR rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YEQ rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 imm, ∃ s', (execute_YBNDSWI rd rs1 imm).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YBNDSW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YBNDSRW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YBLD rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YBASER rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1, ∃ s', (execute_YAMASK rd rs1).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YADDRW rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 imm, ∃ s', (execute_YADDI rd rs1 imm).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YADD rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
+      (∀ rd rs1 rs2, ∃ s', (execute_YUNSEALS rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') :=
+  cheri_reg_insts_total
 
 end StatementPinning
 
