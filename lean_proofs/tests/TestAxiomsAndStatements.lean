@@ -168,7 +168,14 @@ private def headlineTheorems : List Name := [
   ``execute_YSEALE_spec,
   ``execute_YHIW_untagged_spec,
   ``execute_YMODESW_spec,
-  ``cheri_reg_insts_total
+  ``cheri_reg_insts_total,
+  ``fetch_nonInterf,
+  ``execute_all_nonInterf,
+  ``try_step_sandbox_confidentiality,
+  ``user_sandbox_confidentiality_until_exit,
+  ``supervisor_sandbox_confidentiality_until_exit,
+  ``user_sandbox_confidentiality_with_handlers,
+  ``user_sandbox_bare_confidentiality
 ]
 
 private def forbiddenSailExterns : List Name := [
@@ -2552,6 +2559,121 @@ example :
       (∀ rd rs1 rs2, ∃ s', (execute_YADD rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') ∧
       (∀ rd rs1 rs2, ∃ s', (execute_YUNSEALS rd rs1 rs2).run s = .ok RETIRE_SUCCESS s' ∧ AllRegsPresent s' ∧ StateCanonical s') :=
   cheri_reg_insts_total
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : ConfCtx SandboxVAddr SandboxPAddr SecretPAddr Auth s0)
+      (s1 s2 : State) (fr : FetchResult) (s1' : State),
+      CoreSandboxInv Auth SandboxPAddr s0 s1 →
+      LowEq SecretPAddr s1 s2 →
+      (fetch ()).run s1 = .ok fr s1' →
+      s1' = s1 ∧ (fetch ()).run s2 = .ok fr s2 :=
+  fetch_nonInterf
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : ConfCtx SandboxVAddr SandboxPAddr SecretPAddr Auth s0)
+      (inst : instruction)
+      (hvalid : ValidMemWidthInstr inst)
+      (hload : ValidLoadWidthInstr inst),
+      SafeNonInterf (CoreSandboxInv Auth SandboxPAddr s0) SecretPAddr (execute inst) :=
+  execute_all_nonInterf
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : ConfCtx SandboxVAddr SandboxPAddr SecretPAddr Auth s0)
+      (step_no : Nat) (exit_wait : Bool) (s1 s2 : State) (b : Bool) (s1' : State),
+      CoreSandboxInv Auth SandboxPAddr s0 s1 →
+      LowEq SecretPAddr s1 s2 →
+      (try_step step_no exit_wait).run s1 = .ok b s1' →
+      ∃ s2', (try_step step_no exit_wait).run s2 = .ok b s2' ∧ LowEq SecretPAddr s1' s2' :=
+  try_step_sandbox_confidentiality
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : ConfCtx SandboxVAddr SandboxPAddr SecretPAddr Auth s0)
+      {sched : List (Nat × Bool × Bool)} {s1 s2 s1' : State},
+      UserSandboxInv Auth SandboxPAddr s0 s1 →
+      LowEq SecretPAddr s1 s2 →
+      TryStepRun sched s1 s1' →
+      (UserSandboxInv Auth SandboxPAddr s0 s1' ∧
+        ∃ s2', TryStepRun sched s2 s2' ∧ LowEq SecretPAddr s1' s2') ∨
+      ∃ sched1 sched2 s1_prev s1_exit s2_exit,
+        sched = sched1 ++ sched2 ∧
+        UserSandboxInv Auth SandboxPAddr s0 s1_prev ∧
+        (SentryEntryStateOn SandboxPAddr Auth s1_prev s1_exit ∨
+         TrapEntryStateOn SandboxPAddr Auth s0 s1_exit) ∧
+        TryStepRun sched1 s1 s1_exit ∧
+        TryStepRun sched1 s2 s2_exit ∧
+        LowEq SecretPAddr s1_exit s2_exit ∧
+        TryStepRun sched2 s1_exit s1' :=
+  user_sandbox_confidentiality_until_exit
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : ConfCtx SandboxVAddr SandboxPAddr SecretPAddr Auth s0)
+      (hno_asr : AuthHasNoASR Auth)
+      {sched : List (Nat × Bool × Bool)} {s1 s2 s1' : State},
+      SupervisorSandboxInv Auth SandboxPAddr s0 s1 →
+      LowEq SecretPAddr s1 s2 →
+      TryStepRun sched s1 s1' →
+      (SupervisorSandboxInv Auth SandboxPAddr s0 s1' ∧
+        ∃ s2', TryStepRun sched s2 s2' ∧ LowEq SecretPAddr s1' s2') ∨
+      ∃ sched1 sched2 s1_prev s1_exit s2_exit,
+        sched = sched1 ++ sched2 ∧
+        SupervisorSandboxInv Auth SandboxPAddr s0 s1_prev ∧
+        (SentryEntryStateOn SandboxPAddr Auth s1_prev s1_exit ∨
+         (TrapEntryStateOn SandboxPAddr Auth s0 s1_exit ∧
+          s1_exit.regs.get? Register.utidc = s1_prev.regs.get? Register.utidc)) ∧
+        TryStepRun sched1 s1 s1_exit ∧
+        TryStepRun sched1 s2 s2_exit ∧
+        LowEq SecretPAddr s1_exit s2_exit ∧
+        TryStepRun sched2 s1_exit s1' :=
+  supervisor_sandbox_confidentiality_until_exit
+
+example :
+    ∀ {SandboxVAddr SandboxPAddr SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+      (ctx : ConfCtx SandboxVAddr SandboxPAddr SecretPAddr Auth s0)
+      (calleeRel trapRel : State → State → Prop),
+      UserSentryCalleeContract Auth SandboxPAddr s0 calleeRel →
+      UserTrapHandlerContract Auth SandboxPAddr s0 trapRel →
+      LowEqRelProp SecretPAddr calleeRel →
+      LowEqRelProp SecretPAddr trapRel →
+      ∀ {evs : List HandlerEvent} {s1 s2 s1' : State},
+        UserSandboxInv Auth SandboxPAddr s0 s1 →
+        LowEq SecretPAddr s1 s2 →
+        HandlerTrace Auth SandboxPAddr s0 calleeRel trapRel evs s1 s1' →
+        UserSandboxInv Auth SandboxPAddr s0 s1' ∧
+        ∃ s2', HandlerRun calleeRel trapRel evs s2 s2' ∧ LowEq SecretPAddr s1' s2' :=
+  user_sandbox_confidentiality_with_handlers
+
+example :
+    ∀ {R SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State},
+      Functions.plat_enable_dirty_update = false →
+      TagRamContract → PlatformExterns →
+      GranuleClosed R →
+      (∀ p, (translationMode p).run s0 = .ok .Bare s0) →
+      AuthBoundedToVAddr Auth R →
+      AuthWriteBoundedToVAddr Auth R →
+      AuthReadFetchBoundedToVAddr Auth R →
+      DisjointPAddr R SecretPAddr →
+      ExternNonInterf SecretPAddr →
+      ∀ {sched : List (Nat × Bool × Bool)} {s1 s2 s1' : State},
+        UserSandboxInv Auth R s0 s1 →
+        LowEq SecretPAddr s1 s2 →
+        TryStepRun sched s1 s1' →
+        (UserSandboxInv Auth R s0 s1' ∧
+          ∃ s2', TryStepRun sched s2 s2' ∧ LowEq SecretPAddr s1' s2') ∨
+        ∃ sched1 sched2 s1_prev s1_exit s2_exit,
+          sched = sched1 ++ sched2 ∧
+          UserSandboxInv Auth R s0 s1_prev ∧
+          (SentryEntryStateOn R Auth s1_prev s1_exit ∨
+           TrapEntryStateOn R Auth s0 s1_exit) ∧
+          TryStepRun sched1 s1 s1_exit ∧
+          TryStepRun sched1 s2 s2_exit ∧
+          LowEq SecretPAddr s1_exit s2_exit ∧
+          TryStepRun sched2 s1_exit s1' :=
+  user_sandbox_bare_confidentiality
 
 end StatementPinning
 
