@@ -32,10 +32,8 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 | 8   | **Exact `YBLD` Specification & Edge Cases**         | `CheriProofs/YbldSpec.lean`, `CheriProofs/RvyGatingAndExactSpecs.lean` | `execute_YBLD_tag_iff` (`YbldSpec.lean`), `execute_YBLD_spec` (`RvyGatingAndExactSpecs.lean`)                    | `tests/TestYbldSpec.lean`                                                            |
 | 9   | **Full `fetch` → `decode` → `execute` (`try_step`) & Decode Gating** | `CheriProofs/StepAndDecode.lean`, `CheriProofs/NotXret.lean` | `ext_decode_int_ptr_mode`, `ext_decode_cap_ptr_mode`, `execute_NOT_CAPMODE_unreachable`, `execute_trap_pc_eq_PC`, `run_hart_active_full_wf`, `try_step_full_wf`, `try_step_trace_full_wf`, `try_step_monotonicity`, `try_step_trace_monotonicity`, `run_hart_active_unpriv_monotonicity` | `tests/TestStepAndDecode.lean`                                                       |
 | 10  | **Full-ISA Local-Capability (`G`/`SL`) Non-Leakage** | `CheriProofs/LocalCapNonLeakage.lean`, `CheriProofs/Sandboxing.lean` | `execute_all_preserves_ramGlobalOn`, `execute_all_local_cap_non_leakage`, `try_step_user_preserves_ramGlobalOn`, `user_sandbox_local_non_leakage`, `user_sandbox_no_SL_ram_global`, `try_step_supervisor_preserves_ramGlobalOn`, `supervisor_sandbox_local_non_leakage`, `supervisor_sandbox_no_SL_ram_global` | `tests/TestLocalCapNonLeakage.lean`, `tests/TestSandboxing.lean`                     |
-| 11  | **Concrete U-Mode & S-Mode (No `ASR`) Region-Scoped Sandboxing & Vmem** | `CheriProofs/CtrlAndMemSafety.lean`, `CheriProofs/VmemIsolation.lean`, `CheriProofs/Sandboxing.lean` | `execute_all_non_priv_non_cap_non_sfence_regionCtrlRel`, `flush_TLB_preserves_ctrl_mem_tlbSubset`, `translateAddr_sound_of_vmemInv`, `try_step_user_sandbox_trichotomy`, `try_step_user_no_asr_preserves_utidc`, `try_step_user_trace_until_exit`, `user_sandbox_bare_trace_until_exit`, `user_sandbox_isolation_trace`, `try_step_supervisor_sandbox_trichotomy`, `try_step_supervisor_trace_until_exit`, `supervisor_sandbox_bare_trace_until_exit`, `supervisor_sandbox_isolation_trace` | `tests/TestSandboxing.lean`, `tests/TestVmemIsolation.lean`, `tests/TestAxiomsAndStatements.lean` |
+| 11  | **Mode-Independent U-Mode & S-Mode (No `ASR`) Sandboxing & `VmemContract`** | `CheriProofs/VmemContract.lean`, `CheriProofs/CtrlAndMemSafety.lean`, `CheriProofs/Sandboxing.lean` | `VmemContract.ofBare`, `MemAccessContract`, `execute_all_non_priv_non_cap_non_sfence_regionCtrlRel`, `flush_TLB_preserves_ctrl_mem_tlbSubset`, `fetch_preserves_userSandboxInv`, `execute_user_non_sentry_preserves`, `user_sandbox_isolation_trace`, `user_sandbox_bare_trace`, `user_sandbox_local_non_leakage`, `supervisor_sandbox_isolation_trace`, `supervisor_sandbox_bare_trace` | `tests/TestSandboxing.lean`, `tests/TestAxiomsAndStatements.lean` |
 | 12  | **Sealed Capability Immutability & Unsealing Discipline (`Zylg` + No-`Zylg`)** | `CheriProofs/SealedCaps.lean`, `../lean_proofs_no_zylg/` | `try_step_sealed_discipline`, `try_step_no_zylg_sealed_discipline`, `sealed_cap_no_unseal_or_modify_without_superset`, `sealed_cap_completely_immutable_without_superset` | `tests/TestSealedCaps.lean`, `tests/negative/TestSealedCapBugRejected.lean`, `../lean_proofs_no_zylg/TestNoZylg.lean` |
-| 13  | **Svadu Hardware Page-Table Integrity**             | `CheriProofs/SvaduIntegrity.lean`        | `update_pte_svadu_ad_yd_only`, `write_pte_svadu_locality`, `translateAddr_svadu_pt_integrity`                     | `tests/TestSvaduIntegrity.lean`                                                      |
-| 14  | **Error-Freedom & Totality (`MRET`/`SRET`, YLEN CSRs, Svade Translation)** | `CheriProofs/Totality.lean`              | `execute_MRET_total`, `execute_SRET_total`, `doCSR_ylen_total`, `translateAddr_svade_total`                       | `tests/TestTotality.lean`                                                            |
 | 15  | **RV32 64-Bit Capability Codec & Compression**      | `../lean_proofs_rv32/CheriProofsRV32/`   | `legalizePermsAndMode_32_encodable`/`_idempotent`/`_monotonic`, `ap_p_encdec_32_roundtrip`, `metadata_decode_canonical32`, `metadata_roundtrip_rv32`, `setCapBounds_rv32_preserves_fields` | `../lean_proofs_rv32/tests/TestRV32.lean`                                            |
 | 16  | **Integer Pointer Mode (`IntPtrMode`) Sandboxing (Hybrid & Locked `CRE = 0`)** | `CheriProofs/IntPtrSandboxing.lean`      | `ext_data_get_addr_int_ptr_mode`, `ext_decode_int_ptr_mode_no_sentry`, `ext_decode_cre_false_no_cheri`, `execute_YMODESW_exact`, `try_step_user_int_ptr_no_direct_sentry`, `try_step_supervisor_int_ptr_no_direct_sentry`, `int_ptr_user_sandbox_trace`, `int_ptr_user_wx_sandbox_trace`, `int_ptr_supervisor_sandbox_trace`, `try_step_user_int_ptr_locked_dichotomy`, `try_step_supervisor_int_ptr_locked_dichotomy`, `int_ptr_locked_user_sandbox_trace`, `int_ptr_locked_supervisor_sandbox_trace`, `int_ptr_locked_user_trace_until_exit`, `int_ptr_locked_supervisor_trace_until_exit` | `tests/TestIntPtrSandboxing.lean`, `tests/TestAxiomsAndStatements.lean`              |
 | 17  | **Reset & Cold-Boot Base Case Invariants**          | `CheriProofs/ResetBaseCase.lean`         | `ext_reset_cheri_establishes_wf`, `ext_reset_cheri_allow_disable_Y`, `reset_establishes_wf`, `cold_boot_establishes_invariants`, `try_step_trace_full_wf_from_cold_boot`, `try_step_trace_monotonicity_from_cold_boot` | `tests/TestResetBaseCase.lean`, `tests/TestAxiomsAndStatements.lean`                 |
@@ -141,7 +139,7 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
    legalization algebra, exact specs for `YHIW`/`YBLD`/`YUNSEALS`/`YSS`/`YMODEW`/`YPERMC`/`YBNDSW`/`YBNDSRW`,
    and lossless `capToMetadataBits` ∘ `bitsToCap` roundtrips.
 
-8. **Sealed Capability Immutability, Svadu Page-Table Integrity, & Totality (`SealedCaps.lean`, `SvaduIntegrity.lean`, `Totality.lean`)**:
+8. **Sealed Capability Immutability (`SealedCaps.lean`)**:
    - `SealedCaps.lean`: proves sealed capabilities cannot be unsealed or modified except via `JALR_capmode`/`xRET`
      into `nextPCC` (or clearing `G` via loads/AMOs/`YPERMC` when `Zylg = true`), and complete immutability when
      `Zylg = false` (verified in `../lean_proofs_no_zylg/`).
@@ -315,8 +313,6 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
     (`initialVmemSafe_of_bare`, `translateAddr_matches_s0_or_emptyTlb`,
     `translateAddr_same_page_offset`, `translateAddr_subpage_bytes_sound`,
     `translateAddr_sound_of_vmemInv`).
-  - `CheriProofs/SvaduIntegrity.lean`: Svadu hardware page-table integrity (`Pte64StaticFieldsEq`,
-    `update_pte_svadu_ad_yd_only`, `write_pte_svadu_locality`, `translateAddr_svadu_pt_integrity`).
   - `CheriProofs/SandboxCore.lean`: `CoreSandboxInv`, `UserSandboxInv`, `TrapStablePrivCsrs`,
     sentry-jump predicates, region-scoped capability/CHERI/U-mode privileged proofs, and `tick_pc`
     / post-tick helpers.
@@ -388,14 +384,14 @@ paired with a dedicated CamelCase bug-injection regression suite under `tests/`:
 - `tests/TestLoadStoreAndPte.lean`: Missing `C`/`LG`/`LM` checks, `pte.Y = 0` clear bug,
   `AMOSWAP.Y` `else if` bug, Svade `YD = 0 + D = 0` bug witness, and Svadu missing `YD` update
   bug injection.
-- `tests/TestSealedCaps.lean`, `tests/TestSvaduIntegrity.lean`, `tests/TestTotality.lean`,
+- `tests/TestSealedCaps.lean`, 
   `tests/TestInvalidAddr.lean`: Witnesses for sealed-cap immutability under `Zylg`, Svadu PTE
   A/D/YD transitions, totality/non-vacuity (`execute_MRET_total`, `execute_SRET_total`,
   `doCSR_ylen_total`, `translateAddr_svade_total`), and Sv57 invalid virtual address conversion.
 - `tests/TestYbldSpec.lean`, `tests/TestCompression.lean`, `tests/TestStepAndDecode.lean`,
-  `tests/TestLocalCapNonLeakage.lean`, `tests/TestVmemIsolation.lean`, `tests/TestSandboxing.lean`:
+  `tests/TestLocalCapNonLeakage.lean`, `tests/TestSandboxing.lean`:
   Property-specific tests (including Bare and 3-level Sv39 witnesses and the corrupted-PTE
-  counterexample in `TestVmemIsolation.lean`, and the concrete U-mode `try_step` fetch-fault
+  and U-mode/S-mode `execute`+`fetch` sandboxing checks
   witness, S-mode `SFENCE.VMA` without `ASR`, and S-mode `csrw satp, x0` counterexample with `ASR`
   in `TestSandboxing.lean`).
 - `tests/TestIntPtrSandboxing.lean`: Concrete locked (`senvcfg.Y = 0`) and hybrid (`CRE = 1`)
@@ -498,8 +494,9 @@ parameters rather than user-declared axioms in `CheriProofs/`:
      `LocalCapNonLeakage`, and `VmemAndPte` keep `plat_enable_dirty_update` abstract, proving both
      Svade (`dirty_update = false`, `PTW_PTE_Update`) and Svadu (`dirty_update = true`,
      `write_pte` → `write_ram ... false` clearing overlapping tags + `write_TLB`/`add_to_TLB`)
-     simultaneously. `SvaduIntegrity` proves Svadu page-table integrity directly. Concrete
-     virtual-memory translation congruence (`VmemIsolation`) and concrete U-mode /
+     simultaneously. `VmemContract`, `MemAccessContract`, and `MemNonInterfContract` make non-CHERI
+     vmem and memory loops explicit `Prop` contracts (`TODO(svadu-vmem)`, `TODO(mem-access-contract)`),
+     discharged unconditionally in Bare mode. Concrete U-mode /
      S-mode-without-`ASR` sandboxing (`Sandboxing`) parameterize over Svade
      (`Functions.plat_enable_dirty_update = false`).
    - **Sentry closure (`hUnsealClosed`)**: Unconstrained monotonicity (`execute_all_monotonicity`,

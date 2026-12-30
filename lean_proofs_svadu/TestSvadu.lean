@@ -1,15 +1,17 @@
 /-
   TestSvadu
   =========
-  Instantiates Svadu (`memory.translation.dirty_update = true`) page-table
-  integrity and PTE update theorems from `CheriProofs.SvaduIntegrity` and
-  `CheriProofs.VmemAndPte` against `build/model/svadu/Lean_RV64D`
-  (`config/rv64d_svadu.json`), discharging `hSvadu : plat_enable_dirty_update = true`
-  directly by `rfl` so non-vacuity is verified on a real Svadu-enabled model.
+  Verifies mode-independent CHERI security theorems and `VmemAndPte` Svadu
+  specifications against `build/model/svadu/Lean_RV64D`
+  (`config/rv64d_svadu.json`), confirming `plat_enable_dirty_update = true`
+  by `rfl`.
 -/
 
-import CheriProofs.SvaduIntegrity
 import CheriProofs.VmemAndPte
+import CheriProofs.Sandboxing
+import CheriProofs.IntPtrSandboxing
+import CheriProofs.SandboxConfidentiality
+import CheriProofs.MutualDistrust
 import Lean
 
 namespace CheriProofs.Tests.Svadu
@@ -23,35 +25,6 @@ open CheriProofs
 
 /-- Non-vacuity check: confirms this package compiles against the Svadu-enabled model. -/
 theorem svadu_enabled_in_model : Functions.plat_enable_dirty_update = true := rfl
-
-/-- Unconditional instantiation of `translateAddr_svadu_pt_integrity` with Svadu enabled. -/
-theorem translateAddr_svadu_pt_integrity_enabled
-    {SandboxPAddr : BitVec 64 → Prop}
-    (htag : TagRamContract) (hplat : PlatformExterns)
-    (vAddr : virtaddr) (ac : AccessType ext_access_type)
-    (s : State) (res : Result (physaddr × PBMT × ext_ptw) (ExceptionType × ext_ptw)) (s' : State)
-    (hpt : PtTreeProtected SandboxPAddr s)
-    (htlb : TlbPteProtected SandboxPAddr s)
-    (hrun : (translateAddr vAddr ac).run s = .ok res s') :
-    CapRegsEq s s' ∧ ModeRegsEq s s' ∧ CtrlRegsEq s s' ∧
-    (∀ a : BitVec 64, SandboxPAddr a → s'.mem[a.toNat]? = s.mem[a.toNat]?) ∧
-    (∀ ta : BitVec 64, (read_tag_bool ta).run s' = .ok true s' →
-      (read_tag_bool ta).run s = .ok true s) ∧
-    (∀ Auth, RamCapsBoundedOn SandboxPAddr Auth s → RamCapsBoundedOn SandboxPAddr Auth s') ∧
-    TlbPteProtected SandboxPAddr s' ∧
-    PtTreeProtected SandboxPAddr s' ∧
-    (s'.mem = s.mem ∨
-      ∃ (pte_size : Nat) (_ : pte_size = 4 ∨ pte_size = 8)
-        (pa : physaddr) (oldPte newPte : BitVec (pte_size * 8)),
-        PteOutside SandboxPAddr s pa pte_size ∧
-        (bits_of_physaddr pa).toNat % pte_size = 0 ∧
-        pte_is_ptr (Mk_PTE_Flags (Sail.BitVec.extractLsb oldPte 7 0)) = false ∧
-        PteAdYdOnlyUpdateW pte_size oldPte newPte ∧
-        (∀ a : Nat, ¬ InByteRange pa pte_size a → s'.mem[a]? = s.mem[a]?) ∧
-        (∀ i : Fin pte_size,
-          s'.mem[(bits_of_physaddr pa).toNat + i.val]? =
-            some ((newPte.cast (Nat.mul_comm pte_size 8)).extractLsb' (8 * i.val) 8))) :=
-  translateAddr_svadu_pt_integrity svadu_enabled_in_model htag hplat vAddr ac s res s' hpt htlb hrun
 
 /-- Unconditional instantiation of `update_pte_svadu_spec` with Svadu enabled. -/
 theorem update_pte_svadu_spec_enabled (pteAddr : physaddr) (pte : BitVec 64)
@@ -109,8 +82,7 @@ theorem translate_TLB_hit_svadu_yd0_enabled
     ptw idx ent s ms hms hyrge1 htw hpbmt hrwxu hYW1 hYD0 svadu_enabled_in_model
 
 /-- Concrete witness: with Svadu enabled and `YRGE = 1`, a tagged write on a leaf
-    PTE with `A = D = YD = 0` computes `A = D = YD = 1`, satisfies `PteAdYdOnlyUpdate64`,
-    and causes `update_pte` to write `pte_new` via `write_pte`. -/
+    PTE with `A = D = YD = 0` computes `A = D = YD = 1` and updates via `write_pte`. -/
 theorem svadu_tagged_write_sets_ad_yd_witness (pteAddr : physaddr) (ptw : ext_ptw) :
     let pte : BitVec 64 := 0x000000000000040F#64
     let ms : BitVec 64 := 1#64 <<< 59
@@ -118,7 +90,10 @@ theorem svadu_tagged_write_sets_ad_yd_witness (pteAddr : physaddr) (ptw : ext_pt
     let pte_ad : BitVec 64 := pte ||| (1#64 <<< 6) ||| (1#64 <<< 7)
     let pte_new : BitVec 64 := pte ||| (1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)
     _get_Mstatus_YRGE ms = 1#1 ∧
-    PteAdYdOnlyUpdate64 pte pte_new ∧
+    (pte_new &&& ~~~((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)) =
+       pte &&& ~~~((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)) ∧
+     pte_new &&& ((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58)) =
+       ((1#64 <<< 6) ||| (1#64 <<< 7) ||| (1#64 <<< 58))) ∧
     (updated_pte_bits pte (AccessType.Write ext_access_type.Tagged)).run s = .ok (some pte_ad) s ∧
     (updated_cheri_pte_bits pte_ad (AccessType.Write ext_access_type.Tagged)).run s = .ok (some pte_new) s ∧
     (∀ b s', (write_pte pteAddr 8 pte_new).run s = .ok (.Ok b) s' →
@@ -137,8 +112,8 @@ theorem svadu_tagged_write_sets_ad_yd_witness (pteAddr : physaddr) (ptw : ext_pt
   · exact updated_cheri_pte_bits_preserves_other_bits _ _ _ (1#64 <<< 59)
       (by simp [Std.ExtDHashMap.get?_insert_self]) rfl hyrge (by decide)
 
--- Trust-boundary dependency audit for all Svadu theorems.
-private def isBvDecideAxiom (env : Environment) (n : Name) : Bool :=
+-- Trust-boundary dependency audit across Svadu and mode-independent headline theorems.
+private def isBvDecidePostulate (env : Environment) (n : Name) : Bool :=
   match n, env.find? n with
   | .str (.str (.str _ "_native") "bv_decide") s, some (.axiomInfo ai) =>
     s.startsWith "ax_" && (s.drop 3).all (fun c => c.isDigit || c == '_') &&
@@ -154,15 +129,20 @@ run_cmd do
   let env ← getEnv
   let thms := [
     ``svadu_enabled_in_model,
-    ``translateAddr_svadu_pt_integrity_enabled,
     ``update_pte_svadu_spec_enabled,
     ``translate_TLB_hit_svadu_yd0_enabled,
-    ``svadu_tagged_write_sets_ad_yd_witness
+    ``svadu_tagged_write_sets_ad_yd_witness,
+    ``user_sandbox_isolation_trace,
+    ``supervisor_sandbox_isolation_trace,
+    ``int_ptr_user_sandbox_trace,
+    ``user_sandbox_confidentiality_trace,
+    ``two_comp_mutual_integrity_trace,
+    ``two_comp_call_return_roundtrip
   ]
   for thm in thms do
     let deps ← liftCoreM (Lean.collectAxioms thm)
     for dep in deps do
-      if dep == ``propext || dep == ``Classical.choice || dep == ``Quot.sound || isBvDecideAxiom env dep then
+      if dep == ``propext || dep == ``Classical.choice || dep == ``Quot.sound || isBvDecidePostulate env dep then
         continue
       match env.getModuleIdxFor? dep, env.find? dep with
       | some idx, some ci =>

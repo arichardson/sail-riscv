@@ -71,17 +71,17 @@ example :
   try_step_sealed_discipline
 
 example :
-    ∀ {SandboxVAddr SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State},
-      SandboxCtx SandboxVAddr SandboxPAddr Auth s0 →
-      ∀ (calleeRel trapRel : State → State → Prop),
-        UserSentryCalleeContract Auth SandboxPAddr s0 calleeRel →
-        UserTrapHandlerContract Auth SandboxPAddr s0 trapRel →
-        UserSandboxInv Auth SandboxPAddr s0 s0 →
-        ∀ {s' : State},
-          UserSandboxTrace Auth SandboxPAddr s0 calleeRel trapRel s0 s' →
-          UserSandboxInv Auth SandboxPAddr s0 s' := by
-  intro SandboxVAddr SandboxPAddr Auth s0 ctx calleeRel trapRel hcallee htrap hinit s' htrace
-  exact user_sandbox_isolation_trace ctx calleeRel trapRel hcallee htrap hinit htrace
+    ∀ {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet}
+      {ctx : SandboxCtx R vc Auth}
+      {calleeRel trapRel : State → State → Prop},
+      UserSentryCalleeContract vc Auth calleeRel →
+      UserTrapHandlerContract vc Auth trapRel →
+      ∀ {s0 s s' : State},
+        UserSandboxInv Auth vc s0 s →
+        UserSandboxTrace vc Auth ctx calleeRel trapRel s s' →
+        UserSandboxInv Auth vc s0 s' := by
+  intro R vc Auth ctx calleeRel trapRel hcallee htrap s0 s s' hinit htrace
+  exact user_sandbox_isolation_trace hcallee htrap hinit htrace
 
 /-! ### 2. Behavioral Witnesses for `minimal_integrity_checks = true` -/
 

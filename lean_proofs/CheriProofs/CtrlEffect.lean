@@ -8,11 +8,13 @@
     - `TlbEq` (the hardware `tlb` register), and
     - `MemTagsEq` (all raw RAM bytes and all tag-RAM bits).
 
-  Also proves `PureCtrlRel` for `dirty_fd_context`, `dirty_v_context`, and
-  `vmem_read` (under Svade, `plat_enable_dirty_update = false`).
+  Also proves `PureCtrlRel` for `dirty_fd_context`, `dirty_v_context`, and `mmio_write`,
+  and mode-independent (Svadu & Svade) `VmemCtrlStep` / `VmemCtrlRel` parameterized
+  by `vc : VmemContract R` for `translateAddr` and `vmem_read`.
 -/
 
 import CheriProofs.NonCapEffect
+import CheriProofs.VmemContract
 
 namespace CheriProofs
 
@@ -62,11 +64,6 @@ theorem PreservesCapState.toPureCtrlRel_of_tlbEq {α : Type} {m : SailM α}
       ⟨(htags _ true).mp hrt, (readBytes_congr 16 addr.toNat s' s (fun _ _ => by rw [hmem]) (v, o)).mp hrb⟩,
     hpc⟩,
     hctrl, ht s a s' hrun, ⟨hmem, htags⟩⟩
-
-theorem pureCtrlRel_translateAddr (hSvade : Functions.plat_enable_dirty_update = false)
-    (vAddr : virtaddr) (ac : AccessType ext_access_type) :
-    PureCtrlRel (translateAddr vAddr ac) :=
-  (stateEq_translateAddr_of_svade hSvade vAddr ac).toPureCtrlRel
 
 theorem PureCtrlRel.pure {α : Type} (a : α) : PureCtrlRel (Pure.pure a : SailM α) :=
   RelM.pure PureCtrlStep.refl a
@@ -380,7 +377,7 @@ theorem PureCtrlRelME.forIn_intRange {ε β : Type} (r : _root_.IntRange) (init 
     PureCtrlRelME (ForIn.forIn r init f) :=
   PureCtrlRelME.forIn'_intRange r init (fun i _ b => f i b) (fun i _ b => hf i b)
 
-/-! ### 3. `dirty_fd_context`, `dirty_v_context`, & `vmem_read` (Svade) -/
+/-! ### 3. `dirty_fd_context`, `dirty_v_context`, & `mmio_write` -/
 
 private theorem stateEq_csr_name_map_backwards_mstatus : StateEq (csr_name_map_backwards "mstatus") := by
   intro s a s' hrun
@@ -495,51 +492,411 @@ theorem PureCtrlRelME.forIn_loop_terminating {ε β : Type}
   fun _ _ _ h => forIn_loop_terminating_rel (R := PureCtrlStep) (fun h1 h2 => h1.trans h2) Inv measure f
     (fun b hb s r s' hr => hf b hb s r s' hr) hdec init hinit h
 
-/-- `vmem_read` satisfies `PureCtrlRel` under Svade (`plat_enable_dirty_update = false`). -/
-theorem pureCtrlRel_vmem_read (hSvade : Functions.plat_enable_dirty_update = false)
+/-! ### 4. Mode-Independent Vmem Control Effect (`VmemCtrlStep` / `VmemCtrlRel`) -/
+
+/-- Mode-independent (Svadu & Svade) effect record for instructions and Sail helpers
+    that preserve capability/mode/RAM-tag invariants, control CSRs, `vc.inv`,
+    and every raw byte and capability-tag slot in `R.hostPAddr`. -/
+structure VmemCtrlStep {R : VmemRegions} (vc : VmemContract R) (s s' : State) : Prop where
+  nonCap : NonCapStep s s'
+  ctrl : CtrlRegsEq s s'
+  vmem : vc.inv s'
+  hostMem : MemTagsEqOn R.hostPAddr s s'
+
+/-- Conditional (invariant-preserving) form of `VmemCtrlStep` used as the relation
+    parameter for `RelM` / `RelME`. -/
+def VmemCtrlStepR {R : VmemRegions} (vc : VmemContract R) (s s' : State) : Prop :=
+  vc.inv s → VmemCtrlStep vc s s'
+
+theorem VmemCtrlStep.refl {R : VmemRegions} (vc : VmemContract R) {s : State}
+    (hv : vc.inv s) : VmemCtrlStep vc s s :=
+  ⟨NonCapStep.refl s, CtrlRegsEq.refl s, hv, MemTagsEqOn.refl R.hostPAddr s⟩
+
+theorem VmemCtrlStep.trans {R : VmemRegions} {vc : VmemContract R} {s1 s2 s3 : State}
+    (h12 : VmemCtrlStep vc s1 s2) (h23 : VmemCtrlStep vc s2 s3) : VmemCtrlStep vc s1 s3 :=
+  ⟨h12.nonCap.trans h23.nonCap, h12.ctrl.trans h23.ctrl, h23.vmem,
+   h12.hostMem.trans h23.hostMem⟩
+
+theorem VmemCtrlStepR.refl {R : VmemRegions} (vc : VmemContract R) (s : State) : VmemCtrlStepR vc s s :=
+  fun hv => VmemCtrlStep.refl vc hv
+
+theorem VmemCtrlStepR.trans {R : VmemRegions} {vc : VmemContract R} {s1 s2 s3 : State}
+    (h12 : VmemCtrlStepR vc s1 s2) (h23 : VmemCtrlStepR vc s2 s3) : VmemCtrlStepR vc s1 s3 :=
+  fun hv => let s12 := h12 hv; s12.trans (h23 s12.vmem)
+
+/-- Every successful run of `m : SailM α` satisfies `VmemCtrlStepR vc s s'`. -/
+abbrev VmemCtrlRel {R : VmemRegions} (vc : VmemContract R) {α : Type} (m : SailM α) : Prop :=
+  RelM (VmemCtrlStepR vc) m
+
+/-- `SailME` counterpart of `VmemCtrlRel`. -/
+abbrev VmemCtrlRelME {R : VmemRegions} (vc : VmemContract R) {ε α : Type} (m : SailME ε α) : Prop :=
+  RelME (VmemCtrlStepR vc) m
+
+/-! #### Lifts from `PureCtrlStep` / `PureCtrlRel` / `StateEq` -/
+
+theorem PureCtrlStep.toVmemCtrlStep {R : VmemRegions} {vc : VmemContract R} {s s' : State}
+    (h : PureCtrlStep s s')
+    (hinv : vc.inv s) :
+    VmemCtrlStep vc s s' :=
+  ⟨h.nonCap, h.ctrl,
+   vc.preserves_mem_write s s'
+     h.nonCap.2.1.debugModeEq.symm
+     h.nonCap.2.1.privilegeEq.symm
+     h.ctrl h.tlb.toSubset
+     (h.memTags.toOutside R.sandboxPAddr)
+     hinv,
+   h.memTags.toMemTagsEqOn⟩
+
+theorem PureCtrlStep.toVmemCtrlStepR {R : VmemRegions} {vc : VmemContract R} {s s' : State}
+    (h : PureCtrlStep s s') : VmemCtrlStepR vc s s' :=
+  fun hinv => h.toVmemCtrlStep hinv
+
+theorem PureCtrlRel.toVmemCtrlRel {R : VmemRegions} {vc : VmemContract R} {α : Type} {m : SailM α}
+    (hm : PureCtrlRel m) : VmemCtrlRel vc m :=
+  fun s a s' hrun => (hm s a s' hrun).toVmemCtrlStepR
+
+theorem PureCtrlRelME.toVmemCtrlRelME {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {m : SailME ε α}
+    (hm : PureCtrlRelME m) : VmemCtrlRelME vc m :=
+  fun s r s' hrun => (hm s r s' hrun).toVmemCtrlStepR
+
+theorem StateEq.toVmemCtrlRel {R : VmemRegions} {vc : VmemContract R} {α : Type} {m : SailM α}
+    (h : StateEq m) : VmemCtrlRel vc m :=
+  h.toPureCtrlRel.toVmemCtrlRel
+
+/-! #### `VmemCtrlRel` Combinators -/
+
+theorem VmemCtrlRel.pure {R : VmemRegions} {vc : VmemContract R} {α : Type} (a : α) :
+    VmemCtrlRel vc (Pure.pure a : SailM α) :=
+  RelM.pure (VmemCtrlStepR.refl vc) a
+
+theorem VmemCtrlRel.bind {R : VmemRegions} {vc : VmemContract R} {α β : Type} {m : SailM α} {f : α → SailM β}
+    (hm : VmemCtrlRel vc m) (hf : ∀ a, VmemCtrlRel vc (f a)) : VmemCtrlRel vc (m >>= f) :=
+  RelM.bind (R := VmemCtrlStepR vc) (fun _ _ _ => VmemCtrlStepR.trans) hm hf
+
+theorem VmemCtrlRel.ite_ctx {R : VmemRegions} {vc : VmemContract R} {α : Type} {c : Prop} [Decidable c] {t e : SailM α}
+    (ht : c → VmemCtrlRel vc t) (he : ¬ c → VmemCtrlRel vc e) : VmemCtrlRel vc (if c then t else e) :=
+  RelM.ite_ctx ht he
+
+theorem VmemCtrlRel.dite {R : VmemRegions} {vc : VmemContract R} {α : Type} {c : Prop} [Decidable c]
+    {t : c → SailM α} {e : ¬ c → SailM α}
+    (ht : ∀ h, VmemCtrlRel vc (t h)) (he : ∀ h, VmemCtrlRel vc (e h)) :
+    VmemCtrlRel vc (if h : c then t h else e h) :=
+  RelM.dite ht he
+
+theorem VmemCtrlRel.cond_ctx {R : VmemRegions} {vc : VmemContract R} {α : Type} {b : Bool} {t e : SailM α}
+    (ht : b = true → VmemCtrlRel vc t) (he : b = false → VmemCtrlRel vc e) :
+    VmemCtrlRel vc (cond b t e) :=
+  RelM.cond_ctx ht he
+
+theorem VmemCtrlRel.option_casesOn {R : VmemRegions} {vc : VmemContract R} {α β : Type}
+    (o : Option α) (n : SailM β) (s : α → SailM β)
+    (hn : VmemCtrlRel vc n) (hs : ∀ a, VmemCtrlRel vc (s a)) :
+    VmemCtrlRel vc (Option.casesOn (motive := fun _ => SailM β) o n s) := by
+  cases o with
+  | none => exact hn
+  | some a => exact hs a
+
+theorem VmemCtrlRel.seqRight {R : VmemRegions} {vc : VmemContract R} {α β : Type} {m1 : SailM α} {m2 : SailM β}
+    (h1 : VmemCtrlRel vc m1) (h2 : VmemCtrlRel vc m2) : VmemCtrlRel vc (m1 *> m2) :=
+  RelM.seqRight (R := VmemCtrlStepR vc) (fun _ _ _ => VmemCtrlStepR.trans) h1 h2
+
+theorem VmemCtrlRel.seqLeft {R : VmemRegions} {vc : VmemContract R} {α β : Type} {m1 : SailM α} {m2 : SailM β}
+    (h1 : VmemCtrlRel vc m1) (h2 : VmemCtrlRel vc m2) : VmemCtrlRel vc (m1 <* m2) :=
+  RelM.seqLeft (R := VmemCtrlStepR vc) (VmemCtrlStepR.refl vc) (fun _ _ _ => VmemCtrlStepR.trans) h1 h2
+
+theorem VmemCtrlRel.map {R : VmemRegions} {vc : VmemContract R} {α β : Type} (f : α → β) {m : SailM α}
+    (hm : VmemCtrlRel vc m) : VmemCtrlRel vc (f <$> m) :=
+  RelM.map f hm
+
+theorem VmemCtrlRel.bind_sail_assert {R : VmemRegions} {vc : VmemContract R} {α : Type} {c : Bool} {msg : String}
+    {f : Unit → SailM α} (hf : c = true → VmemCtrlRel vc (f ())) :
+    VmemCtrlRel vc (LeanRV64D.sail_assert c msg >>= f) :=
+  RelM.bind_sail_assert hf
+
+theorem VmemCtrlRel.bind_spec {R : VmemRegions} {vc : VmemContract R} {α β : Type} {P : α → Prop}
+    {m : SailM α} {f : α → SailM β}
+    (hm : ∀ s a s', m.run s = .ok a s' → s' = s ∧ P a)
+    (hf : ∀ a, P a → VmemCtrlRel vc (f a)) : VmemCtrlRel vc (m >>= f) := fun s b s' h => by
+  obtain ⟨a, s1, h1, h2⟩ := bind_ok_elim h
+  obtain ⟨rfl, hpa⟩ := hm s a s1 h1
+  exact hf a hpa _ b s' h2
+
+theorem VmemCtrlRel.andM {R : VmemRegions} {vc : VmemContract R} {m1 m2 : SailM Bool}
+    (h1 : VmemCtrlRel vc m1) (h2 : VmemCtrlRel vc m2) : VmemCtrlRel vc (m1 <&&> m2) :=
+  VmemCtrlRel.bind h1 fun b => by cases b; exact VmemCtrlRel.pure false; exact h2
+
+theorem VmemCtrlRel.orM {R : VmemRegions} {vc : VmemContract R} {m1 m2 : SailM Bool}
+    (h1 : VmemCtrlRel vc m1) (h2 : VmemCtrlRel vc m2) : VmemCtrlRel vc (m1 <||> m2) :=
+  VmemCtrlRel.bind h1 fun b => by cases b; exact h2; exact VmemCtrlRel.pure true
+
+theorem VmemCtrlRel.readReg {R : VmemRegions} {vc : VmemContract R} (r : Register) :
+    VmemCtrlRel vc (LeanRV64D.readReg r) := (PureCtrlRel.readReg r).toVmemCtrlRel
+theorem VmemCtrlRel.sail_assert {R : VmemRegions} {vc : VmemContract R} (b : Bool) (msg : String) :
+    VmemCtrlRel vc (LeanRV64D.sail_assert b msg) := (PureCtrlRel.sail_assert b msg).toVmemCtrlRel
+theorem VmemCtrlRel.internal_error {R : VmemRegions} {vc : VmemContract R} {α : Type} (f : String) (l : Int) (msg : String) :
+    VmemCtrlRel vc (internal_error f l msg : SailM α) := (PureCtrlRel.internal_error f l msg).toVmemCtrlRel
+theorem VmemCtrlRel.sailThrow {R : VmemRegions} {vc : VmemContract R} {α : Type} (e : exception) :
+    VmemCtrlRel vc (LeanRV64D.sailThrow e : SailM α) := (PureCtrlRel.sailThrow e).toVmemCtrlRel
+theorem VmemCtrlRel.throw_error {R : VmemRegions} {vc : VmemContract R} {α : Type} (e : Sail.Error exception) :
+    VmemCtrlRel vc (EStateM.throw e : SailM α) := (PureCtrlRel.throw_error e).toVmemCtrlRel
+theorem VmemCtrlRel.monadExcept_throw {R : VmemRegions} {vc : VmemContract R} {α : Type} (e : Sail.Error exception) :
+    VmemCtrlRel vc (MonadExcept.throw e : SailM α) := (PureCtrlRel.monadExcept_throw e).toVmemCtrlRel
+theorem VmemCtrlRel.throwThe_error {R : VmemRegions} {vc : VmemContract R} {α : Type} (e : Sail.Error exception) :
+    VmemCtrlRel vc (throwThe (Sail.Error exception) e : SailM α) := (PureCtrlRel.throwThe_error e).toVmemCtrlRel
+theorem VmemCtrlRel.choose {R : VmemRegions} {vc : VmemContract R} (p : Sail.Primitive) :
+    VmemCtrlRel vc (PreSail.choose (RegisterType := RegisterType) (c := trivialChoiceSource) (ue := exception) p) :=
+  (PureCtrlRel.choose p).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_unit {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (LeanRV64D.undefined_unit u) := (PureCtrlRel.undefined_unit u).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_bit {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (LeanRV64D.undefined_bit u) := (PureCtrlRel.undefined_bit u).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_bool {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (LeanRV64D.undefined_bool u) := (PureCtrlRel.undefined_bool u).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_int {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (LeanRV64D.undefined_int u) := (PureCtrlRel.undefined_int u).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_nat {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (LeanRV64D.undefined_nat u) := (PureCtrlRel.undefined_nat u).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_string {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (LeanRV64D.undefined_string u) := (PureCtrlRel.undefined_string u).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_bitvector {R : VmemRegions} {vc : VmemContract R} (n : Nat) :
+    VmemCtrlRel vc (LeanRV64D.undefined_bitvector n) := (PureCtrlRel.undefined_bitvector n).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_range {R : VmemRegions} {vc : VmemContract R} (lo hi : Int) :
+    VmemCtrlRel vc (LeanRV64D.undefined_range lo hi) := (PureCtrlRel.undefined_range lo hi).toVmemCtrlRel
+theorem VmemCtrlRel.undefined_vector {R : VmemRegions} {vc : VmemContract R} {α : Type} (n : Nat) (a : α) :
+    VmemCtrlRel vc (LeanRV64D.undefined_vector n a) := (PureCtrlRel.undefined_vector n a).toVmemCtrlRel
+theorem VmemCtrlRel.internal_pick {R : VmemRegions} {vc : VmemContract R} {α : Type} (l : List α) :
+    VmemCtrlRel vc (LeanRV64D.internal_pick l) := (PureCtrlRel.internal_pick l).toVmemCtrlRel
+theorem VmemCtrlRel.sail_barrier {R : VmemRegions} {vc : VmemContract R} {α : Type} (x : α) :
+    VmemCtrlRel vc (PreSail.sail_barrier (RegisterType := RegisterType) (c := trivialChoiceSource) (ue := exception) x) :=
+  (PureCtrlRel.sail_barrier x).toVmemCtrlRel
+theorem VmemCtrlRel.sail_cache_op {R : VmemRegions} {vc : VmemContract R} (x : Unit) :
+    VmemCtrlRel vc (LeanRV64D.ConcurrencyInterfaceV1.sail_cache_op x) := (PureCtrlRel.sail_cache_op x).toVmemCtrlRel
+theorem VmemCtrlRel.sail_tlbi {R : VmemRegions} {vc : VmemContract R} (x : Unit) :
+    VmemCtrlRel vc (LeanRV64D.ConcurrencyInterfaceV1.sail_tlbi x) := (PureCtrlRel.sail_tlbi x).toVmemCtrlRel
+theorem VmemCtrlRel.readRegRef {R : VmemRegions} {vc : VmemContract R} {α : Type} (r : @RegisterRef Register RegisterType α) :
+    VmemCtrlRel vc (PreSail.readRegRef (c := trivialChoiceSource) (ue := exception) r) :=
+  (PureCtrlRel.readRegRef r).toVmemCtrlRel
+theorem VmemCtrlRel.reg_deref {R : VmemRegions} {vc : VmemContract R} {α : Type} (r : @RegisterRef Register RegisterType α) :
+    VmemCtrlRel vc (PreSail.reg_deref (c := trivialChoiceSource) (ue := exception) r) :=
+  (PureCtrlRel.reg_deref r).toVmemCtrlRel
+theorem VmemCtrlRel.get_cycle_count {R : VmemRegions} {vc : VmemContract R} (u : Unit) :
+    VmemCtrlRel vc (PreSail.get_cycle_count (RegisterType := RegisterType) (c := trivialChoiceSource) (ue := exception) u) :=
+  (PureCtrlRel.get_cycle_count u).toVmemCtrlRel
+theorem VmemCtrlRel.writeReg_unprotected {R : VmemRegions} {vc : VmemContract R} (htag : TagRamContract) (r : Register)
+    (hnc : isProtectedReg r = false) (v : RegisterType r) :
+    VmemCtrlRel vc (LeanRV64D.writeReg r v) :=
+  (PureCtrlRel.writeReg_unprotected htag r hnc v).toVmemCtrlRel
+theorem VmemCtrlRel.writeReg_untagged {R : VmemRegions} {vc : VmemContract R} (htag : TagRamContract) (r : Register)
+    (v : RegisterType r) (huc : RegValUntaggedCanon r v) :
+    VmemCtrlRel vc (LeanRV64D.writeReg r v) :=
+  (PureCtrlRel.writeReg_untagged htag r v huc).toVmemCtrlRel
+theorem VmemCtrlRel.wX_full_untagged {R : VmemRegions} {vc : VmemContract R} (htag : TagRamContract) (r : regno)
+    (v : Capability) (ht : v.tag = false) (hcan : CapCanonical v) :
+    VmemCtrlRel vc (LeanRV64D.Functions.wX_full r v) :=
+  (PureCtrlRel.wX_full_untagged htag r v ht hcan).toVmemCtrlRel
+theorem VmemCtrlRel.wX {R : VmemRegions} {vc : VmemContract R} (htag : TagRamContract) (r : regno) (v : BitVec 64) :
+    VmemCtrlRel vc (LeanRV64D.Functions.wX r v) :=
+  (PureCtrlRel.wX htag r v).toVmemCtrlRel
+theorem VmemCtrlRel.wX_bits {R : VmemRegions} {vc : VmemContract R} (htag : TagRamContract) (r : regidx) (v : BitVec 64) :
+    VmemCtrlRel vc (LeanRV64D.Functions.wX_bits r v) :=
+  (PureCtrlRel.wX_bits htag r v).toVmemCtrlRel
+theorem VmemCtrlRel.set_next_pc {R : VmemRegions} {vc : VmemContract R} (htag : TagRamContract) (pc : BitVec 64) :
+    VmemCtrlRel vc (LeanRV64D.Functions.set_next_pc pc) :=
+  (PureCtrlRel.set_next_pc htag pc).toVmemCtrlRel
+
+theorem VmemCtrlRel.forIn'_intRange {R : VmemRegions} {vc : VmemContract R} {β : Type} (r : _root_.IntRange) (init : β)
+    (f : (i : Int) → i ∈ r → β → SailM (ForInStep β))
+    (hf : ∀ i hi b, VmemCtrlRel vc (f i hi b)) :
+    VmemCtrlRel vc (ForIn'.forIn' r init f) :=
+  fun _ _ _ h => intRange_forIn'_rel (VmemCtrlStepR.refl vc) VmemCtrlStepR.trans r init f
+    (fun i hi b s step s' hr => hf i hi b s step s' hr) h
+
+theorem VmemCtrlRel.forIn_intRange {R : VmemRegions} {vc : VmemContract R} {β : Type} (r : _root_.IntRange) (init : β)
+    (f : Int → β → SailM (ForInStep β))
+    (hf : ∀ i b, VmemCtrlRel vc (f i b)) :
+    VmemCtrlRel vc (ForIn.forIn r init f) :=
+  VmemCtrlRel.forIn'_intRange r init (fun i _ b => f i b) (fun i _ b => hf i b)
+
+/-! #### `VmemCtrlRelME` Combinators -/
+
+theorem VmemCtrlRelME.pure {R : VmemRegions} {vc : VmemContract R} {ε α : Type} (a : α) :
+    VmemCtrlRelME vc (Pure.pure a : SailME ε α) :=
+  (PureCtrlRelME.pure a).toVmemCtrlRelME
+theorem VmemCtrlRelME.throw {R : VmemRegions} {vc : VmemContract R} {ε α : Type} (e : ε) :
+    VmemCtrlRelME vc (SailME.throw e : SailME ε α) :=
+  (PureCtrlRelME.throw e).toVmemCtrlRelME
+theorem VmemCtrlRelME.throw_error {R : VmemRegions} {vc : VmemContract R} {ε α : Type} (e : Sail.Error exception) :
+    VmemCtrlRelME vc (MonadExceptOf.throw e : SailME ε α) :=
+  (PureCtrlRelME.throw_error e).toVmemCtrlRelME
+theorem VmemCtrlRelME.monadExcept_throw {R : VmemRegions} {vc : VmemContract R} {ε α : Type} (e : Sail.Error exception ⊕ ε) :
+    VmemCtrlRelME vc (MonadExceptOf.throw (ε := Sail.Error exception ⊕ ε) e : SailME ε α) :=
+  (PureCtrlRelME.monadExcept_throw e).toVmemCtrlRelME
+theorem VmemCtrlRelME.throw_top {R : VmemRegions} {vc : VmemContract R} {ε α : Type} (e : Sail.Error exception) :
+    VmemCtrlRelME vc (MonadExcept.throw e : SailME ε α) :=
+  (PureCtrlRelME.throw_top e).toVmemCtrlRelME
+theorem VmemCtrlRelME.internal_error {R : VmemRegions} {vc : VmemContract R} {ε α : Type} (f : String) (l : Int) (msg : String) :
+    VmemCtrlRelME vc (internal_error f l msg : SailME ε α) :=
+  (PureCtrlRelME.internal_error f l msg).toVmemCtrlRelME
+theorem VmemCtrlRelME.lift {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {m : SailM α} (hm : VmemCtrlRel vc m) :
+    VmemCtrlRelME vc (liftM m : SailME ε α) :=
+  RelME.lift hm
+theorem VmemCtrlRelME.bind {R : VmemRegions} {vc : VmemContract R} {ε α β : Type} {m : SailME ε α} {f : α → SailME ε β}
+    (hm : VmemCtrlRelME vc m) (hf : ∀ a, VmemCtrlRelME vc (f a)) : VmemCtrlRelME vc (m >>= f) :=
+  RelME.bind (R := VmemCtrlStepR vc) (fun _ _ _ => VmemCtrlStepR.trans) hm hf
+theorem VmemCtrlRelME.ite_ctx {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {c : Prop} [Decidable c]
+    {t e : SailME ε α} (ht : c → VmemCtrlRelME vc t) (he : ¬ c → VmemCtrlRelME vc e) :
+    VmemCtrlRelME vc (if c then t else e) :=
+  RelME.ite_ctx ht he
+theorem VmemCtrlRelME.ite {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {c : Prop} [Decidable c]
+    {t e : SailME ε α} (ht : VmemCtrlRelME vc t) (he : VmemCtrlRelME vc e) :
+    VmemCtrlRelME vc (if c then t else e) :=
+  RelME.ite_ctx (fun _ => ht) (fun _ => he)
+theorem VmemCtrlRelME.cond_ctx {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {b : Bool} {t e : SailME ε α}
+    (ht : b = true → VmemCtrlRelME vc t) (he : b = false → VmemCtrlRelME vc e) :
+    VmemCtrlRelME vc (cond b t e) :=
+  RelME.cond_ctx ht he
+theorem VmemCtrlRelME.seqRight {R : VmemRegions} {vc : VmemContract R} {ε α β : Type} {m1 : SailME ε α} {m2 : SailME ε β}
+    (h1 : VmemCtrlRelME vc m1) (h2 : VmemCtrlRelME vc m2) : VmemCtrlRelME vc (m1 *> m2) :=
+  RelME.seqRight (R := VmemCtrlStepR vc) (fun _ _ _ => VmemCtrlStepR.trans) h1 h2
+theorem VmemCtrlRelME.seqLeft {R : VmemRegions} {vc : VmemContract R} {ε α β : Type} {m1 : SailME ε α} {m2 : SailME ε β}
+    (h1 : VmemCtrlRelME vc m1) (h2 : VmemCtrlRelME vc m2) : VmemCtrlRelME vc (m1 <* m2) :=
+  RelME.seqLeft (R := VmemCtrlStepR vc) (VmemCtrlStepR.refl vc) (fun _ _ _ => VmemCtrlStepR.trans) h1 h2
+theorem VmemCtrlRelME.map {R : VmemRegions} {vc : VmemContract R} {ε α β : Type} (f : α → β) {m : SailME ε α}
+    (hm : VmemCtrlRelME vc m) : VmemCtrlRelME vc (f <$> m) :=
+  RelME.map (R := VmemCtrlStepR vc) (VmemCtrlStepR.refl vc) (fun _ _ _ => VmemCtrlStepR.trans) f hm
+theorem VmemCtrlRelME.map_error {R : VmemRegions} {vc : VmemContract R} {ε ε' α : Type}
+    (f : (Sail.Error exception ⊕ ε) → (Sail.Error exception ⊕ ε'))
+    {m : SailME ε α} (hm : VmemCtrlRelME vc m) : VmemCtrlRelME vc (ExceptT.map_error m f) := by
+  intro s r s' h
+  unfold ExceptT.map_error ExceptT.run at h
+  obtain ⟨r1, s1, h1, h2⟩ := bind_ok_elim h
+  have hs := hm s r1 s1 h1
+  cases r1 <;> (obtain ⟨_, hs'⟩ := pure_ok_iff.mp h2; rw [← hs']; exact hs)
+theorem VmemCtrlRelME.dite {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {c : Prop} [Decidable c]
+    {t : c → SailME ε α} {e : ¬ c → SailME ε α}
+    (ht : ∀ h, VmemCtrlRelME vc (t h)) (he : ∀ h, VmemCtrlRelME vc (e h)) :
+    VmemCtrlRelME vc (if h : c then t h else e h) :=
+  RelME.dite ht he
+theorem VmemCtrlRelME.andM {R : VmemRegions} {vc : VmemContract R} {ε : Type} {m1 m2 : SailME ε Bool}
+    (h1 : VmemCtrlRelME vc m1) (h2 : VmemCtrlRelME vc m2) : VmemCtrlRelME vc (m1 <&&> m2) :=
+  RelME.andM (R := VmemCtrlStepR vc) (VmemCtrlStepR.refl vc) (fun _ _ _ => VmemCtrlStepR.trans) h1 h2
+theorem VmemCtrlRelME.orM {R : VmemRegions} {vc : VmemContract R} {ε : Type} {m1 m2 : SailME ε Bool}
+    (h1 : VmemCtrlRelME vc m1) (h2 : VmemCtrlRelME vc m2) : VmemCtrlRelME vc (m1 <||> m2) :=
+  RelME.orM (R := VmemCtrlStepR vc) (VmemCtrlStepR.refl vc) (fun _ _ _ => VmemCtrlStepR.trans) h1 h2
+theorem VmemCtrlRelME.run {R : VmemRegions} {vc : VmemContract R} {α : Type} {m : SailME α α}
+    (hm : VmemCtrlRelME vc m) : VmemCtrlRel vc (SailME.run m) :=
+  RelME.run hm
+theorem VmemCtrlRelME.bind_lift_spec {R : VmemRegions} {vc : VmemContract R} {ε α β : Type} {P : α → Prop}
+    {m : SailM α} {f : α → SailME ε β}
+    (hm : ∀ s a s', m.run s = .ok a s' → s' = s ∧ P a)
+    (hf : ∀ a, P a → VmemCtrlRelME vc (f a)) :
+    VmemCtrlRelME vc ((liftM m : SailME ε α) >>= f) := fun s r s' h => by
+  change (EStateM.bind (EStateM.bind m (fun a => EStateM.pure (Except.ok a)))
+    (ExceptT.bindCont f)).run s = .ok r s' at h
+  unfold EStateM.run EStateM.bind EStateM.pure at h
+  cases hma : m s with
+  | error _ _ => rw [hma] at h; cases h
+  | ok a s2 =>
+    obtain ⟨rfl, hpa⟩ := hm s a s2 hma
+    rw [hma] at h
+    exact hf a hpa _ r s' h
+theorem VmemCtrlRelME.bind_lift_sail_assert {R : VmemRegions} {vc : VmemContract R} {ε α : Type} {c : Bool}
+    {msg : String} {f : Unit → SailME ε α} (hf : c = true → VmemCtrlRelME vc (f ())) :
+    VmemCtrlRelME vc ((liftM (LeanRV64D.sail_assert c msg) : SailME ε Unit) >>= f) :=
+  VmemCtrlRelME.bind_lift_spec
+    (fun _ _ _ h => let ⟨hc, hs'⟩ := sail_assert_ok_elim h; ⟨hs', hc⟩)
+    (fun _ hc => hf hc)
+theorem VmemCtrlRelME.forIn'_intRange {R : VmemRegions} {vc : VmemContract R} {ε β : Type} (r : _root_.IntRange) (init : β)
+    (f : (i : Int) → i ∈ r → β → SailME ε (ForInStep β))
+    (hf : ∀ i hi b, VmemCtrlRelME vc (f i hi b)) :
+    VmemCtrlRelME vc (ForIn'.forIn' r init f) :=
+  fun _ _ _ h => intRange_forIn'_rel_ME (VmemCtrlStepR.refl vc) VmemCtrlStepR.trans r init f
+    (fun i hi b s res s' hr => hf i hi b s res s' hr) h
+theorem VmemCtrlRelME.forIn_intRange {R : VmemRegions} {vc : VmemContract R} {ε β : Type} (r : _root_.IntRange) (init : β)
+    (f : Int → β → SailME ε (ForInStep β))
+    (hf : ∀ i b, VmemCtrlRelME vc (f i b)) :
+    VmemCtrlRelME vc (ForIn.forIn r init f) :=
+  VmemCtrlRelME.forIn'_intRange r init (fun i _ b => f i b) (fun i _ b => hf i b)
+theorem VmemCtrlRelME.forIn_loop_terminating {R : VmemRegions} {vc : VmemContract R} {ε β : Type}
+    (Inv : β → Prop) (measure : β → Nat)
+    (f : Unit → β → SailME ε (ForInStep β))
+    (hf : ∀ b, Inv b → VmemCtrlRelME vc (f () b))
+    (hdec : ∀ b s b' s', Inv b →
+      (ExceptT.run (f () b)).run s = .ok (.ok (.yield b')) s' →
+      Inv b' ∧ measure b' < measure b)
+    (init : β) (hinit : Inv init) :
+    VmemCtrlRelME vc (ForIn.forIn (Lean.Loop.mk) init f) :=
+  fun _ _ _ h => forIn_loop_terminating_rel (R := VmemCtrlStepR vc) (fun h1 h2 => h1.trans h2) Inv measure f
+    (fun b hb s r s' hr => hf b hb s r s' hr) hdec init hinit h
+
+/-! #### Mode-Independent Built-Ins for `VmemCtrlRel` -/
+
+theorem vmemCtrlRel_dirty_fd_context {R : VmemRegions} (vc : VmemContract R) (htag : TagRamContract) :
+    VmemCtrlRel vc (dirty_fd_context ()) :=
+  (pureCtrlRel_dirty_fd_context htag).toVmemCtrlRel
+
+theorem vmemCtrlRel_dirty_v_context {R : VmemRegions} (vc : VmemContract R) (htag : TagRamContract) :
+    VmemCtrlRel vc (dirty_v_context ()) :=
+  (pureCtrlRel_dirty_v_context htag).toVmemCtrlRel
+
+theorem vmemCtrlRel_mmio_write {R : VmemRegions} (vc : VmemContract R) (htag : TagRamContract) (hplat : PlatformExterns)
+    (paddr : physaddr) (width : Nat) (data : BitVec (8 * width)) :
+    VmemCtrlRel vc (mmio_write paddr width data) :=
+  (pureCtrlRel_mmio_write htag hplat paddr width data).toVmemCtrlRel
+
+/-- Mode-independent (Svadu & Svade) `VmemCtrlRel` for `translateAddr`. -/
+theorem vmemCtrlRel_translateAddr {R : VmemRegions} (vc : VmemContract R)
+    (vAddr : virtaddr) (ac : AccessType ext_access_type) :
+    VmemCtrlRel vc (translateAddr vAddr ac) :=
+  fun s res s' hrun hinv => by
+    obtain ⟨hnc, hctrl, hvmem', hhost⟩ := vc.translate_step vAddr ac s res s' hinv hrun
+    exact ⟨hnc, hctrl, hvmem', hhost⟩
+
+/-- Mode-independent (Svadu & Svade) `VmemCtrlRel` for `vmem_read`. -/
+theorem vmemCtrlRel_vmem_read {R : VmemRegions} (vc : VmemContract R)
     (hplat : PlatformExterns)
     (rs : regidx) (offset : BitVec 64) (width : Nat)
     (acc : AccessType ext_access_type) (aq rl res : Bool) :
-    PureCtrlRel (vmem_read rs offset width acc aq rl res) := by
+    VmemCtrlRel vc (vmem_read rs offset width acc aq rl res) := by
   unfold vmem_read
-  refine PureCtrlRelME.run ?_
-  refine PureCtrlRelME.bind
-    (PureCtrlRelME.bind (PureCtrlRelME.lift (stateEq_ext_data_get_addr rs offset acc width).toPureCtrlRel) fun r => by
+  refine VmemCtrlRelME.run ?_
+  refine VmemCtrlRelME.bind
+    (VmemCtrlRelME.bind (VmemCtrlRelME.lift (stateEq_ext_data_get_addr rs offset acc width).toVmemCtrlRel) fun r => by
       cases r with
-      | Ext_DataAddr_OK v => exact PureCtrlRelME.pure v
-      | Ext_DataAddr_Error _ => exact PureCtrlRelME.throw _)
+      | Ext_DataAddr_OK v => exact VmemCtrlRelME.pure v
+      | Ext_DataAddr_Error _ => exact VmemCtrlRelME.throw _)
     fun vaddr => ?_
-  refine PureCtrlRelME.bind
-    (PureCtrlRelME.ite
-      (PureCtrlRelME.ite (PureCtrlRelME.throw _) (PureCtrlRelME.pure ()))
-      (PureCtrlRelME.ite (PureCtrlRelME.throw _) (PureCtrlRelME.pure ())))
+  refine VmemCtrlRelME.bind
+    (VmemCtrlRelME.ite
+      (VmemCtrlRelME.ite (VmemCtrlRelME.throw _) (VmemCtrlRelME.pure ()))
+      (VmemCtrlRelME.ite (VmemCtrlRelME.throw _) (VmemCtrlRelME.pure ())))
     fun _ => ?_
-  refine PureCtrlRelME.bind_lift_spec (split_misaligned_spec vaddr width) fun ⟨n, bytes⟩ _ => ?_
+  refine VmemCtrlRelME.bind_lift_spec (split_misaligned_spec vaddr width) fun ⟨n, bytes⟩ _ => ?_
   dsimp only; unfold misaligned_order
-  have hload_res : ∀ a, PureCtrlRel (load_reservation a) := fun a =>
-    (hplat.load_reservation_capState a).toPureCtrlRel_of_tlbEq (hplat.load_reservation_tlbEq a)
+  have hload_res : ∀ a, VmemCtrlRel vc (load_reservation a) := fun a =>
+    ((hplat.load_reservation_capState a).toPureCtrlRel_of_tlbEq (hplat.load_reservation_tlbEq a)).toVmemCtrlRel
   split
-  · refine PureCtrlRelME.bind ?_ (fun _ => PureCtrlRelME.pure _)
-    refine PureCtrlRelME.bind
-      (PureCtrlRelME.forIn_loop_terminating
+  · refine VmemCtrlRelME.bind ?_ (fun _ => VmemCtrlRelME.pure _)
+    refine VmemCtrlRelME.bind
+      (VmemCtrlRelME.forIn_loop_terminating
         (Inv := fun _ => True) (measure := fun st => st.2.2) _ ?_ ?_ _ trivial)
-      (fun _ => PureCtrlRelME.pure _)
+      (fun _ => VmemCtrlRelME.pure _)
     · intro ⟨data, finished, i⟩ _
-      refine PureCtrlRelME.bind
-        (PureCtrlRelME.bind (PureCtrlRelME.lift (pureCtrlRel_translateAddr hSvade _ _)) fun tr => by
+      refine VmemCtrlRelME.bind
+        (VmemCtrlRelME.bind (VmemCtrlRelME.lift (vmemCtrlRel_translateAddr vc _ _)) fun tr => by
           cases tr with
-          | Err _ => exact PureCtrlRelME.throw _
+          | Err _ => exact VmemCtrlRelME.throw _
           | Ok p =>
-            refine PureCtrlRelME.bind (PureCtrlRelME.lift (stateEq_mem_read _ _ _ _ _ _ _).toPureCtrlRel) fun mr => by
+            refine VmemCtrlRelME.bind (VmemCtrlRelME.lift (stateEq_mem_read _ _ _ _ _ _ _).toVmemCtrlRel) fun mr => by
               cases mr with
-              | Err _ => exact PureCtrlRelME.throw _
+              | Err _ => exact VmemCtrlRelME.throw _
               | Ok _ =>
-                exact PureCtrlRelME.bind
-                  (PureCtrlRelME.ite (PureCtrlRelME.lift (hload_res _)) (PureCtrlRelME.pure ()))
-                  fun _ => PureCtrlRelME.pure _)
+                exact VmemCtrlRelME.bind
+                  (VmemCtrlRelME.ite (VmemCtrlRelME.lift (hload_res _)) (VmemCtrlRelME.pure ()))
+                  fun _ => VmemCtrlRelME.pure _)
         fun _ => by
-          dsimp only; split <;> exact PureCtrlRelME.bind (PureCtrlRelME.pure _) fun _ =>
-            PureCtrlRelME.ite (PureCtrlRelME.pure _) (PureCtrlRelME.bind (PureCtrlRelME.pure _) fun _ => PureCtrlRelME.pure _)
+          dsimp only; split <;> exact VmemCtrlRelME.bind (VmemCtrlRelME.pure _) fun _ =>
+            VmemCtrlRelME.ite (VmemCtrlRelME.pure _) (VmemCtrlRelME.bind (VmemCtrlRelME.pure _) fun _ => VmemCtrlRelME.pure _)
     · intro ⟨data, finished, i⟩ st ⟨d', f', i'⟩ st' _ hstep
       sail_step hstep => r1, s1, _
       cases r1 with
@@ -555,28 +912,28 @@ theorem pureCtrlRel_vmem_read (hSvade : Functions.plat_enable_dirty_update = fal
           · simp only [Bool.false_eq_true, ↓reduceIte, EStateM.pure, EStateM.bind] at hstep
             cases hstep; dsimp only; exact ⟨trivial, by omega⟩
           · simp only [↓reduceIte, EStateM.pure] at hstep; cases hstep
-  · refine PureCtrlRelME.bind ?_ (fun _ => PureCtrlRelME.pure _)
-    refine PureCtrlRelME.bind
-      (PureCtrlRelME.forIn_loop_terminating
+  · refine VmemCtrlRelME.bind ?_ (fun _ => VmemCtrlRelME.pure _)
+    refine VmemCtrlRelME.bind
+      (VmemCtrlRelME.forIn_loop_terminating
         (Inv := fun st => st.2.2 ≤ (n - 1).toNat)
         (measure := fun st => (n - 1).toNat - st.2.2) _ ?_ ?_ _ (Nat.zero_le _))
-      (fun _ => PureCtrlRelME.pure _)
+      (fun _ => VmemCtrlRelME.pure _)
     · intro ⟨data, finished, i⟩ _
-      refine PureCtrlRelME.bind
-        (PureCtrlRelME.bind (PureCtrlRelME.lift (pureCtrlRel_translateAddr hSvade _ _)) fun tr => by
+      refine VmemCtrlRelME.bind
+        (VmemCtrlRelME.bind (VmemCtrlRelME.lift (vmemCtrlRel_translateAddr vc _ _)) fun tr => by
           cases tr with
-          | Err _ => exact PureCtrlRelME.throw _
+          | Err _ => exact VmemCtrlRelME.throw _
           | Ok p =>
-            refine PureCtrlRelME.bind (PureCtrlRelME.lift (stateEq_mem_read _ _ _ _ _ _ _).toPureCtrlRel) fun mr => by
+            refine VmemCtrlRelME.bind (VmemCtrlRelME.lift (stateEq_mem_read _ _ _ _ _ _ _).toVmemCtrlRel) fun mr => by
               cases mr with
-              | Err _ => exact PureCtrlRelME.throw _
+              | Err _ => exact VmemCtrlRelME.throw _
               | Ok _ =>
-                exact PureCtrlRelME.bind
-                  (PureCtrlRelME.ite (PureCtrlRelME.lift (hload_res _)) (PureCtrlRelME.pure ()))
-                  fun _ => PureCtrlRelME.pure _)
+                exact VmemCtrlRelME.bind
+                  (VmemCtrlRelME.ite (VmemCtrlRelME.lift (hload_res _)) (VmemCtrlRelME.pure ()))
+                  fun _ => VmemCtrlRelME.pure _)
         fun _ => by
-          dsimp only; split <;> exact PureCtrlRelME.bind (PureCtrlRelME.pure _) fun _ =>
-            PureCtrlRelME.ite (PureCtrlRelME.pure _) (PureCtrlRelME.bind (PureCtrlRelME.pure _) fun _ => PureCtrlRelME.pure _)
+          dsimp only; split <;> exact VmemCtrlRelME.bind (VmemCtrlRelME.pure _) fun _ =>
+            VmemCtrlRelME.ite (VmemCtrlRelME.pure _) (VmemCtrlRelME.bind (VmemCtrlRelME.pure _) fun _ => VmemCtrlRelME.pure _)
     · intro ⟨data, finished, i⟩ st ⟨f', i', ws'⟩ st' hle hstep
       sail_step hstep => r1, s1, _
       cases r1 with

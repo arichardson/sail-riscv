@@ -30,10 +30,7 @@
      - `cheri_fetch_addr_check_root_pcc_ok`: with `PCC = root_cap`, every
        instruction fetch parcel succeeds with `Ext_FetchAddr_OK (virtaddr.Virtaddr addr)`.
      - `cre_false_baseline_rv64_compatible`: packages `effective_cheri_mode = IntPtrMode`
-       with fault-free root data/fetch checks (complementing
-       `IntPtrSandboxing.ext_decode_cre_false_no_cheri` and
-       `IntPtrSandboxing.ext_decode_compressed_cre_false_no_cheri`, which prove CHERI
-       decode suppression when `CRE = 0`).
+       with fault-free root data/fetch checks.
 -/
 
 import CheriProofs.ResetBaseCase
@@ -649,10 +646,7 @@ theorem cheri_fetch_addr_check_root_pcc_ok (start_addr addr : BitVec 64) (len : 
     2. with `ddc = root_cap`, every valid data/cache access succeeds without
        spurious CHERI faults;
     3. with `PCC = root_cap`, every instruction fetch check succeeds without
-       spurious CHERI faults.
-
-    (Complemented by `IntPtrSandboxing.ext_decode_cre_false_no_cheri` and
-    `IntPtrSandboxing.ext_decode_compressed_cre_false_no_cheri` for CHERI decode suppression.) -/
+       spurious CHERI faults. -/
 theorem cre_false_baseline_rv64_compatible (s : State)
     (hcre : (cheri_registers_enabled ()).run s = .ok false s)
     (hddc : s.regs.get? Register.ddc = some root_cap)

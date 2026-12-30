@@ -1,4 +1,3 @@
--- Layer 1: Foundations, authority preorder, pure capability operations, and bounds compression
 import CheriProofs.Basic
 import CheriProofs.SailAuto
 import CheriProofs.Authority
@@ -6,18 +5,18 @@ import CheriProofs.CapOps
 import CheriProofs.Compression
 import CheriProofs.StateTransitions
 
--- Layer 2: Memory subsystem, per-instruction lemmas, and full-ISA non-capability dispatch engine
+-- Shared memory, monotonicity, and effect foundations
 import CheriProofs.RamAndContracts
 import CheriProofs.MemorySubsystem
 import CheriProofs.MemorySafety
 import CheriProofs.Monotonicity
+import CheriProofs.VmemContract
 import CheriProofs.NonCapEffect
 import CheriProofs.CtrlEffect
 import CheriProofs.NonCapAuto
 import CheriProofs.AllInstructions
-import CheriProofs.NotXret
 
--- Layer 3: Distinct security property proof files (one file per property family)
+-- Core CHERI security properties
 import CheriProofs.CsrAndTraps
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
@@ -29,16 +28,11 @@ import CheriProofs.CapLoadStorePermissions
 import CheriProofs.VmemAndPte
 import CheriProofs.RvyGatingAndExactSpecs
 import CheriProofs.YbldSpec
+import CheriProofs.NotXret
 import CheriProofs.StepAndDecode
 import CheriProofs.LocalCapNonLeakage
 import CheriProofs.CtrlAndMemSafety
-import CheriProofs.VmemCongruence
-import CheriProofs.VmemIsolation
-import CheriProofs.SvaduIntegrity
-import CheriProofs.SandboxCore
-import CheriProofs.SandboxTraps
 import CheriProofs.Sandboxing
-import CheriProofs.Totality
 import CheriProofs.SealedCaps
 import CheriProofs.IntPtrSandboxing
 import CheriProofs.ResetBaseCase

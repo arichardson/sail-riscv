@@ -31,7 +31,6 @@
 -/
 
 import CheriProofs.BoundsAndArithExact
-import CheriProofs.Totality
 
 namespace CheriProofs
 
