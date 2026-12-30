@@ -4,7 +4,7 @@ import TestCommon
 /-!
 # Regression Tests: Sandbox Read Confidentiality & Non-Interference
 
-Tests exercising `CheriProofs.LowEqAuto` and `CheriProofs.SandboxConfidentiality`:
+Tests exercising `CheriProofs.SandboxConfidentiality`:
 1. `lowEq_secret_pair_witness`: concrete `LowEq secretRegion` pair differing at
    `secretAddr = 0x90000000#64` (`0xAA#8` vs `0x55#8`), disjoint from `sandboxRegion`.
 2. `auth_read_bound_is_necessary`: `root_cap` violates `AuthReadFetchBoundedToVAddr`

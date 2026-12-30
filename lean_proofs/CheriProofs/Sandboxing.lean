@@ -6,8 +6,8 @@
 
   Virtual-memory translation invariants are supplied via `VmemContract R` (discharged
   unconditionally for Bare mode by `VmemContract.ofBare`; `TODO(svadu-vmem)` for paged
-  translation). Non-CHERI scalar/vector store safety is supplied via
-  `MemAccessContract vc Auth` (`TODO(mem-access-contract)`). All CHERI capability
+  translation). Non-CHERI scalar/vector instruction safety is supplied via
+  `NonCheriInstrContract vc Auth` (`TODO(non-cheri-instr-contract)`). All CHERI capability
   memory operations (`LoadCapImm`, `LoadResCap`, `StoreCapImm`, `StoreCondCap`,
   `AMOSwapCap`, `C_LY`, `C_LYSP`, `C_SY`, `C_SYSP`), sentry-jump discipline, CSR/ASR
   enforcement, and local-capability non-leakage are proved directly from Sail.
@@ -21,10 +21,12 @@
      non-leakage.
 -/
 
-import CheriProofs.CtrlAndMemSafety
+import CheriProofs.VmemContract
+import CheriProofs.CapMemSpecs
 import CheriProofs.SentryDiscipline
 import CheriProofs.LocalCapNonLeakage
 import CheriProofs.TrapAndXret
+import CheriProofs.StepAndDecode
 
 namespace CheriProofs
 
@@ -89,25 +91,6 @@ theorem CoreSandboxInv.ofStep {Auth : AuthoritySet} {R : VmemRegions} {vc : Vmem
    hvmem,
    h.hostMem.trans hhost⟩
 
-theorem CoreSandboxInv.ofVmemCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : CoreSandboxInv Auth vc s0 s)
-    (hstep : VmemCtrlStep vc s s') :
-    CoreSandboxInv Auth vc s0 s' :=
-  h.ofStep (hstep.nonCap.preserves_fullUnprivOn h.toFullUnprivSelf)
-    hstep.ctrl hstep.vmem hstep.hostMem
-
-theorem CoreSandboxInv.ofRegionCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : CoreSandboxInv Auth vc s0 s)
-    (hstep : VmemCtrlStep vc s s') :
-    CoreSandboxInv Auth vc s0 s' :=
-  h.ofVmemCtrlStep hstep
-
-theorem CoreSandboxInv.ofPureCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : CoreSandboxInv Auth vc s0 s)
-    (hstep : PureCtrlStep s s') :
-    CoreSandboxInv Auth vc s0 s' :=
-  h.ofVmemCtrlStep (hstep.toVmemCtrlStep h.vmem)
-
 /-- U-mode sandbox invariant (`CoreSandboxInv` with `true_cur_privilege = User`). -/
 structure UserSandboxInv (Auth : AuthoritySet) {R : VmemRegions} (vc : VmemContract R)
     (s0 s : State) : Prop where
@@ -123,18 +106,6 @@ theorem UserSandboxInv.ofStep {Auth : AuthoritySet} {R : VmemRegions} {vc : Vmem
     UserSandboxInv Auth vc s0 s' :=
   ⟨h.core.ofStep hstep hctrl hvmem hhost,
    hstep.unpriv.mode.privilegeEq.symm.trans h.privUser⟩
-
-theorem UserSandboxInv.ofVmemCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : UserSandboxInv Auth vc s0 s)
-    (hstep : VmemCtrlStep vc s s') :
-    UserSandboxInv Auth vc s0 s' :=
-  ⟨h.core.ofVmemCtrlStep hstep, hstep.nonCap.2.1.privilegeEq.symm.trans h.privUser⟩
-
-theorem UserSandboxInv.ofPureCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : UserSandboxInv Auth vc s0 s)
-    (hstep : PureCtrlStep s s') :
-    UserSandboxInv Auth vc s0 s' :=
-  h.ofVmemCtrlStep (hstep.toVmemCtrlStep h.core.vmem)
 
 /-- S-mode sandbox invariant (`CoreSandboxInv` with `true_cur_privilege = Supervisor`
     and `utidc` pinned to `s0`). -/
@@ -156,19 +127,6 @@ theorem SupervisorSandboxInv.ofStep {Auth : AuthoritySet} {R : VmemRegions}
    hstep.unpriv.mode.privilegeEq.symm.trans h.privSup,
    hutidc.trans h.utidcEq⟩
 
-theorem SupervisorSandboxInv.ofVmemCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : SupervisorSandboxInv Auth vc s0 s)
-    (hstep : VmemCtrlStep vc s s') :
-    SupervisorSandboxInv Auth vc s0 s' :=
-  h.ofStep (hstep.nonCap.preserves_fullUnprivOn h.core.toFullUnprivSelf)
-    hstep.ctrl hstep.vmem hstep.hostMem hstep.nonCap.utidc_eq
-
-theorem SupervisorSandboxInv.ofPureCtrlStep {Auth : AuthoritySet} {R : VmemRegions}
-    {vc : VmemContract R} {s0 s s' : State} (h : SupervisorSandboxInv Auth vc s0 s)
-    (hstep : PureCtrlStep s s') :
-    SupervisorSandboxInv Auth vc s0 s' :=
-  h.ofVmemCtrlStep (hstep.toVmemCtrlStep h.core.vmem)
-
 /-- Every capability memory access (`Cap_Read`, `Cap_Write`, `Cap_ReadWrite`) authorized
     by a capability in `Auth` targets a virtual address inside `SandboxVAddr`. -/
 def AuthBoundedToVAddr (Auth : AuthoritySet) (SandboxVAddr : BitVec 64 → Prop) : Prop :=
@@ -186,8 +144,82 @@ structure StayedInSandbox (Auth : AuthoritySet) (s s' : State) : Prop where
   privEq : s'.regs.get? Register.true_cur_privilege = s.regs.get? Register.true_cur_privilege
   mstatusCtrl : MstatusCtrlEq s s'
 
-/-- Bundled platform, virtual-memory, memory-access, and authority-bound context for
-    mode-independent sandbox proofs. -/
+/-- TLB-flush instructions handled separately from unprivileged execution. -/
+def isTlbFlushInstr : instruction → Bool
+  | .Make_instruction_S (.SFENCE_VMA _) => true
+  | .Make_instruction_S (.SINVAL_VMA _) => true
+  | _ => false
+
+/-- The 34 unprivileged capability-modifying CHERI instructions proved directly from Sail. -/
+def isCheriUnprivInstr : instruction → Bool
+  | .Make_instruction_L (.LoadCapImm _)
+  | .Make_instruction_L (.LoadResCap _)
+  | .Make_instruction_S (.StoreCapImm _)
+  | .Make_instruction_S (.StoreCondCap _)
+  | .Make_instruction_A (.AMOSwapCap _)
+  | .Make_instruction_A (.AUIPC_capmode _)
+  | .Make_instruction_C (.C_LYSP _)
+  | .Make_instruction_C (.C_LY _)
+  | .Make_instruction_C (.C_SYSP _)
+  | .Make_instruction_C (.C_SY _)
+  | .Make_instruction_C (.C_YMV _)
+  | .Make_instruction_C (.C_ADDI4SPN_capmode _)
+  | .Make_instruction_C (.C_ADDI16SP_capmode _)
+  | .Make_instruction_C (.C_JAL_capmode _)
+  | .Make_instruction_C (.C_JR_capmode _)
+  | .Make_instruction_C (.C_JALR_capmode _)
+  | .Make_instruction_Z (.ZBA_Y_RTYPE _)
+  | .Make_instruction_Z (.ZBA_Y_RTYPEUW _)
+  | .Make_instruction_J (.JAL_capmode _)
+  | .Make_instruction_J (.JALR_capmode _)
+  | .Make_instruction_Y (.YHIW _)
+  | .Make_instruction_Y (.YMV _)
+  | .Make_instruction_Y (.YADDRW _)
+  | .Make_instruction_Y (.YADDI _)
+  | .Make_instruction_Y (.YADD _)
+  | .Make_instruction_Y (.YSEALE _)
+  | .Make_instruction_Y (.YBLD _)
+  | .Make_instruction_Y (.YUNSEALS _)
+  | .Make_instruction_Y (.YMODEW _)
+  | .Make_instruction_Y (.YMODESW _)
+  | .Make_instruction_Y (.YPERMC _)
+  | .Make_instruction_Y (.YBNDSWI _)
+  | .Make_instruction_Y (.YBNDSW _)
+  | .Make_instruction_Y (.YBNDSRW _) => true
+  | _ => false
+
+/-- Explicit contract (zero custom postulates) for non-CHERI, non-privileged
+    instructions, non-`ylen` CSR ops, `check_CSR` purity, and `fetch`.
+
+    TODO(non-cheri-instr-contract): Discharge individual non-CHERI scalar/vector
+    memory loops and non-CHERI CSR handlers directly from Sail if full non-CHERI
+    verification is desired later. -/
+structure NonCheriInstrContract {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet) : Prop where
+  non_cheri_execute :
+    ∀ {s0 : State} (instr : instruction) (s : State) (res : ExecutionResult) (s' : State),
+      isPrivInstr instr = false → isTlbFlushInstr instr = false → isCheriUnprivInstr instr = false →
+      CoreSandboxInv Auth vc s0 s →
+      (execute instr).run s = .ok res s' →
+      FullUnprivInvOn R.sandboxPAddr Auth s s' ∧ CtrlRegsEq s s' ∧ vc.inv s' ∧
+        MemTagsEqOn R.hostPAddr s s' ∧ s'.regs.get? Register.utidc = s.regs.get? Register.utidc
+  non_ylen_csr_op :
+    ∀ {s0 : State} (csr : BitVec 12) (rs1 rd : regidx) (isImm : Bool) (op : csrop) (isW isR : Bool)
+      (s : State) (res : ExecutionResult) (s' : State),
+      check_CSR_priv csr .User = true → is_ylen_csr csr = false →
+      CoreSandboxInv Auth vc s0 s →
+      (handle_csr_op csr rs1 rd isImm op isW isR).run s = .ok res s' →
+      FullUnprivInvOn R.sandboxPAddr Auth s s' ∧ CtrlRegsEq s s' ∧ TlbEq s s' ∧
+        MemTagsEq s s' ∧ s'.regs.get? Register.utidc = s.regs.get? Register.utidc
+  check_csr_stateEq :
+    ∀ (csr : BitVec 12) (p : Privilege) (isW : Bool), StateEq (check_CSR csr p isW)
+  fetch_preserves :
+    ∀ {s0 : State} (s : State) (f : FetchResult) (s' : State),
+      CoreSandboxInv Auth vc s0 s →
+      (fetch ()).run s = .ok f s' →
+      CoreSandboxInv Auth vc s0 s'
+
+/-- Bundled platform, virtual-memory, non-CHERI contract, and authority-bound context
+    for mode-independent sandbox proofs. -/
 structure SandboxCtx (R : VmemRegions) (vc : VmemContract R) (Auth : AuthoritySet) : Prop where
   tagRam : TagRamContract
   plat : PlatformExterns
@@ -195,7 +227,7 @@ structure SandboxCtx (R : VmemRegions) (vc : VmemContract R) (Auth : AuthoritySe
   disjHost : DisjointPAddr R.sandboxPAddr R.hostPAddr
   vaddrBound : AuthBoundedToVAddr Auth R.sandboxVAddr
   writeBound : AuthWriteBoundedToVAddr Auth R.sandboxVAddr
-  memAccess : MemAccessContract vc Auth
+  nonCheri : NonCheriInstrContract vc Auth
 
 /-- Bundled context for shared-RAM local-capability (`G`/`SL`) non-leakage theorems. -/
 structure SharedSandboxCtx (R : VmemRegions) (vc : VmemContract R)
@@ -219,9 +251,9 @@ theorem SandboxCtx.ofBare {P : BitVec 64 → Prop} {Auth : AuthoritySet}
     (hgran : GranuleClosed P)
     (hva_bound : AuthBoundedToVAddr Auth P)
     (hwrite_bound : AuthWriteBoundedToVAddr Auth P)
-    (hmem : MemAccessContract (VmemContract.ofBare P) Auth) :
+    (hnc : NonCheriInstrContract (VmemContract.ofBare P) Auth) :
     SandboxCtx ⟨P, P, fun a => ¬ P a⟩ (VmemContract.ofBare P) Auth :=
-  ⟨htag, hplat, hgran, fun _ h1 h2 => h2 h1, hva_bound, hwrite_bound, hmem⟩
+  ⟨htag, hplat, hgran, fun _ h1 h2 => h2 h1, hva_bound, hwrite_bound, hnc⟩
 
 /-! ### 2. Sentry-Jump, `SentryEntryStateOn`, & `TrapEntryStateOn` -/
 
@@ -461,44 +493,6 @@ private theorem mem_write_cap_preserves_utidc (htag : TagRamContract) (hplat : P
     htag hplat addr pbmt cap aq rl con (fun _ _ => trivial)
     s res s' ⟨rfl, fun _ _ _ _ _ _ _ => trivial⟩ hrun).1.1
 
-private theorem capByteWriteAuthorised_of_capMemAuthorised {c : Capability} {va : BitVec 64}
-    {acc : CapAccessType}
-    (hw : acc = .Cap_Write ∨ acc = .Cap_ReadWrite)
-    (hauth : CapMemAuthorised c va acc) :
-    ∀ k < 16, CapByteWriteAuthorised c (BitVec.ofNat 64 (va.toNat + k)) := by
-  obtain ⟨ht, hnm, huns, hperm, base, top, hcb, hcase⟩ := hauth
-  have hcanw : ∃ s', (canW c).run default = .ok true s' := by
-    rcases hw with rfl | rfl
-    · exact hperm
-    · exact hperm.2
-  have hcs : Functions.cap_size.toNat = 16 := by decide
-  rw [hcs] at hcase
-  intro k hk
-  refine ⟨ht, hnm, huns, hcanw, base, top, hcb, ?_⟩
-  rcases hcase with ⟨hlo, hhi⟩ | hinf
-  · left
-    have hlt : va.toNat + k < 2 ^ 64 := by omega
-    have hto : (BitVec.ofNat 64 (va.toNat + k)).toNat = va.toNat + k := by
-      simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
-    rw [hto]; omega
-  · right; exact hinf
-
-private theorem subpage_of_aligned_16 {va : BitVec 64}
-    (halign : is_aligned_vaddr (virtaddr.Virtaddr va) Functions.cap_size.toNat = true) :
-    va.toNat % 4096 + 16 ≤ 4096 := by
-  have hdvd : 16 ∣ va.toNat := by
-    simp only [is_aligned_vaddr, beq_iff_eq] at halign
-    have hcs : Functions.cap_size.toNat = 16 := by decide
-    rw [hcs] at halign
-    have hmod : va.toNat % 16 = 0 := by
-      have : (va.toNat : Int) % (16 : Int) = 0 := by
-        simpa [BitVec.toNatInt, Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg _)] using halign
-      exact_mod_cast this
-    exact Nat.dvd_of_mod_eq_zero hmod
-  have hdvd_mod : 16 ∣ va.toNat % 4096 := (Nat.dvd_mod_iff (by decide : 16 ∣ 4096)).mpr hdvd
-  have hlt : va.toNat % 4096 < 4096 := Nat.mod_lt _ (by decide)
-  omega
-
 private theorem load_tail_fullUnprivOn (Region : BitVec 64 → Prop) (Auth : AuthoritySet)
     (s0 : State) (htag : TagRamContract)
     (rd : regidx) (v auth_val : Capability) (hv : Auth.holds v ∧ CapCanonical v)
@@ -573,6 +567,75 @@ private theorem CapStepPres.refl {R : VmemRegions} {vc : VmemContract R} {Auth :
     CapStepPres vc Auth s s :=
   ⟨hfull, CtrlRegsEq.refl s, hv, MemTagsEqOn.refl R.hostPAddr s, rfl⟩
 
+private theorem load_outcome_preserves
+    {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
+    (ctx : SandboxCtx R vc Auth)
+    (rd rs1 : regidx) (isRes aq rl : Bool) (offset : BitVec 64)
+    {s s' : State} {res : ExecutionResult}
+    (hfull : FullUnprivInvOn R.sandboxPAddr Auth s s)
+    (hv : vc.inv s)
+    (h : CapLoadOutcome rd isRes aq rl offset rs1 s res s') :
+    CapStepPres vc Auth s s' := by
+  let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := h
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_m, _, bC, tr, s_tr, _, htr, hrest⟩
+  · exact CapStepPres.refl hfull hv
+  · have hauth_cap := (U.get_cheri_mode_cap_addr rs1 offset s (auth_val, vaddr) s hfull hga).2
+    have hva : R.sandboxVAddr (bits_of_virtaddr vaddr) :=
+      ctx.vaddrBound auth_val _ Cap_Read hauth_cap.1 hauth_m
+    obtain ⟨hnc_tr, hctrl_tr, hv_tr, hhost_tr⟩ := vc.translate_step vaddr _ s tr s_tr hv htr
+    have hfull_tr := hnc_tr.preserves_fullUnprivOn hfull
+    have hut_tr := hnc_tr.utidc_eq
+    cases tr with
+    | Err _ => exact hrest.2 ▸ ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
+    | Ok t =>
+      rcases t with ⟨pa, pbmt, ext_ptw⟩
+      have hpa : R.sandboxPAddr (bits_of_physaddr pa) := by
+        cases vaddr with | Virtaddr va =>
+        cases pa with | Physaddr p =>
+        exact vc.translate_pointwise hv hva htr
+      obtain ⟨mr, s_mr, hmr, hmr_rest⟩ := hrest
+      have hs_mr : s_mr = s_tr := stateEq_mem_read_cap ctx.tagRam _ pa pbmt aq (aq && rl) isRes s_tr mr s_mr hmr
+      have ⟨hfull_mr, hmr_cap⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam _ pa pbmt aq (aq && rl) isRes hpa s_tr mr s_mr hfull_tr hmr
+      cases mr with
+      | Err _ => exact hmr_rest.2 ▸ ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ hv_tr, hs_mr ▸ hhost_tr, hs_mr ▸ hut_tr⟩
+      | Ok v =>
+        rcases hmr_rest with ⟨_, _, hs'⟩ | ⟨_, s_lr, res_cap, hlr, hleg, hwy, _⟩
+        · exact hs' ▸ ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ hv_tr, hs_mr ▸ hhost_tr, hs_mr ▸ hut_tr⟩
+        · have hlr_pres : FullUnprivInvOn R.sandboxPAddr Auth s s_lr ∧ CtrlRegsEq s s_lr ∧
+              TlbSubset s_tr s_lr ∧ MemTagsEq s_tr s_lr ∧
+              s_lr.regs.get? Register.utidc = s.regs.get? Register.utidc := by
+            cases isRes with
+            | false =>
+              subst hlr
+              exact ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ TlbSubset.refl s_tr, hs_mr ▸ MemTagsEq.refl s_tr, hs_mr ▸ hut_tr⟩
+            | true =>
+              have hcs := ctx.plat.load_reservation_capState _ s_mr () s_lr hlr
+              have htlb := ctx.plat.load_reservation_tlbEq _ s_mr () s_lr hlr
+              have hflr := (PreservesInv.ofEquiv (fullUnprivInvOn_iff R.sandboxPAddr Auth s)
+                ((ctx.plat.load_reservation_capState _).toPreservesInvOn (capModeRegOnly_unprivInv Auth s)) s_mr () s_lr hfull_mr hlr).1
+              exact ⟨hflr, (hs_mr ▸ hctrl_tr).trans hcs.2.2.2.1,
+                (hs_mr ▸ htlb).toSubset, (hs_mr ▸ ⟨hcs.2.2.2.2.1, hcs.2.2.2.2.2⟩),
+                (hcs.1 .utidc rfl).symm.trans (hs_mr ▸ hut_tr)⟩
+          have hc_clr := U.clearTagIf_cap hmr_cap ((ext_ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) || Functions.not bC)
+          have hleg_d := (pureSail_legalizeLoadedPermissions _ auth_val s_lr res_cap s_lr hleg).2.1
+          have hres_cap : Auth.holds res_cap ∧ CapCanonical res_cap :=
+            ⟨Auth.downward _ _ hc_clr.1 (hleg_d.authorityLe (Auth.wellFormed _ hc_clr.1) (Auth.hasBounds _ hc_clr.1)),
+             hleg_d.preservesCanonical hc_clr.2⟩
+          have hf' := (U.wY_bits rd hres_cap s_lr () s' hlr_pres.1 hwy).1
+          have hcm' := ((UnprivCapInv.ctrlTlbMem ctx.tagRam s_lr).wY_bits rd trivial s_lr () s'
+            ⟨CtrlRegsEq.refl s_lr, TlbEq.refl s_lr, MemTagsEq.refl s_lr, rfl⟩ hwy).1
+          have hv' := vc.preserves_mem_write s_tr s'
+            (hf'.unpriv.mode.debugModeEq.symm.trans hfull_tr.unpriv.mode.debugModeEq)
+            (hf'.unpriv.mode.privilegeEq.symm.trans hfull_tr.unpriv.mode.privilegeEq)
+            (hctrl_tr.symm.trans (hlr_pres.2.1.trans hcm'.1))
+            (hlr_pres.2.2.1.trans hcm'.2.1.toSubset)
+            ((hlr_pres.2.2.2.1.trans hcm'.2.2.1).toOutside R.sandboxPAddr)
+            hv_tr
+          exact ⟨hf', hlr_pres.2.1.trans hcm'.1, hv',
+            hhost_tr.trans (hlr_pres.2.2.2.1.trans hcm'.2.2.1).toMemTagsEqOn,
+            hcm'.2.2.2.trans hlr_pres.2.2.2.2⟩
+
 private theorem execute_LoadCapImm_preserves
     {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
     (ctx : SandboxCtx R vc Auth)
@@ -581,57 +644,8 @@ private theorem execute_LoadCapImm_preserves
     (hfull : FullUnprivInvOn R.sandboxPAddr Auth s s)
     (hv : vc.inv s)
     (hrun : (execute_LoadCapImm rd rs1 imm).run s = .ok res s') :
-    CapStepPres vc Auth s s' := by
-  let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam
-  let UC := UnprivCapInv.ctrlTlbMem ctx.tagRam s
-  unfold execute_LoadCapImm at hrun; dsimp only at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨hfull1, hauth_cap⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hfull h1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_Read s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2, hs1]; exact CapStepPres.refl hfull hv
-  | none =>
-    have hva : R.sandboxVAddr (bits_of_virtaddr vaddr) :=
-      ctx.vaddrBound auth_val _ Cap_Read hauth_cap.1 (hspec2.2.1 rfl).1
-    sail_step hrun => typ, s3, h3
-    rw [(pureSail_canC_tagged_sb auth_val).stateEq h3] at hrun
-    simp only [pure_bind] at hrun
-    sail_step hrun => tr, s4, h4
-    have ⟨hnc4, hctrl4, hv4, hhost4⟩ := vc.translate_step vaddr _ s1 tr s4 (hs1 ▸ hv) h4
-    have hfull4 := hnc4.preserves_fullUnprivOn hfull1
-    have hut4 := hnc4.utidc_eq
-    rw [hs1] at hctrl4 hhost4 hut4
-    cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull4, hctrl4, hv4, hhost4, hut4⟩
-    | Ok t =>
-      rcases t with ⟨pa, pbmt, ext_ptw⟩
-      have hpa : R.sandboxPAddr (bits_of_physaddr pa) := by
-        cases vaddr with | Virtaddr va =>
-        cases pa with | Physaddr p =>
-        exact vc.translate_pointwise (hs1 ▸ hv) hva h4
-      sail_step hrun => mr, s5, h5
-      have hs5 : s5 = s4 := stateEq_mem_read_cap ctx.tagRam _ pa pbmt false false false s4 mr s5 h5
-      have ⟨hfull5, hmr⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam _ pa pbmt false false false hpa s4 mr s5 hfull4 h5
-      cases mr with
-      | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull5, hs5 ▸ hctrl4, hs5 ▸ hv4, hs5 ▸ hhost4, hs5 ▸ hut4⟩
-      | Ok v =>
-        dsimp only at hmr hrun
-        split at hrun
-        · rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull5, hs5 ▸ hctrl4, hs5 ▸ hv4, hs5 ▸ hhost4, hs5 ▸ hut4⟩
-        · have hf' := (load_tail_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam rd v auth_val hmr ext_ptw s5 res s' hfull5 hrun).1
-          have hc' := (load_tail_ctrlTlbMem ctx.tagRam s5 rd v auth_val ext_ptw s5 res s'
-            ⟨CtrlRegsEq.refl s5, TlbEq.refl s5, MemTagsEq.refl s5, rfl⟩ hrun).1
-          have hv' := vc.preserves_mem_write s5 s'
-            (hf'.unpriv.mode.debugModeEq.symm.trans (hs5 ▸ hs1 ▸ hnc4.2.1.debugModeEq))
-            (hf'.unpriv.mode.privilegeEq.symm.trans (hs5 ▸ hs1 ▸ hnc4.2.1.privilegeEq))
-            hc'.1 hc'.2.1.toSubset (hc'.2.2.1.toOutside R.sandboxPAddr) (hs5 ▸ hv4)
-          exact ⟨hf', hctrl4.trans (hs5 ▸ hc'.1), hv',
-            hhost4.trans (hs5 ▸ hc'.2.2.1.toMemTagsEqOn),
-            (hc'.2.2.2.trans (hs5 ▸ hut4))⟩
+    CapStepPres vc Auth s s' :=
+  load_outcome_preserves vc Auth ctx rd rs1 false false false _ hfull hv (execute_LoadCapImm_elim rd rs1 imm hrun)
 
 private theorem execute_LoadResCap_preserves
     {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
@@ -641,62 +655,48 @@ private theorem execute_LoadResCap_preserves
     (hfull : FullUnprivInvOn R.sandboxPAddr Auth s s)
     (hv : vc.inv s)
     (hrun : (execute_LoadResCap rd rs1 aq rl).run s = .ok res s') :
-    CapStepPres vc Auth s s' := by
+    CapStepPres vc Auth s s' :=
+  load_outcome_preserves vc Auth ctx rd rs1 true aq rl _ hfull hv (execute_LoadResCap_elim rd rs1 aq rl hrun)
+
+private theorem store_cap_bounded_of_leg
+    {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet} {s0 : State}
+    (ctx : SandboxCtx R vc Auth)
+    {rs2 : regidx} {raw_rs2 rs2_cap auth_val : Capability} {bC : Bool} {s : State}
+    (hfull : FullUnprivInvOn R.sandboxPAddr Auth s0 s)
+    (hr2 : (rY_bits rs2).run s = .ok raw_rs2 s)
+    (hleg : (legalizeStoredPermissions (clearTagIf raw_rs2 (Functions.not bC)) auth_val).run s = .ok rs2_cap s) :
+    Auth.holds rs2_cap := by
+  let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s0 ctx.tagRam
+  have hc_rs2 := (U.rY_bits rs2 s raw_rs2 s hfull hr2).2
+  have hc_clr := U.clearTagIf_cap hc_rs2 (Functions.not bC)
+  have hspec := (pureSail_legalizeStoredPermissions (clearTagIf raw_rs2 (Functions.not bC)) auth_val s rs2_cap s hleg).2.1
+  exact Auth.downward _ _ hc_clr.1 ((hspec.authorityLeStrict (Auth.wellFormed _ hc_clr.1) (Auth.hasBounds _ hc_clr.1)).toCapLeq)
+
+private theorem store_cond_tail_pres
+    {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
+    (ctx : SandboxCtx R vc Auth) (rd : regidx) (v : BitVec 64)
+    {s sa sb : State} (hpa : CapStepPres vc Auth s sa)
+    (h : ∃ s1, (wX_bits rd v).run sa = .ok () s1 ∧ (cancel_reservation ()).run s1 = .ok () sb) :
+    CapStepPres vc Auth s sb := by
   let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam
-  unfold execute_LoadResCap at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨hfull1, hauth_cap⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hfull h1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_Read s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2, hs1]; exact CapStepPres.refl hfull hv
-  | none =>
-    have hva : R.sandboxVAddr (bits_of_virtaddr vaddr) :=
-      ctx.vaddrBound auth_val _ Cap_Read hauth_cap.1 (hspec2.2.1 rfl).1
-    sail_step hrun => typ, s3, h3
-    rw [(pureSail_canC_tagged_sb auth_val).stateEq h3] at hrun
-    simp only [pure_bind] at hrun
-    sail_step hrun => tr, s4, h4
-    have ⟨hnc4, hctrl4, hv4, hhost4⟩ := vc.translate_step vaddr _ s1 tr s4 (hs1 ▸ hv) h4
-    have hfull4 := hnc4.preserves_fullUnprivOn hfull1
-    have hut4 := hnc4.utidc_eq
-    rw [hs1] at hctrl4 hhost4 hut4
-    cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull4, hctrl4, hv4, hhost4, hut4⟩
-    | Ok t =>
-      rcases t with ⟨pa, pbmt, ext_ptw⟩
-      have hpa : R.sandboxPAddr (bits_of_physaddr pa) := by
-        cases vaddr with | Virtaddr va =>
-        cases pa with | Physaddr p =>
-        exact vc.translate_pointwise (hs1 ▸ hv) hva h4
-      sail_step hrun => mr, s5, h5
-      have hs5 : s5 = s4 := stateEq_mem_read_cap ctx.tagRam _ pa pbmt aq (aq && rl) true s4 mr s5 h5
-      have ⟨hfull5, hmr⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam _ pa pbmt aq (aq && rl) true hpa s4 mr s5 hfull4 h5
-      cases mr with
-      | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull5, hs5 ▸ hctrl4, hs5 ▸ hv4, hs5 ▸ hhost4, hs5 ▸ hut4⟩
-      | Ok v =>
-        dsimp only at hmr hrun
-        split at hrun
-        · rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull5, hs5 ▸ hctrl4, hs5 ▸ hv4, hs5 ▸ hhost4, hs5 ▸ hut4⟩
-        · sail_step hrun => _, s6, h6
-          have hcs6 := ctx.plat.load_reservation_capState _ s5 _ s6 h6
-          have htlb6 := ctx.plat.load_reservation_tlbEq _ s5 _ s6 h6
-          have hfull6 := (PreservesInv.ofEquiv (fullUnprivInvOn_iff R.sandboxPAddr Auth s)
-            ((ctx.plat.load_reservation_capState _).toPreservesInvOn (capModeRegOnly_unprivInv Auth s)) s5 _ s6 hfull5 h6).1
-          have hmt6 : MemTagsEq s5 s6 := ⟨hcs6.2.2.2.2.1, hcs6.2.2.2.2.2⟩
-          have hc' := (load_tail_ctrlTlbMem ctx.tagRam s5 rd v auth_val ext_ptw s6 res s'
-            ⟨hcs6.2.2.2.1, htlb6, hmt6, (hcs6.1 .utidc rfl).symm⟩ hrun).1
-          have hf' := (load_tail_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam rd v auth_val hmr ext_ptw s6 res s' hfull6 hrun).1
-          have hv' := vc.preserves_mem_write s5 s'
-            (hf'.unpriv.mode.debugModeEq.symm.trans (hs5 ▸ hs1 ▸ hnc4.2.1.debugModeEq))
-            (hf'.unpriv.mode.privilegeEq.symm.trans (hs5 ▸ hs1 ▸ hnc4.2.1.privilegeEq))
-            hc'.1 hc'.2.1.toSubset (hc'.2.2.1.toOutside R.sandboxPAddr) (hs5 ▸ hv4)
-          exact ⟨hf', hctrl4.trans (hs5 ▸ hc'.1), hv',
-            hhost4.trans (hs5 ▸ hc'.2.2.1.toMemTagsEqOn),
-            hc'.2.2.2.trans (hs5 ▸ hut4)⟩
+  obtain ⟨s1, hwx, hcr⟩ := h
+  have hfa1 := (U.wX_bits rd v sa () s1 hpa.unpriv hwx).1
+  have hcm1 := ((UnprivCapInv.ctrlTlbMem ctx.tagRam sa).wX_bits rd v sa () s1
+    ⟨CtrlRegsEq.refl sa, TlbEq.refl sa, MemTagsEq.refl sa, rfl⟩ hwx).1
+  have hcs2 := ctx.plat.cancel_reservation_capState s1 () sb hcr
+  have htlb2 := ctx.plat.cancel_reservation_tlbEq s1 () sb hcr
+  have hfa2 := (PreservesInv.ofEquiv (fullUnprivInvOn_iff R.sandboxPAddr Auth s)
+    (ctx.plat.cancel_reservation_capState.toPreservesInvOn (capModeRegOnly_unprivInv Auth s)) s1 () sb hfa1 hcr).1
+  have hctrl12 : CtrlRegsEq sa sb := hcm1.1.trans hcs2.2.2.2.1
+  have htlb12 : TlbSubset sa sb := (hcm1.2.1.trans htlb2).toSubset
+  have hmem12 : MemTagsEq sa sb := hcm1.2.2.1.trans ⟨hcs2.2.2.2.2.1, hcs2.2.2.2.2.2⟩
+  have hv2 := vc.preserves_mem_write sa sb
+    (hfa2.unpriv.mode.debugModeEq.symm.trans hpa.unpriv.unpriv.mode.debugModeEq)
+    (hfa2.unpriv.mode.privilegeEq.symm.trans hpa.unpriv.unpriv.mode.privilegeEq)
+    hctrl12 htlb12 (hmem12.toOutside R.sandboxPAddr) hpa.vmem
+  exact ⟨hfa2, hpa.ctrl.trans hctrl12, hv2,
+    hpa.hostMem.trans hmem12.toMemTagsEqOn,
+    (hcs2.1 .utidc rfl).symm.trans (hcm1.2.2.2.trans hpa.utidcEq)⟩
 
 private theorem execute_StoreCapImm_preserves
     {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
@@ -708,68 +708,35 @@ private theorem execute_StoreCapImm_preserves
     (hrun : (execute_StoreCapImm rs2 rs1 imm).run s = .ok res s') :
     CapStepPres vc Auth s s' := by
   let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam
-  unfold execute_StoreCapImm at hrun; dsimp only at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨hfull1, hauth_cap⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hfull h1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_Write s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2, hs1]; exact CapStepPres.refl hfull hv
-  | none =>
-    obtain ⟨hauth_m, halign⟩ := hspec2.2.1 rfl
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_StoreCapImm_elim rs2 rs1 imm hrun
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_m, halign, raw_rs2, rs2_cap, bC, tr, s_tr, hr2, _, hleg, htr, hrest⟩
+  · exact CapStepPres.refl hfull hv
+  · have hauth_cap := (U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s hfull hga).2
     have hvin : ∀ k < 16, R.sandboxVAddr (BitVec.ofNat 64 ((bits_of_virtaddr vaddr).toNat + k)) :=
-      fun k hk => ctx.writeBound auth_val _ hauth_cap.1
-        (capByteWriteAuthorised_of_capMemAuthorised (Or.inl rfl) hauth_m k hk)
-    sail_step hrun => c_rs2, s3, h3
-    have hs3 : s3 = s1 := stateEq_rY_bits rs2 s1 c_rs2 s3 h3
-    have ⟨hfull3, hc_rs2⟩ := U.rY_bits rs2 s1 c_rs2 s3 hfull1 h3
-    sail_step hrun => b_canC, s4, h4
-    rw [(pureSail_canC auth_val).stateEq h4] at hrun
-    simp only [pure_bind] at hrun
-    sail_step hrun => c2, s5, h5
-    have hleg := (pureSail_legalizeStoredPermissions (clearTagIf c_rs2 (Functions.not b_canC)) auth_val).weaken fun _ h =>
-      U.downwardOf _ _ (U.clearTagIf_cap hc_rs2 (Functions.not b_canC)) h
-    have ⟨hfull5, hc2⟩ := hleg.toPreservesInvAny (I := FullUnprivInvOn R.sandboxPAddr Auth s) s3 c2 s5 hfull3 h5
-    have hs5 : s5 = s3 := (pureSail_legalizeStoredPermissions _ auth_val).stateEq h5
-    have hs5_eq : s5 = s := hs5.trans (hs3.trans hs1)
-    sail_step hrun => tr, s6, h6
-    have ⟨hnc6, hctrl6, hv6, hhost6⟩ := vc.translate_step vaddr _ s5 tr s6 (hs5_eq ▸ hv) h6
-    have hfull6 := hnc6.preserves_fullUnprivOn hfull5
-    have hut6 := hnc6.utidc_eq
-    rw [hs5_eq] at hctrl6 hhost6 hut6
+      fun k hk => ctx.writeBound auth_val _ hauth_cap.1 (capByteWriteAuthorised_of_capMemAuthorised (Or.inl rfl) hauth_m k hk)
+    have hc2 := store_cap_bounded_of_leg ctx hfull hr2 hleg
+    obtain ⟨hnc_tr, hctrl_tr, hv_tr, hhost_tr⟩ := vc.translate_step vaddr _ s tr s_tr hv htr
+    have hfull_tr := hnc_tr.preserves_fullUnprivOn hfull
+    have hut_tr := hnc_tr.utidc_eq
     cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull6, hctrl6, hv6, hhost6, hut6⟩
+    | Err _ => exact hrest.2 ▸ ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
     | Ok t =>
-      rcases t with ⟨pa, pbmt, _⟩
+      rcases t with ⟨pa, pbmt, ext_ptw⟩
       have hpa_sub : (bits_of_physaddr pa).toNat + 16 ≤ 2 ^ 64 ∧
           ∀ k < 16, R.sandboxPAddr (BitVec.ofNat 64 ((bits_of_physaddr pa).toNat + k)) := by
         cases vaddr with | Virtaddr va =>
         cases pa with | Physaddr p =>
-        exact vc.translate_subpage va 16 _ p pbmt _ s5 s6 (hs5_eq ▸ hv) (by decide) (subpage_of_aligned_16 halign) hvin h6
-      dsimp only at hrun
-      split at hrun
-      · rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull6, hctrl6, hv6, hhost6, hut6⟩
-      · sail_step hrun => mw, s7, h7
-        have hf7 := (mem_write_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat pa pbmt c2 false false false hc2.1 s6 mw s7 hfull6 h7).1
-        have hreg7 := mem_write_cap_region_safe ctx.tagRam ctx.plat ctx.granuleClosed pa pbmt c2 false false false hpa_sub.1 hpa_sub.2 s6 mw s7 h7
-        have hut7 := mem_write_cap_preserves_utidc ctx.tagRam ctx.plat pa pbmt c2 false false false s6 mw s7 h7
-        have hv7 := vc.preserves_mem_write s6 s7
-          (hf7.unpriv.mode.debugModeEq.symm.trans hfull6.unpriv.mode.debugModeEq)
-          (hf7.unpriv.mode.privilegeEq.symm.trans hfull6.unpriv.mode.privilegeEq)
-          hreg7.1 hreg7.2.1.toSubset hreg7.2.2 hv6
-        have hpres : CapStepPres vc Auth s s7 :=
-          ⟨hf7, hctrl6.trans hreg7.1, hv7,
-           hhost6.trans (hreg7.2.2.toMemTagsEqOn ctx.disjHost),
-           hut7.trans hut6⟩
-        cases mw with
-        | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hpres
-        | Ok b =>
-          cases b
-          · exact absurd hrun internal_error_not_ok
-          · rw [← (pure_ok_iff.mp hrun).2]; exact hpres
+        exact vc.translate_subpage va 16 _ p pbmt ext_ptw s s_tr hv (by decide) (subpage_of_aligned_16 halign) hvin htr
+      rcases hrest with ⟨_, _, _, hs'⟩ | ⟨_, mw, hmw, _⟩
+      · exact hs' ▸ ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
+      · have hf' := (mem_write_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat pa pbmt rs2_cap false false false hc2 s_tr mw s' hfull_tr hmw).1
+        have hreg := mem_write_cap_region_safe ctx.tagRam ctx.plat ctx.granuleClosed pa pbmt rs2_cap false false false hpa_sub.1 hpa_sub.2 s_tr mw s' hmw
+        have hut' := mem_write_cap_preserves_utidc ctx.tagRam ctx.plat pa pbmt rs2_cap false false false s_tr mw s' hmw
+        have hv' := vc.preserves_mem_write s_tr s'
+          (hf'.unpriv.mode.debugModeEq.symm.trans hfull_tr.unpriv.mode.debugModeEq)
+          (hf'.unpriv.mode.privilegeEq.symm.trans hfull_tr.unpriv.mode.privilegeEq)
+          hreg.1 hreg.2.1.toSubset hreg.2.2 hv_tr
+        exact ⟨hf', hctrl_tr.trans hreg.1, hv', hhost_tr.trans (hreg.2.2.toMemTagsEqOn ctx.disjHost), hut'.trans hut_tr⟩
 
 private theorem execute_StoreCondCap_preserves
     {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
@@ -781,93 +748,44 @@ private theorem execute_StoreCondCap_preserves
     (hrun : (execute_StoreCondCap rd rs2 rs1 aq rl).run s = .ok res s') :
     CapStepPres vc Auth s s' := by
   let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam
-  have htail : ∀ (v : BitVec 64) (sa sb : State) (out : ExecutionResult),
-      CapStepPres vc Auth s sa →
-      (do wX_bits rd v; cancel_reservation (); pure RETIRE_SUCCESS).run sa = .ok out sb →
-      CapStepPres vc Auth s sb := by
-    intro v sa sb out hpa htr
-    sail_step htr => _, s1, h1
-    have hfa1 := (U.wX_bits rd v sa () s1 hpa.unpriv h1).1
-    have hpc1 := PureCtrlRel.wX_bits ctx.tagRam rd v sa () s1 h1
-    sail_step htr => _, s2, h2
-    have hcs2 := ctx.plat.cancel_reservation_capState s1 () s2 h2
-    have htlb2 := ctx.plat.cancel_reservation_tlbEq s1 () s2 h2
-    have hfa2 := (PreservesInv.ofEquiv (fullUnprivInvOn_iff R.sandboxPAddr Auth s)
-      (ctx.plat.cancel_reservation_capState.toPreservesInvOn (capModeRegOnly_unprivInv Auth s)) s1 () s2 hfa1 h2).1
-    have hctrl12 : CtrlRegsEq sa s2 := hpc1.ctrl.trans hcs2.2.2.2.1
-    have htlb12 : TlbSubset sa s2 := (hpc1.tlb.trans htlb2).toSubset
-    have hmem12 : MemTagsEq sa s2 := hpc1.memTags.trans ⟨hcs2.2.2.2.2.1, hcs2.2.2.2.2.2⟩
-    have hv2 := vc.preserves_mem_write sa s2
-      (hfa2.unpriv.mode.debugModeEq.symm.trans hpa.unpriv.unpriv.mode.debugModeEq)
-      (hfa2.unpriv.mode.privilegeEq.symm.trans hpa.unpriv.unpriv.mode.privilegeEq)
-      hctrl12 htlb12 (hmem12.toOutside R.sandboxPAddr) hpa.vmem
-    rw [← (pure_ok_iff.mp htr).2]
-    exact ⟨hfa2, hpa.ctrl.trans hctrl12, hv2,
-      hpa.hostMem.trans hmem12.toMemTagsEqOn,
-      (hcs2.1 .utidc rfl).symm.trans (hpc1.nonCap.utidc_eq.trans hpa.utidcEq)⟩
-  unfold execute_StoreCondCap at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨hfull1, hauth_cap⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hfull h1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_Write s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2, hs1]; exact CapStepPres.refl hfull hv
-  | none =>
-    obtain ⟨hauth_m, halign⟩ := hspec2.2.1 rfl
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_StoreCondCap_elim rd rs2 rs1 aq rl hrun
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_m, halign, raw_rs2, rs2_cap, bC, tr, s_tr, hr2, _, hleg, htr, hrest⟩
+  · exact CapStepPres.refl hfull hv
+  · have hauth_cap := (U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s hfull hga).2
     have hvin : ∀ k < 16, R.sandboxVAddr (BitVec.ofNat 64 ((bits_of_virtaddr vaddr).toNat + k)) :=
-      fun k hk => ctx.writeBound auth_val _ hauth_cap.1
-        (capByteWriteAuthorised_of_capMemAuthorised (Or.inl rfl) hauth_m k hk)
-    sail_step hrun => c_rs2, s3, h3
-    have hs3 : s3 = s1 := stateEq_rY_bits rs2 s1 c_rs2 s3 h3
-    have ⟨hfull3, hc_rs2⟩ := U.rY_bits rs2 s1 c_rs2 s3 hfull1 h3
-    sail_step hrun => b_canC, s4, h4
-    rw [(pureSail_canC auth_val).stateEq h4] at hrun
-    simp only [pure_bind] at hrun
-    sail_step hrun => c2, s5, h5
-    have hleg := (pureSail_legalizeStoredPermissions (clearTagIf c_rs2 (Functions.not b_canC)) auth_val).weaken fun _ h =>
-      U.downwardOf _ _ (U.clearTagIf_cap hc_rs2 (Functions.not b_canC)) h
-    have ⟨hfull5, hc2⟩ := hleg.toPreservesInvAny (I := FullUnprivInvOn R.sandboxPAddr Auth s) s3 c2 s5 hfull3 h5
-    have hs5 : s5 = s3 := (pureSail_legalizeStoredPermissions _ auth_val).stateEq h5
-    have hs5_eq : s5 = s := hs5.trans (hs3.trans hs1)
-    sail_step hrun => tr, s6, h6
-    have ⟨hnc6, hctrl6, hv6, hhost6⟩ := vc.translate_step vaddr _ s5 tr s6 (hs5_eq ▸ hv) h6
-    have hfull6 := hnc6.preserves_fullUnprivOn hfull5
-    have hut6 := hnc6.utidc_eq
-    rw [hs5_eq] at hctrl6 hhost6 hut6
-    have hp6 : CapStepPres vc Auth s s6 := ⟨hfull6, hctrl6, hv6, hhost6, hut6⟩
+      fun k hk => ctx.writeBound auth_val _ hauth_cap.1 (capByteWriteAuthorised_of_capMemAuthorised (Or.inl rfl) hauth_m k hk)
+    have hc2 := store_cap_bounded_of_leg ctx hfull hr2 hleg
+    obtain ⟨hnc_tr, hctrl_tr, hv_tr, hhost_tr⟩ := vc.translate_step vaddr _ s tr s_tr hv htr
+    have hfull_tr := hnc_tr.preserves_fullUnprivOn hfull
+    have hut_tr := hnc_tr.utidc_eq
+    have hp_tr : CapStepPres vc Auth s s_tr := ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
     cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hp6
+    | Err _ => exact hrest.2 ▸ hp_tr
     | Ok t =>
-      rcases t with ⟨pa, pbmt, _⟩
+      rcases t with ⟨pa, pbmt, ext_ptw⟩
       have hpa_sub : (bits_of_physaddr pa).toNat + 16 ≤ 2 ^ 64 ∧
           ∀ k < 16, R.sandboxPAddr (BitVec.ofNat 64 ((bits_of_physaddr pa).toNat + k)) := by
         cases vaddr with | Virtaddr va =>
         cases pa with | Physaddr p =>
-        exact vc.translate_subpage va 16 _ p pbmt _ s5 s6 (hs5_eq ▸ hv) (by decide) (subpage_of_aligned_16 halign) hvin h6
-      dsimp only at hrun
-      split at hrun
-      · exact htail _ s6 s' res hp6 hrun
-      · split at hrun
-        · rw [← (pure_ok_iff.mp hrun).2]; exact hp6
-        · sail_step hrun => mw, s7, h7
-          have hf7 := (mem_write_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat pa pbmt c2 (aq && rl) rl true hc2.1 s6 mw s7 hfull6 h7).1
-          have hreg7 := mem_write_cap_region_safe ctx.tagRam ctx.plat ctx.granuleClosed pa pbmt c2 (aq && rl) rl true hpa_sub.1 hpa_sub.2 s6 mw s7 h7
-          have hut7 := mem_write_cap_preserves_utidc ctx.tagRam ctx.plat pa pbmt c2 (aq && rl) rl true s6 mw s7 h7
-          have hv7 := vc.preserves_mem_write s6 s7
-            (hf7.unpriv.mode.debugModeEq.symm.trans hfull6.unpriv.mode.debugModeEq)
-            (hf7.unpriv.mode.privilegeEq.symm.trans hfull6.unpriv.mode.privilegeEq)
-            hreg7.1 hreg7.2.1.toSubset hreg7.2.2 hv6
-          have hp7 : CapStepPres vc Auth s s7 :=
-            ⟨hf7, hctrl6.trans hreg7.1, hv7,
-             hhost6.trans (hreg7.2.2.toMemTagsEqOn ctx.disjHost),
-             hut7.trans hut6⟩
+        exact vc.translate_subpage va 16 _ p pbmt ext_ptw s s_tr hv (by decide) (subpage_of_aligned_16 halign) hvin htr
+      rcases hrest with ⟨_, s1, hwx, hcr, _⟩ | ⟨_, hsc⟩
+      · exact store_cond_tail_pres vc Auth ctx rd _ hp_tr ⟨s1, hwx, hcr⟩
+      · rcases hsc with ⟨_, _, _, hs'⟩ | ⟨_, mw, s_mw, hmw, hmw_rest⟩
+        · exact hs' ▸ hp_tr
+        · have hf_mw := (mem_write_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat pa pbmt rs2_cap (aq && rl) rl true hc2 s_tr mw s_mw hfull_tr hmw).1
+          have hreg := mem_write_cap_region_safe ctx.tagRam ctx.plat ctx.granuleClosed pa pbmt rs2_cap (aq && rl) rl true hpa_sub.1 hpa_sub.2 s_tr mw s_mw hmw
+          have hut_mw := mem_write_cap_preserves_utidc ctx.tagRam ctx.plat pa pbmt rs2_cap (aq && rl) rl true s_tr mw s_mw hmw
+          have hv_mw := vc.preserves_mem_write s_tr s_mw
+            (hf_mw.unpriv.mode.debugModeEq.symm.trans hfull_tr.unpriv.mode.debugModeEq)
+            (hf_mw.unpriv.mode.privilegeEq.symm.trans hfull_tr.unpriv.mode.privilegeEq)
+            hreg.1 hreg.2.1.toSubset hreg.2.2 hv_tr
+          have hp_mw : CapStepPres vc Auth s s_mw :=
+            ⟨hf_mw, hctrl_tr.trans hreg.1, hv_mw, hhost_tr.trans (hreg.2.2.toMemTagsEqOn ctx.disjHost), hut_mw.trans hut_tr⟩
           cases mw with
-          | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hp7
+          | Err _ => exact hmw_rest.2 ▸ hp_mw
           | Ok b =>
-            cases b <;> exact htail _ s7 s' res hp7 hrun
+            obtain ⟨s1, hwx, hcr, _⟩ := hmw_rest
+            exact store_cond_tail_pres vc Auth ctx rd _ hp_mw ⟨s1, hwx, hcr⟩
 
 private theorem execute_AMOSwapCap_preserves
     {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
@@ -879,94 +797,69 @@ private theorem execute_AMOSwapCap_preserves
     (hrun : (execute_AMOSwapCap rd rs2 rs1 aq rl).run s = .ok res s') :
     CapStepPres vc Auth s s' := by
   let U := UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam
-  unfold execute_AMOSwapCap at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨hfull1, hauth_cap⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hfull h1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_ReadWrite s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2, hs1]; exact CapStepPres.refl hfull hv
-  | none =>
-    obtain ⟨hauth_m, halign⟩ := hspec2.2.1 rfl
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_AMOSwapCap_elim rd rs2 rs1 aq rl hrun
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_m, halign, raw_rs2, rs2_cap, bC, acc, tr, s_tr, hr2, _, hleg, _, htr, hrest⟩
+  · exact CapStepPres.refl hfull hv
+  · have hauth_cap := (U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s hfull hga).2
     have hva : R.sandboxVAddr (bits_of_virtaddr vaddr) := ctx.vaddrBound auth_val _ Cap_ReadWrite hauth_cap.1 hauth_m
     have hvin : ∀ k < 16, R.sandboxVAddr (BitVec.ofNat 64 ((bits_of_virtaddr vaddr).toNat + k)) :=
-      fun k hk => ctx.writeBound auth_val _ hauth_cap.1
-        (capByteWriteAuthorised_of_capMemAuthorised (Or.inr rfl) hauth_m k hk)
-    sail_step hrun => rs2_cap, s3, h3
-    have ⟨hfull3, hc_rs2⟩ := U.rY_bits rs2 s1 rs2_cap s3 hfull1 h3
-    have hs3 : s3 = s1 := stateEq_rY_bits rs2 s1 rs2_cap s3 h3
-    sail_step hrun => b_canC, s4, h4
-    rw [(pureSail_canC auth_val).stateEq h4] at hrun
-    sail_step hrun => c1, s4b, h4b
-    rcases pure_ok_iff.mp h4b with ⟨rfl, rfl⟩
-    sail_step hrun => c2, s5, h5
-    have hleg := (pureSail_legalizeStoredPermissions (clearTagIf rs2_cap (Functions.not b_canC)) auth_val).weaken fun _ h =>
-      U.downwardOf _ _ (U.clearTagIf_cap hc_rs2 (Functions.not b_canC)) h
-    have ⟨hfull5, hc2⟩ := hleg.toPreservesInvAny (I := FullUnprivInvOn R.sandboxPAddr Auth s) s3 c2 s5 hfull3 h5
-    have hs5 : s5 = s3 := (pureSail_legalizeStoredPermissions _ auth_val).stateEq h5
-    sail_step hrun => typ, s5b, h5b
-    rw [(pureSail_canC_tagged_sb auth_val).stateEq h5b] at hrun
-    sail_step hrun => acc, s5c, h5c
-    rw [← (pure_ok_iff.mp h5c).2] at hrun
-    have hs5_eq : s5 = s := hs5.trans (hs3.trans hs1)
-    sail_step hrun => tr, s6, h6
-    have ⟨hnc6, hctrl6, hv6, hhost6⟩ := vc.translate_step vaddr acc s5 tr s6 (hs5_eq ▸ hv) h6
-    have hfull6 := hnc6.preserves_fullUnprivOn hfull5
-    have hut6 := hnc6.utidc_eq
-    rw [hs5_eq] at hctrl6 hhost6 hut6
+      fun k hk => ctx.writeBound auth_val _ hauth_cap.1 (capByteWriteAuthorised_of_capMemAuthorised (Or.inr rfl) hauth_m k hk)
+    have hc2 := store_cap_bounded_of_leg ctx hfull hr2 hleg
+    obtain ⟨hnc_tr, hctrl_tr, hv_tr, hhost_tr⟩ := vc.translate_step vaddr acc s tr s_tr hv htr
+    have hfull_tr := hnc_tr.preserves_fullUnprivOn hfull
+    have hut_tr := hnc_tr.utidc_eq
     cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull6, hctrl6, hv6, hhost6, hut6⟩
+    | Err _ => exact hrest.2 ▸ ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
     | Ok t =>
       rcases t with ⟨pa, pbmt, ext_ptw⟩
       have hpa : R.sandboxPAddr (bits_of_physaddr pa) := by
         cases vaddr with | Virtaddr va =>
         cases pa with | Physaddr p =>
-        exact vc.translate_pointwise (hs5_eq ▸ hv) hva h6
+        exact vc.translate_pointwise hv hva htr
       have hpa_sub : (bits_of_physaddr pa).toNat + 16 ≤ 2 ^ 64 ∧
           ∀ k < 16, R.sandboxPAddr (BitVec.ofNat 64 ((bits_of_physaddr pa).toNat + k)) := by
         cases vaddr with | Virtaddr va =>
         cases pa with | Physaddr p =>
-        exact vc.translate_subpage va 16 acc p pbmt ext_ptw s5 s6 (hs5_eq ▸ hv) (by decide) (subpage_of_aligned_16 halign) hvin h6
-      dsimp only at hrun
-      split at hrun
-      · rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull6, hctrl6, hv6, hhost6, hut6⟩
-      · sail_step hrun => mr, s7, h7
-        have hs7 : s7 = s6 := stateEq_mem_read_cap ctx.tagRam acc pa pbmt aq (aq && rl) false s6 mr s7 h7
-        have ⟨hfull7, hmr⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam acc pa pbmt aq (aq && rl) false hpa s6 mr s7 hfull6 h7
+        exact vc.translate_subpage va 16 acc p pbmt ext_ptw s s_tr hv (by decide) (subpage_of_aligned_16 halign) hvin htr
+      rcases hrest with ⟨_, _, _, hs'⟩ | ⟨_, mr, s_mr, hmr, hmr_rest⟩
+      · exact hs' ▸ ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
+      · have hs_mr : s_mr = s_tr := stateEq_mem_read_cap ctx.tagRam acc pa pbmt aq (aq && rl) false s_tr mr s_mr hmr
+        have ⟨hfull_mr, hmr_cap⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam acc pa pbmt aq (aq && rl) false hpa s_tr mr s_mr hfull_tr hmr
         cases mr with
-        | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull7, hs7 ▸ hctrl6, hs7 ▸ hv6, hs7 ▸ hhost6, hs7 ▸ hut6⟩
+        | Err _ => exact hmr_rest.2 ▸ ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ hv_tr, hs_mr ▸ hhost_tr, hs_mr ▸ hut_tr⟩
         | Ok v =>
-          dsimp only at hmr hrun
-          split at hrun
-          · rw [← (pure_ok_iff.mp hrun).2]; exact ⟨hfull7, hs7 ▸ hctrl6, hs7 ▸ hv6, hs7 ▸ hhost6, hs7 ▸ hut6⟩
-          · sail_step hrun => mw, s8, h8
-            have hf8 := (mem_write_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat pa pbmt c2 (aq && rl) rl false hc2.1 s7 mw s8 hfull7 h8).1
-            have hreg8 := mem_write_cap_region_safe ctx.tagRam ctx.plat ctx.granuleClosed pa pbmt c2 (aq && rl) rl false hpa_sub.1 hpa_sub.2 s7 mw s8 h8
-            have hut8 := mem_write_cap_preserves_utidc ctx.tagRam ctx.plat pa pbmt c2 (aq && rl) rl false s7 mw s8 h8
-            have hv8 := vc.preserves_mem_write s7 s8
-              (hf8.unpriv.mode.debugModeEq.symm.trans hfull7.unpriv.mode.debugModeEq)
-              (hf8.unpriv.mode.privilegeEq.symm.trans hfull7.unpriv.mode.privilegeEq)
-              hreg8.1 hreg8.2.1.toSubset hreg8.2.2 (hs7 ▸ hv6)
-            have hp8 : CapStepPres vc Auth s s8 :=
-              ⟨hf8, hctrl6.trans (hs7 ▸ hreg8.1), hv8,
-               hhost6.trans (hs7 ▸ hreg8.2.2.toMemTagsEqOn ctx.disjHost),
-               hut8.trans (hs7 ▸ hut6)⟩
+          rcases hmr_rest with ⟨_, _, hs'⟩ | ⟨_, mw, s_mw, hmw, hmw_rest⟩
+          · exact hs' ▸ ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ hv_tr, hs_mr ▸ hhost_tr, hs_mr ▸ hut_tr⟩
+          · have hf_mw := (mem_write_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat pa pbmt rs2_cap (aq && rl) rl false hc2 s_mr mw s_mw hfull_mr hmw).1
+            have hreg := mem_write_cap_region_safe ctx.tagRam ctx.plat ctx.granuleClosed pa pbmt rs2_cap (aq && rl) rl false hpa_sub.1 hpa_sub.2 s_mr mw s_mw hmw
+            have hut_mw := mem_write_cap_preserves_utidc ctx.tagRam ctx.plat pa pbmt rs2_cap (aq && rl) rl false s_mr mw s_mw hmw
+            have hv_mw := vc.preserves_mem_write s_mr s_mw
+              (hf_mw.unpriv.mode.debugModeEq.symm.trans hfull_mr.unpriv.mode.debugModeEq)
+              (hf_mw.unpriv.mode.privilegeEq.symm.trans hfull_mr.unpriv.mode.privilegeEq)
+              hreg.1 hreg.2.1.toSubset hreg.2.2 (hs_mr ▸ hv_tr)
+            have hp_mw : CapStepPres vc Auth s s_mw :=
+              ⟨hf_mw, hctrl_tr.trans (hs_mr ▸ hreg.1), hv_mw,
+               hhost_tr.trans (hs_mr ▸ hreg.2.2.toMemTagsEqOn ctx.disjHost),
+               hut_mw.trans (hs_mr ▸ hut_tr)⟩
             cases mw with
-            | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hp8
+            | Err _ => exact hmw_rest.2 ▸ hp_mw
             | Ok _ =>
-              have hf' := (load_tail_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam rd v auth_val hmr ext_ptw s8 res s' hf8 hrun).1
-              have hc' := (load_tail_ctrlTlbMem ctx.tagRam s8 rd v auth_val ext_ptw s8 res s'
-                ⟨CtrlRegsEq.refl s8, TlbEq.refl s8, MemTagsEq.refl s8, rfl⟩ hrun).1
-              have hv' := vc.preserves_mem_write s8 s'
-                (hf'.unpriv.mode.debugModeEq.symm.trans hf8.unpriv.mode.debugModeEq)
-                (hf'.unpriv.mode.privilegeEq.symm.trans hf8.unpriv.mode.privilegeEq)
-                hc'.1 hc'.2.1.toSubset (hc'.2.2.1.toOutside R.sandboxPAddr) hv8
-              exact ⟨hf', hp8.ctrl.trans hc'.1, hv',
-                hp8.hostMem.trans hc'.2.2.1.toMemTagsEqOn,
-                hc'.2.2.2.trans hp8.utidcEq⟩
+              obtain ⟨res_cap, hleg_l, hwy, _⟩ := hmw_rest
+              have hc_clr := U.clearTagIf_cap hmr_cap ((ext_ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) || Functions.not bC)
+              have hleg_d := (pureSail_legalizeLoadedPermissions _ auth_val s_mw res_cap s_mw hleg_l).2.1
+              have hres_cap : Auth.holds res_cap ∧ CapCanonical res_cap :=
+                ⟨Auth.downward _ _ hc_clr.1 (hleg_d.authorityLe (Auth.wellFormed _ hc_clr.1) (Auth.hasBounds _ hc_clr.1)),
+                 hleg_d.preservesCanonical hc_clr.2⟩
+              have hf' := (U.wY_bits rd hres_cap s_mw () s' hf_mw hwy).1
+              have hcm' := ((UnprivCapInv.ctrlTlbMem ctx.tagRam s_mw).wY_bits rd trivial s_mw () s'
+                ⟨CtrlRegsEq.refl s_mw, TlbEq.refl s_mw, MemTagsEq.refl s_mw, rfl⟩ hwy).1
+              have hv' := vc.preserves_mem_write s_mw s'
+                (hf'.unpriv.mode.debugModeEq.symm.trans hf_mw.unpriv.mode.debugModeEq)
+                (hf'.unpriv.mode.privilegeEq.symm.trans hf_mw.unpriv.mode.privilegeEq)
+                hcm'.1 hcm'.2.1.toSubset (hcm'.2.2.1.toOutside R.sandboxPAddr) hv_mw
+              exact ⟨hf', hp_mw.ctrl.trans hcm'.1, hv',
+                hp_mw.hostMem.trans hcm'.2.2.1.toMemTagsEqOn,
+                hcm'.2.2.2.trans hp_mw.utidcEq⟩
 
 private theorem execute_JALR_capmode_preserves_ramOn (SandboxPAddr : BitVec 64 → Prop)
     (Auth : AuthoritySet) (htag : TagRamContract) (imm : BitVec 12) (rs1 rd : regidx) :
@@ -1122,16 +1015,6 @@ private theorem execute_cheri_caponly_ctrlTlbMem (htag : TagRamContract) (s_base
   | _ =>
     rename_i sub; cases sub <;> simp [isCheriUnprivInstr, isCapMemInstr] at hcap hcm hns
 
-/-- Reusable `RegionStoreCtx` builder over any `CoreSandboxInv`. -/
-theorem mkRegionStoreCtx {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet} {s0 : State}
-    (ctx : SandboxCtx R vc Auth) :
-    RegionStoreCtx (CoreSandboxInv Auth vc s0) Auth vc where
-  htag := ctx.tagRam
-  hplat := ctx.plat
-  hP_step _ _ hP hstep := hP.ofVmemCtrlStep hstep
-  hP_bdd _ hP := hP.bounded
-  memAccess := ctx.memAccess
-
 theorem execute_MRET_non_machine_illegal (p : Privilege) (hp : (bne p .Machine) = true)
     (arg : Unit) (s : State) (res : ExecutionResult) (s' : State)
     (hpriv : s.regs.get? Register.true_cur_privilege = some p)
@@ -1252,6 +1135,89 @@ theorem execute_SFENCE_VMA_user_illegal (rs1 rs2 : regidx) (s : State) (res : Ex
   obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hinner
   exact ⟨hres.symm, hs'.symm⟩
 
+private theorem writeReg_tlb_erase_preserves (htag : TagRamContract)
+    (s0 s s' : State) (t : Vector (Option TLB_Entry) 64) (i : Nat) (hi : i < 64)
+    (ht : s.regs.get? Register.tlb = some t)
+    (htlb : TlbSubset s0 s)
+    (hrun : (writeReg Register.tlb (vectorUpdate t i none)).run s = .ok () s') :
+    NonCapStep s s' ∧ CtrlRegsEq s s' ∧ TlbSubset s0 s' ∧ MemTagsEq s s' := by
+  have hnc := NonCapRel.writeReg_nonCap htag Register.tlb rfl (vectorUpdate t i none) s () s' hrun
+  have hs' := writeReg_ok_elim hrun
+  rw [hs'] at hnc ⊢
+  refine ⟨hnc, ⟨fun r hr => ?_, ?_⟩, ?_, ⟨rfl, fun ta b => htag.read_indep_regs_mem ta s _ s.mem b⟩⟩
+  · have hne : (Register.tlb == r) = false :=
+      beq_eq_false_iff_ne.mpr fun h => by subst h; simp [isCtrlReg] at hr
+    dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp [hne]
+  · unfold MstatusCtrlEq; dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp
+  · intro j hj ent ⟨t', ht', hent⟩
+    dsimp only at ht'
+    rw [Std.ExtDHashMap.get?_insert] at ht'
+    simp only [beq_self_eq_true, ↓reduceDIte, cast_eq, Option.some.injEq] at ht'
+    subst ht'
+    by_cases hji : j = i
+    · subst hji
+      simp only [vectorUpdate, Vector.getElem_set!_self hj] at hent
+      cases hent
+    · have hget : t[j]'hj = some ent := by
+        simpa [vectorUpdate, Vector.getElem_set!_ne hj (Ne.symm hji)] using hent
+      exact htlb j hj ent ⟨t, ht, hget⟩
+
+/-- `flush_TLB` preserves `NonCapStep`, `CtrlRegsEq`, `MemTagsEq`, and monotonically shrinks `tlb`
+    (`TlbSubset s0 s'`). -/
+theorem flush_TLB_preserves_ctrl_mem_tlbSubset (htag : TagRamContract)
+    (asid : Option (BitVec 16)) (addr : Option (BitVec 64))
+    (s0 s s' : State)
+    (htlb : TlbSubset s0 s)
+    (hrun : (flush_TLB asid addr).run s = .ok () s') :
+    NonCapStep s s' ∧ CtrlRegsEq s s' ∧ TlbSubset s0 s' ∧ MemTagsEq s s' := by
+  let P (sa sb : State) : Prop :=
+    NonCapStep sa sb ∧ CtrlRegsEq sa sb ∧ TlbSubset s0 sb ∧ MemTagsEq sa sb
+  have hP_refl : ∀ sa, TlbSubset s0 sa → P sa sa :=
+    fun sa h => ⟨NonCapStep.refl sa, CtrlRegsEq.refl sa, h, MemTagsEq.refl sa⟩
+  have hP_trans : ∀ sa sb sc, P sa sb → P sb sc → P sa sc :=
+    fun _ _ _ h1 h2 => ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h2.2.2.1, h1.2.2.2.trans h2.2.2.2⟩
+  unfold flush_TLB at hrun
+  sail_step hrun => t0, s1, ht0; rw [(readReg_ok_elim ht0).2] at hrun
+  sail_step hrun => u, s2, hu; rw [(pure_ok_iff.mp hu).2.symm] at hrun
+  sail_step hrun => lv, s3, hloop
+  rw [← (pure_ok_iff.mp hrun).2]
+  have hlen : (Vector.length t0 : Int) - 1 = 63 := by simp [Vector.length]
+  refine intRange_forIn'_preserves (P := P s) _ () (fun i _ acc => _) ?_ (hP_refl s htlb) hloop
+  intro i hmem _ sa step sb hPsa hstep
+  have hbounds : 0 ≤ i ∧ i ≤ 63 := by
+    have hm : 0 ≤ i ∧ i ≤ u := by simpa [Membership.mem] using hmem.1
+    have hu_eq : u = (Vector.length t0 : Int) - 1 := (pure_ok_iff.mp hu).1.symm
+    omega
+  have hsub := hPsa.2.2.1
+  have hstep_rel : P sa sb := by
+    sail_step hstep => t, st, ht
+    obtain ⟨hget, hst⟩ := readReg_ok_elim ht; rw [hst] at hstep
+    cases hopt : GetElem?.getElem! t i with
+    | none =>
+      simp only [hopt] at hstep
+      sail_step hstep => _, s_if, hif
+      rw [(pure_ok_iff.mp hif).2.symm] at hstep
+      simp only [pure_bind] at hstep
+      rw [← (pure_ok_iff.mp hstep).2]; exact hP_refl sa hsub
+    | some entry =>
+      simp only [hopt] at hstep
+      sail_step hstep => _, s_if, hif
+      simp only [pure_bind] at hstep
+      rw [← (pure_ok_iff.mp hstep).2]
+      by_cases hf : flush_TLB_Entry entry asid addr = true
+      · simp only [hf, ↓reduceIte] at hif
+        sail_step hif => t2, st2, ht2
+        obtain ⟨hget2, hst2⟩ := readReg_ok_elim ht2; rw [hst2] at hif
+        have hlt : i.toNat < 64 := by omega
+        have hi_eq : (i.toNat : Int) = i := by omega
+        have heq_t : t2 = t := by rw [hget] at hget2; exact Option.some.inj hget2.symm
+        subst t2
+        exact writeReg_tlb_erase_preserves htag s0 sa s_if t i.toNat hlt hget hsub
+          (by simpa [hi_eq] using hif)
+      · simp only [hf, Bool.false_eq_true, ↓reduceIte] at hif
+        rw [← (pure_ok_iff.mp hif).2]; exact hP_refl sa hsub
+  exact hP_trans s sa sb hPsa hstep_rel
+
 theorem execute_SFENCE_VMA_supervisor_preserves {R : VmemRegions} (vc : VmemContract R) (htag : TagRamContract)
     (rs1 rs2 : regidx) (s : State) (res : ExecutionResult) (s' : State)
     (hpriv : s.regs.get? Register.true_cur_privilege = some .Supervisor)
@@ -1326,7 +1292,7 @@ theorem doCSR_requires_asr_eq {Auth : AuthoritySet}
     exact hrun.2.symm
 
 theorem handle_csr_op_ddc_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
-    (htag : TagRamContract) (hplat : PlatformExterns) (s0 : State)
+    (htag : TagRamContract) (s0 : State)
     (rs1 rd : regidx) (is_imm : Bool) (op : csrop) (isW isR : Bool) :
     PreservesInv (fun st => FullUnprivInvOn SandboxPAddr Auth s0 st ∧
         (UnprivCapInv.ctrlTlbMem htag s0).inv st)
@@ -1362,26 +1328,18 @@ theorem handle_csr_op_ddc_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : 
               · exact PreservesInv.pure trivial
               · cases yw
                 · unfold write_ylen_csr_with_xlen set_ddc_xlen
-                  have hcb : ∀ addr, PureCtrlRel (csr_id_write_callback 0x03F#12 addr) := fun _ => by pure_ctrl_auto
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun res _ =>
-                    fun st a st' hi hr =>
-                      let hp := hcb res.address st a st' hr
-                      ⟨⟨hp.nonCap.preserves_fullUnprivOn hi.1,
-                        hi.2.1.trans hp.ctrl, hi.2.2.1.trans hp.tlb,
-                        hi.2.2.2.1.trans hp.memTags, hp.nonCap.utidc_eq.trans hi.2.2.2.2⟩, trivial⟩
+                    fun st a st' hi hr => by
+                      rw [stateEq_csr_id_write_callback_ylen 0x03F#12 res.address (by simp [isYlenCsrAddr]) st a st' hr]; exact ⟨hi, trivial⟩
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => hpair (U.readDDC.weaken fun _ _ => trivial) UC.readDDC
                   refine PreservesInv.bind (hpair U.readDDC UC.readDDC) fun old hold => ?_
                   refine PreservesInv.bind (pureSail_setCapCSRAddr old _).toPreservesInvAny fun c' ⟨_, hle, hcan⟩ => ?_
                   exact hpair (fullUnprivInvOn_writeReg SandboxPAddr Auth s0 htag Register.ddc (by decide) c'
                     (Auth.downward c' old hold.1 (hle (Auth.wellFormed old hold.1)).1) (hcan hold.2)) (ctrlTlbMem_write_ddc htag s0 c')
                 · unfold write_ylen_csr set_ddc
-                  have hcb : ∀ addr, PureCtrlRel (csr_id_write_callback 0x03F#12 addr) := fun _ => by pure_ctrl_auto
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun res _ =>
-                    fun st a st' hi hr =>
-                      let hp := hcb res.address st a st' hr
-                      ⟨⟨hp.nonCap.preserves_fullUnprivOn hi.1,
-                        hi.2.1.trans hp.ctrl, hi.2.2.1.trans hp.tlb,
-                        hi.2.2.2.1.trans hp.memTags, hp.nonCap.utidc_eq.trans hi.2.2.2.2⟩, trivial⟩
+                    fun st a st' hi hr => by
+                      rw [stateEq_csr_id_write_callback_ylen 0x03F#12 res.address (by simp [isYlenCsrAddr]) st a st' hr]; exact ⟨hi, trivial⟩
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => hpair (U.readDDC.weaken fun _ _ => trivial) UC.readDDC
                   let stripped := { wv with tag := (wv.tag && Functions.not
                     (Functions.not sys_cheri_minimal_integrity_checks && capIsMalformed wv)) }
@@ -1450,7 +1408,7 @@ theorem handle_csr_op_readonly_tidc_preserves {SandboxPAddr : BitVec 64 → Prop
                 (UC.wX_bits rd cv.address)))
 
 private theorem handle_csr_op_utidc_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
-    (htag : TagRamContract) (hplat : PlatformExterns) (s0 : State)
+    (htag : TagRamContract) (s0 : State)
     (rs1 rd : regidx) (is_imm : Bool) (op : csrop) (isW isR : Bool) :
     PreservesInv (fun st => FullUnprivInvOn SandboxPAddr Auth s0 st ∧
         CtrlRegsEq s0 st ∧ TlbEq s0 st ∧ MemTagsEq s0 st)
@@ -1463,10 +1421,8 @@ private theorem handle_csr_op_utidc_preserves {SandboxPAddr : BitVec 64 → Prop
       exact ⟨hi, ⟨hi.1.unpriv.bounded .utidc c hg, hi.1.unpriv.canonical .utidc c hg⟩⟩
   have hstate : ∀ {α : Type} {m : SailM α}, StateEq m → PreservesInv I m :=
     fun hm st a st' hi hr => by rw [hm st a st' hr]; exact ⟨hi, trivial⟩
-  have hpair_pc : ∀ {α : Type} {m : SailM α}, PureCtrlRel m → PreservesInv I m :=
-    fun hm st a st' hi hr =>
-      let hp := hm st a st' hr
-      ⟨⟨hp.nonCap.preserves_fullUnprivOn hi.1, hi.2.1.trans hp.ctrl, hi.2.2.1.trans hp.tlb, hi.2.2.2.trans hp.memTags⟩, trivial⟩
+  have hpair_se : ∀ {α : Type} {m : SailM α}, StateEq m → PreservesInv I m :=
+    fun hm st a st' hi hr => by rw [hm st a st' hr]; exact ⟨hi, trivial⟩
   have hpair_u : ∀ {α : Type} {m : SailM α} {P : α → Prop},
       PreservesInv (FullUnprivInvOn SandboxPAddr Auth s0) m P →
       (∀ base, PreservesInv (UnprivCapInv.ctrlTlbMem htag base).inv m (fun _ => True)) →
@@ -1498,7 +1454,7 @@ private theorem handle_csr_op_utidc_preserves {SandboxPAddr : BitVec 64 → Prop
               · cases yw
                 · unfold write_ylen_csr_with_xlen set_utidc_xlen
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun res _ =>
-                    hpair_pc (by pure_ctrl_auto : PureCtrlRel (csr_id_write_callback 0x07F#12 res.address))
+                    hpair_se (stateEq_csr_id_write_callback_ylen 0x07F#12 res.address (by simp [isYlenCsrAddr]))
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => hread_u.weaken fun _ _ => trivial
                   refine PreservesInv.bind hread_u fun old hold => ?_
                   refine PreservesInv.bind (pureSail_setCapAddrChecked old _ false).toPreservesInvAny fun c' ⟨_, hle, _, _, hcan_imp⟩ => ?_
@@ -1510,7 +1466,7 @@ private theorem handle_csr_op_utidc_preserves {SandboxPAddr : BitVec 64 → Prop
                   exact ⟨⟨hf', hi.2.1.trans hc'.1, hi.2.2.1.trans hc'.2.1, hi.2.2.2.trans hc'.2.2⟩, trivial⟩
                 · unfold write_ylen_csr set_utidc
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun res _ =>
-                    hpair_pc (by pure_ctrl_auto : PureCtrlRel (csr_id_write_callback 0x07F#12 res.address))
+                    hpair_se (stateEq_csr_id_write_callback_ylen 0x07F#12 res.address (by simp [isYlenCsrAddr]))
                   refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => hread_u.weaken fun _ _ => trivial
                   let stripped := { wv with tag := (wv.tag && Functions.not
                     (Functions.not sys_cheri_minimal_integrity_checks && capIsMalformed wv)) }
@@ -1535,84 +1491,75 @@ private theorem handle_csr_op_utidc_preserves {SandboxPAddr : BitVec 64 → Prop
               · exact hpair_u ((NonCapRel.wX_bits htag rd cv.address).toPreservesFullUnprivOn SandboxPAddr Auth s0)
                   fun b => (UnprivCapInv.ctrlTlbMem htag b).wX_bits rd cv.address))
 
-theorem doCSR_user_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
-    (htag : TagRamContract) (hplat : PlatformExterns)
+theorem doCSR_user_preserves {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet}
+    (ctx : SandboxCtx R vc Auth)
     (csr : BitVec 12) (rs1 rd : regidx) (op : csrop) (isW isImm : Bool)
-    (s : State) (res : ExecutionResult) (s' : State)
-    (hpriv : s.regs.get? Register.true_cur_privilege = some .User)
-    (hdbg : s.regs.get? Register.debug_mode_active = some false)
-    (hfull : FullUnprivInvOn SandboxPAddr Auth s s)
+    {s0 : State} (s : State) (res : ExecutionResult) (s' : State)
+    (hinv : UserSandboxInv Auth vc s0 s)
     (hrun : (doCSR csr rs1 rd op isW isImm).run s = .ok res s') :
-    FullUnprivInvOn SandboxPAddr Auth s s' ∧
+    FullUnprivInvOn R.sandboxPAddr Auth s s' ∧
     CtrlRegsEq s s' ∧ TlbEq s s' ∧ MemTagsEq s s' ∧
     (csr ≠ 0x07F#12 ∨ isW = false → s'.regs.get? Register.utidc = s.regs.get? Register.utidc) := by
+  have hfull := hinv.core.toFullUnprivSelf
   have hcur : (cur_privilege ()).run s = .ok .User s := by
-    unfold cur_privilege; rw [esm_bind_ok (readReg_eval hdbg)]; exact readReg_eval hpriv
+    unfold cur_privilege; rw [esm_bind_ok (readReg_eval hinv.core.noDebug)]; exact readReg_eval hinv.privUser
   unfold doCSR at hrun
   rw [esm_bind_ok hcur] at hrun
   sail_step hrun => ok, sok, hok
+  rw [ctx.nonCheri.check_csr_stateEq csr .User isW s ok sok hok] at hrun
   cases hup : check_CSR_priv csr .User with
   | false =>
-    obtain ⟨rfl, hsok⟩ := check_CSR_priv_block hup hok
-    rw [hsok] at hrun
+    obtain ⟨rfl, _⟩ := check_CSR_priv_block hup hok
     simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
     exact hrun.2 ▸ ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, fun _ => rfl⟩
   | true =>
-    have hchk : PureCtrlStep s sok := (by pure_ctrl_auto : PureCtrlRel (check_CSR csr .User isW)) s ok sok hok
-    have hfull_ok := hchk.nonCap.preserves_fullUnprivOn hfull
     cases ok with
     | false =>
       simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
-      rw [← hrun.2]
-      exact ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, fun _ => hchk.nonCap.utidc_eq⟩
+      exact hrun.2 ▸ ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, fun _ => rfl⟩
     | true =>
       simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hrun
       cases hyl : is_ylen_csr csr with
       | false =>
-        unfold handle_csr_op at hrun
-        simp only [hyl, Bool.false_eq_true, ↓reduceIte] at hrun
-        have hp2 := pureCtrlRel_default_handle_csr_op_user_non_ylen htag hplat csr hup hyl rs1 rd isImm op isW _ sok res s' hrun
-        exact ⟨hp2.nonCap.preserves_fullUnprivOn hfull_ok, hchk.ctrl.trans hp2.ctrl,
-               hchk.tlb.trans hp2.tlb, hchk.memTags.trans hp2.memTags,
-               fun _ => hp2.nonCap.utidc_eq.trans hchk.nonCap.utidc_eq⟩
+        obtain ⟨hf, hc, ht, hm, hu⟩ := ctx.nonCheri.non_ylen_csr_op csr rs1 rd isImm op isW _ s res s' hup hyl hinv.core hrun
+        exact ⟨hf, hc, ht, hm, fun _ => hu⟩
       | true =>
         rcases is_ylen_csr_user_cases csr hyl hup with rfl | rfl
-        · have hres := (handle_csr_op_ddc_preserves htag hplat s rs1 rd isImm op isW _ sok res s'
-            ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, hchk.nonCap.utidc_eq⟩ hrun).1
+        · have hres := (handle_csr_op_ddc_preserves ctx.tagRam s rs1 rd isImm op isW _ s res s'
+            ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩ hrun).1
           exact ⟨hres.1, hres.2.1, hres.2.2.1, hres.2.2.2.1, fun _ => hres.2.2.2.2⟩
         · cases isW with
           | false =>
-            have hres := (handle_csr_op_readonly_tidc_preserves htag s 0x07F#12 (by decide) ?_ rs1 rd isImm op _ sok res s'
-              ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, hchk.nonCap.utidc_eq⟩ hrun).1
+            have hres := (handle_csr_op_readonly_tidc_preserves ctx.tagRam s 0x07F#12 (by decide) ?_ rs1 rd isImm op _ s res s'
+              ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩ hrun).1
             · exact ⟨hres.1, hres.2.1, hres.2.2.1, hres.2.2.2.1, fun _ => hres.2.2.2.2⟩
             · intro _ sa c sa' hfa hra
               unfold read_ylen_csr at hra
               obtain ⟨hget, rfl⟩ := readReg_ok_elim hra
               exact ⟨hfa, ⟨hfa.1.unpriv.bounded .utidc c hget, hfa.1.unpriv.canonical .utidc c hget⟩⟩
           | true =>
-            have hres := (handle_csr_op_utidc_preserves htag hplat s rs1 rd isImm op true _ sok res s'
-              ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags⟩ hrun).1
+            have hres := (handle_csr_op_utidc_preserves ctx.tagRam s rs1 rd isImm op true _ s res s'
+              ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s⟩ hrun).1
             exact ⟨hres.1, hres.2.1, hres.2.2.1, hres.2.2.2, fun hne => by
               rcases hne with h | h
               · exact absurd rfl h
               · cases h⟩
 
-theorem doCSR_supervisor_no_asr_preserves {SandboxPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
-    (htag : TagRamContract) (hplat : PlatformExterns)
+theorem doCSR_supervisor_no_asr_preserves {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet}
+    (ctx : SandboxCtx R vc Auth)
     (hno_asr : AuthHasNoASR Auth)
     (csr : BitVec 12) (rs1 rd : regidx) (op : csrop) (isW isImm : Bool)
-    (s : State) (res : ExecutionResult) (s' : State)
-    (hpriv : s.regs.get? Register.true_cur_privilege = some .Supervisor)
-    (hdbg : s.regs.get? Register.debug_mode_active = some false)
-    (hfull : FullUnprivInvOn SandboxPAddr Auth s s)
+    {s0 : State} (s : State) (res : ExecutionResult) (s' : State)
+    (hinv : SupervisorSandboxInv Auth vc s0 s)
     (hstidc : ∀ c, s.regs.get? Register.stidc = some c → Auth.holds c)
     (hpcc_tag : PccTagged s)
     (hrun : (doCSR csr rs1 rd op isW isImm).run s = .ok res s') :
-    FullUnprivInvOn SandboxPAddr Auth s s' ∧
+    FullUnprivInvOn R.sandboxPAddr Auth s s' ∧
     CtrlRegsEq s s' ∧ TlbEq s s' ∧ MemTagsEq s s' ∧
     s'.regs.get? Register.utidc = s.regs.get? Register.utidc := by
+  have hfull := hinv.core.toFullUnprivSelf
   have hcur : (cur_privilege ()).run s = .ok .Supervisor s := by
-    unfold cur_privilege; rw [esm_bind_ok (readReg_eval hdbg)]; exact readReg_eval hpriv
+    unfold cur_privilege; rw [esm_bind_ok (readReg_eval hinv.core.noDebug)]; exact readReg_eval hinv.privSup
   cases hreq : csrRequiresAsr csr isW with
   | true =>
     have hs' := doCSR_requires_asr_eq hno_asr csr rs1 rd op isW isImm hreq s res s' hfull.unpriv.bounded hpcc_tag hrun
@@ -1633,44 +1580,40 @@ theorem doCSR_supervisor_no_asr_preserves {SandboxPAddr : BitVec 64 → Prop} {A
       unfold doCSR at hrun
       rw [esm_bind_ok hcur] at hrun
       sail_step hrun => ok, sok, hok
+      rw [ctx.nonCheri.check_csr_stateEq csr .Supervisor false s ok sok hok] at hrun
       let htidc_ro : ∀ (addr : BitVec 12) (hro : is_ylen_csr addr = true ∧ addr ≠ 0x37F#12),
           (∀ (w : Capability) (sa : State) (c : Capability) (sa' : State),
-            FullUnprivInvOn SandboxPAddr Auth s sa ∧ (UnprivCapInv.ctrlTlbMem htag s).inv sa →
+            FullUnprivInvOn R.sandboxPAddr Auth s sa ∧ (UnprivCapInv.ctrlTlbMem ctx.tagRam s).inv sa →
             (read_ylen_csr addr w).run sa = .ok c sa' →
-            (FullUnprivInvOn SandboxPAddr Auth s sa' ∧ (UnprivCapInv.ctrlTlbMem htag s).inv sa') ∧
+            (FullUnprivInvOn R.sandboxPAddr Auth s sa' ∧ (UnprivCapInv.ctrlTlbMem ctx.tagRam s).inv sa') ∧
               Auth.holds c ∧ CapCanonical c) →
-          ∀ (ok isR : Bool) (sok : State),
-            (check_CSR addr .Supervisor false).run s = .ok ok sok →
+          ∀ (ok isR : Bool),
             (if Functions.not ok then Pure.pure (Illegal_Instruction ())
-             else handle_csr_op addr rs1 rd isImm op false isR).run sok = .ok res s' →
-            FullUnprivInvOn SandboxPAddr Auth s s' ∧
+             else handle_csr_op addr rs1 rd isImm op false isR).run s = .ok res s' →
+            FullUnprivInvOn R.sandboxPAddr Auth s s' ∧
             CtrlRegsEq s s' ∧ TlbEq s s' ∧ MemTagsEq s s' ∧
             s'.regs.get? Register.utidc = s.regs.get? Register.utidc := by
-        intro addr hro hread ok isR sok hok htail
-        have hchk : PureCtrlStep s sok :=
-          (by pure_ctrl_auto : PureCtrlRel (check_CSR addr .Supervisor false)) s ok sok hok
-        have hfull_ok := hchk.nonCap.preserves_fullUnprivOn hfull
+        intro addr hro hread ok isR htail
         cases ok with
         | false =>
           simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at htail
-          exact htail.2 ▸ ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, hchk.nonCap.utidc_eq⟩
+          exact htail.2 ▸ ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩
         | true =>
           simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at htail
-          exact (handle_csr_op_readonly_tidc_preserves htag s addr hro.1 hread rs1 rd isImm op isR sok res s'
-            ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, hchk.nonCap.utidc_eq⟩ htail).1
+          exact (handle_csr_op_readonly_tidc_preserves ctx.tagRam s addr hro.1 hread rs1 rd isImm op isR s res s'
+            ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩ htail).1
       rcases hcases with rfl | rfl | rfl
-      · obtain ⟨rfl, hsok⟩ := check_CSR_priv_block (csr := 0x37F#12) (p := .Supervisor) (by decide) hok
-        rw [hsok] at hrun
+      · obtain ⟨rfl, _⟩ := check_CSR_priv_block (csr := 0x37F#12) (p := .Supervisor) (by decide) hok
         simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
         exact hrun.2 ▸ ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩
-      · refine htidc_ro 0x17F#12 (by decide) ?_ ok _ sok hok hrun
+      · refine htidc_ro 0x17F#12 (by decide) ?_ ok _ hrun
         intro _ sa c sa' hfa hra
         unfold read_ylen_csr at hra
         obtain ⟨hget, rfl⟩ := readReg_ok_elim hra
         have hget_s : s.regs.get? Register.stidc = some c :=
           (hfa.1.unpriv.privCapCsrs .stidc rfl).symm.trans hget
         exact ⟨hfa, hstidc c hget_s, hfa.1.unpriv.canonical .stidc c hget⟩
-      · refine htidc_ro 0x07F#12 (by decide) ?_ ok _ sok hok hrun
+      · refine htidc_ro 0x07F#12 (by decide) ?_ ok _ hrun
         intro _ sa c sa' hfa hra
         unfold read_ylen_csr at hra
         obtain ⟨hget, rfl⟩ := readReg_ok_elim hra
@@ -1680,26 +1623,20 @@ theorem doCSR_supervisor_no_asr_preserves {SandboxPAddr : BitVec 64 → Prop} {A
       unfold doCSR at hrun
       rw [esm_bind_ok hcur] at hrun
       sail_step hrun => ok, sok, hok
-      have hchk : PureCtrlStep s sok := (by pure_ctrl_auto : PureCtrlRel (check_CSR csr .Supervisor isW)) s ok sok hok
-      have hfull_ok := hchk.nonCap.preserves_fullUnprivOn hfull
+      rw [ctx.nonCheri.check_csr_stateEq csr .Supervisor isW s ok sok hok] at hrun
       cases ok with
       | false =>
         simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at hrun
-        exact hrun.2 ▸ ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, hchk.nonCap.utidc_eq⟩
+        exact hrun.2 ▸ ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩
       | true =>
         simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hrun
         cases hyl : is_ylen_csr csr with
         | false =>
-          unfold handle_csr_op at hrun
-          simp only [hyl, Bool.false_eq_true, ↓reduceIte] at hrun
-          have hp2 := pureCtrlRel_default_handle_csr_op_user_non_ylen htag hplat csr hup hyl rs1 rd isImm op isW _ sok res s' hrun
-          exact ⟨hp2.nonCap.preserves_fullUnprivOn hfull_ok, hchk.ctrl.trans hp2.ctrl,
-                 hchk.tlb.trans hp2.tlb, hchk.memTags.trans hp2.memTags,
-                 hp2.nonCap.utidc_eq.trans hchk.nonCap.utidc_eq⟩
+          exact ctx.nonCheri.non_ylen_csr_op csr rs1 rd isImm op isW _ s res s' hup hyl hinv.core hrun
         | true =>
           rcases is_ylen_csr_user_cases csr hyl hup with rfl | rfl
-          · exact (handle_csr_op_ddc_preserves htag hplat s rs1 rd isImm op isW _ sok res s'
-              ⟨hfull_ok, hchk.ctrl, hchk.tlb, hchk.memTags, hchk.nonCap.utidc_eq⟩ hrun).1
+          · exact (handle_csr_op_ddc_preserves ctx.tagRam s rs1 rd isImm op isW _ s res s'
+              ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩ hrun).1
           · simp [isZstidCsrAddr] at hz
 
 /-- Relational characterization of a succeeding `tick_pc ()` step. -/
@@ -1841,7 +1778,7 @@ theorem fetch_preserves_coreSandboxInv {R : VmemRegions} {vc : VmemContract R} {
     (hinv : CoreSandboxInv Auth vc s0 s)
     (hrun : (fetch ()).run s = .ok f s') :
     CoreSandboxInv Auth vc s0 s' :=
-  hinv.ofVmemCtrlStep (vmemCtrlRel_fetch vc ctx.tagRam ctx.plat s f s' hrun hinv.vmem)
+  ctx.nonCheri.fetch_preserves s f s' hinv hrun
 
 /-- `fetch ()` preserves `UserSandboxInv`. -/
 theorem fetch_preserves_userSandboxInv {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet}
@@ -1849,7 +1786,8 @@ theorem fetch_preserves_userSandboxInv {R : VmemRegions} {vc : VmemContract R} {
     (hinv : UserSandboxInv Auth vc s0 s)
     (hrun : (fetch ()).run s = .ok f s') :
     UserSandboxInv Auth vc s0 s' :=
-  hinv.ofVmemCtrlStep (vmemCtrlRel_fetch vc ctx.tagRam ctx.plat s f s' hrun hinv.core.vmem)
+  ⟨ctx.nonCheri.fetch_preserves s f s' hinv.core hrun,
+   (noncap_fetch ctx.tagRam ctx.plat s f s' hrun).2.1.privilegeEq.symm.trans hinv.privUser⟩
 
 /-- `fetch ()` preserves `SupervisorSandboxInv`. -/
 theorem fetch_preserves_supervisorSandboxInv {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet}
@@ -1857,7 +1795,10 @@ theorem fetch_preserves_supervisorSandboxInv {R : VmemRegions} {vc : VmemContrac
     (hinv : SupervisorSandboxInv Auth vc s0 s)
     (hrun : (fetch ()).run s = .ok f s') :
     SupervisorSandboxInv Auth vc s0 s' :=
-  hinv.ofVmemCtrlStep (vmemCtrlRel_fetch vc ctx.tagRam ctx.plat s f s' hrun hinv.core.vmem)
+  have hnc := noncap_fetch ctx.tagRam ctx.plat s f s' hrun
+  ⟨ctx.nonCheri.fetch_preserves s f s' hinv.core hrun,
+   hnc.2.1.privilegeEq.symm.trans hinv.privSup,
+   hnc.utidc_eq.trans hinv.utidcEq⟩
 
 /-- Shared non-privileged, non-TLB-flush, non-sentry-jump `execute` preservation proof
     covering all 377 unprivileged instructions under `CoreSandboxInv`. -/
@@ -1875,8 +1816,8 @@ theorem execute_unpriv_non_sentry_preserves
   have hfull := hinv.toFullUnprivSelf
   cases hcap : isCheriUnprivInstr instr with
   | false =>
-    have hr := execute_all_non_priv_non_cap_non_sfence_regionCtrlRel (mkRegionStoreCtx ctx) instr hNotPriv hnf hcap s res s' hinv hinv.vmem hrun
-    exact ⟨hr.nonCap.preserves_fullUnprivOn hfull, hr.ctrl, hr.vmem, hr.hostMem, hr.nonCap.utidc_eq⟩
+    obtain ⟨hf, hc, hv', hm, hu⟩ := ctx.nonCheri.non_cheri_execute instr s res s' hNotPriv hnf hcap hinv hrun
+    exact ⟨hf, hc, hv', hm, hu⟩
   | true =>
     cases hcm : isCapMemInstr instr with
     | false =>
@@ -1949,15 +1890,13 @@ theorem execute_user_non_sentry_preserves
     | Make_instruction_C sub =>
       cases sub with
       | CSRReg arg =>
-        obtain ⟨hf, hc, ht, hm, _⟩ := doCSR_user_preserves ctx.tagRam ctx.plat arg.1 arg.2.1 arg.2.2.1 arg.2.2.2 _ false s res s'
-          hinv.privUser hinv.core.noDebug hfull hrun
+        obtain ⟨hf, hc, ht, hm, _⟩ := doCSR_user_preserves ctx arg.1 arg.2.1 arg.2.2.1 arg.2.2.2 _ false s res s' hinv hrun
         have hv' := vc.preserves_mem_write s s'
           hf.unpriv.mode.debugModeEq.symm
           hf.unpriv.mode.privilegeEq.symm hc ht.toSubset (hm.toOutside R.sandboxPAddr) hinv.core.vmem
         exact hinv.ofStep hf hc hv' hm.toMemTagsEqOn
       | CSRImm arg =>
-        obtain ⟨hf, hc, ht, hm, _⟩ := doCSR_user_preserves ctx.tagRam ctx.plat arg.1 (.Regidx arg.2.1) arg.2.2.1 arg.2.2.2 _ true s res s'
-          hinv.privUser hinv.core.noDebug hfull hrun
+        obtain ⟨hf, hc, ht, hm, _⟩ := doCSR_user_preserves ctx arg.1 (.Regidx arg.2.1) arg.2.2.1 arg.2.2.2 _ true s res s' hinv hrun
         have hv' := vc.preserves_mem_write s s'
           hf.unpriv.mode.debugModeEq.symm
           hf.unpriv.mode.privilegeEq.symm hc ht.toSubset (hm.toOutside R.sandboxPAddr) hinv.core.vmem
@@ -2012,17 +1951,15 @@ theorem execute_supervisor_non_sentry_preserves
     | Make_instruction_C sub =>
       cases sub with
       | CSRReg arg =>
-        obtain ⟨hf, hc, ht, hm, hut⟩ := doCSR_supervisor_no_asr_preserves ctx.tagRam ctx.plat hno_asr
-          arg.1 arg.2.1 arg.2.2.1 arg.2.2.2 _ false s res s'
-          hinv.privSup hinv.core.noDebug hfull hstidc_s hpcc_tag hrun
+        obtain ⟨hf, hc, ht, hm, hut⟩ := doCSR_supervisor_no_asr_preserves ctx hno_asr
+          arg.1 arg.2.1 arg.2.2.1 arg.2.2.2 _ false s res s' hinv hstidc_s hpcc_tag hrun
         have hv' := vc.preserves_mem_write s s'
           hf.unpriv.mode.debugModeEq.symm
           hf.unpriv.mode.privilegeEq.symm hc ht.toSubset (hm.toOutside R.sandboxPAddr) hinv.core.vmem
         exact hinv.ofStep hf hc hv' hm.toMemTagsEqOn hut
       | CSRImm arg =>
-        obtain ⟨hf, hc, ht, hm, hut⟩ := doCSR_supervisor_no_asr_preserves ctx.tagRam ctx.plat hno_asr
-          arg.1 (.Regidx arg.2.1) arg.2.2.1 arg.2.2.2 _ true s res s'
-          hinv.privSup hinv.core.noDebug hfull hstidc_s hpcc_tag hrun
+        obtain ⟨hf, hc, ht, hm, hut⟩ := doCSR_supervisor_no_asr_preserves ctx hno_asr
+          arg.1 (.Regidx arg.2.1) arg.2.2.1 arg.2.2.2 _ true s res s' hinv hstidc_s hpcc_tag hrun
         have hv' := vc.preserves_mem_write s s'
           hf.unpriv.mode.debugModeEq.symm
           hf.unpriv.mode.privilegeEq.symm hc ht.toSubset (hm.toOutside R.sandboxPAddr) hinv.core.vmem
@@ -2038,11 +1975,11 @@ theorem execute_supervisor_non_sentry_preserves
         | SFENCE_VMA arg =>
           obtain ⟨hnc, hc, hv', hm⟩ := execute_SFENCE_VMA_supervisor_preserves vc ctx.tagRam arg.1 arg.2 s res s'
             hinv.privSup hinv.core.noDebug hinv.core.vmem hrun
-          exact hinv.ofVmemCtrlStep ⟨hnc, hc, hv', hm.toMemTagsEqOn⟩
+          exact hinv.ofStep (hnc.preserves_fullUnprivOn hfull) hc hv' hm.toMemTagsEqOn hnc.utidc_eq
         | SINVAL_VMA arg =>
           obtain ⟨hnc, hc, hv', hm⟩ := execute_SFENCE_VMA_supervisor_preserves vc ctx.tagRam arg.1 arg.2 s res s'
             hinv.privSup hinv.core.noDebug hinv.core.vmem hrun
-          exact hinv.ofVmemCtrlStep ⟨hnc, hc, hv', hm.toMemTagsEqOn⟩
+          exact hinv.ofStep (hnc.preserves_fullUnprivOn hfull) hc hv' hm.toMemTagsEqOn hnc.utidc_eq
         | _ => simp [isTlbFlushInstr] at hnf
       | _ => rename_i sub; cases sub <;> simp [isTlbFlushInstr] at hnf
     | false =>
@@ -2189,7 +2126,7 @@ theorem user_sandbox_local_non_leakage {R : VmemRegions} {vc : VmemContract R}
     have hglob' : RamGlobalOn SharedPAddr s2 := by
       cases h with
       | fetch hf =>
-        exact (vmemCtrlRel_fetch vc sctx.tagRam sctx.plat s1 _ s2 hf hinv.core.vmem).nonCap.preserves_ramCapsPredOn hglob
+        exact (noncap_fetch sctx.tagRam sctx.plat s1 _ s2 hf).preserves_ramCapsPredOn hglob
       | exec _ hex htick =>
         have hg1 := execute_all_preserves_ramGlobalOn Auth s1 vc.inv SharedVAddr SharedPAddr
           sctx.tagRam sctx.plat sctx.noSL htrans _ s1 _ _ huniv hinv.core.vmem hglob hex

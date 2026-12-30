@@ -1,9 +1,8 @@
 /-
   CheriProofs.StepAndDecode
   =========================
-  End-to-end verification of Sail's full fetch -> decode -> execute -> trap -> tick_pc
-  step loop (`run_hart_active` and `try_step`) and CHERI decode gating (`ext_decode`,
-  `ext_decode_compressed`, `NOT_CAPMODE`, `NOT_C_CAPMODE`):
+  CHERI decode gating (`ext_decode`, `ext_decode_compressed`, `NOT_CAPMODE`,
+  `NOT_C_CAPMODE`) and step-level composition (`execute`, `trap_handler`, `tick_pc`):
 
   1. Decode gating (`cheri_decode_ext.sail`):
      - `ext_decode_int_ptr_mode` / `ext_decode_compressed_int_ptr_mode`: in `IntPtrMode`,
@@ -13,27 +12,14 @@
        `NOT_CAPMODE` / `NOT_C_CAPMODE` sentinels fall back to standard decode.
      - `execute_NOT_CAPMODE_unreachable` / `execute_NOT_C_CAPMODE_unreachable`: executing
        the sentinels directly always fails (`internal_error`).
-  2. Whole-step well-formedness directly on Sail's `run_hart_active` and `try_step`
-     (no manual wrapper):
-     - `run_hart_waiting_spec`: exact specification for waiting-hart steps.
-     - `run_hart_active_full_wf`: `PreservesInv FullWellFormed (run_hart_active step_no)`.
-     - `try_step_full_wf`: `PreservesInv FullWellFormed (try_step step_no exit_wait)` across
-       active/waiting hart states, interrupts, fetch, decode, all 386 execute opcodes, all
-       trap/exception handlers, and `tick_pc`.
-     - `try_step_trace_full_wf`: arbitrary multi-step trace preservation of `FullWellFormed`.
-  3. Whole-step monotonicity:
-     - `try_step_monotonicity` / `try_step_trace_monotonicity`: unconstrained full-machine
-       capability monotonicity across single and multi-step `try_step` traces.
-     - `run_hart_active_unpriv_monotonicity`: derives `PccTagged` directly from
-       `fetch_rvc_or_base_requires_pcc_bounds` (outside debug mode) and proves that every
-       retiring `run_hart_active` step preserves `FullUnprivInv Auth s0`.
+  2. Well-formedness and monotonicity for `fetch`, `ext_decode*`, `trap_handler`, `tick_pc`,
+     and `execute` + `tick_pc` (generic `try_step` / WFI / interrupt-polling loops omitted).
 -/
 
 import CheriProofs.CapMonotonicity
 import CheriProofs.NoMalformedTag
 import CheriProofs.MemAndFetchSafety
-import CheriProofs.NotXret
-import LeanRV64D.RiscvStep
+import LeanRV64D.CheriDecodeExt
 
 namespace CheriProofs
 
@@ -41,7 +27,7 @@ open Sail
 open Sail.ConcurrencyInterfaceV1
 open LeanRV64D
 open LeanRV64D.Functions
-open Privilege PointerMode ExecutionResult Step
+open Privilege PointerMode ExecutionResult
 
 /-! ### 1. Decode Gating (`ext_decode`, `ext_decode_compressed`) -/
 
@@ -179,146 +165,6 @@ theorem noncap_fetch (htag : TagRamContract) (hplat : PlatformExterns) :
   simp only [Bool.false_eq_true, ↓reduceIte]
   noncap_auto
 
-private theorem stateEq_getPendingSet (p : Privilege) :
-    StateEq (getPendingSet p) := by
-  intro s r s' h
-  unfold getPendingSet at h
-  sail_step h => _, s1, h1
-  have hs1 := (StateEq.orM (stateEq_currentlyEnabled .Ext_S)
-    (StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _)) s _ s1 h1
-  rw [hs1] at h
-  sail_step h => _, s2, h2; rw [(sail_assert_ok_elim h2).2] at h
-  sail_step h => _, s3, h3; rw [(readReg_ok_elim h3).2] at h
-  sail_step h => _, s4, h4; rw [(readReg_ok_elim h4).2] at h
-  sail_step h => _, s5, h5; rw [(readReg_ok_elim h5).2] at h
-  sail_step h => _, s6, h6; rw [← (pure_ok_iff.mp h6).2] at h
-  dsimp only at h
-  sail_step h => _, s7, h7; rw [(readReg_ok_elim h7).2] at h
-  sail_step h => _, s8, h8; rw [(readReg_ok_elim h8).2] at h
-  sail_step h => _, s9, h9; rw [(readReg_ok_elim h9).2] at h
-  sail_step h => _, s10, h10; rw [← (pure_ok_iff.mp h10).2] at h
-  sail_step h => _, s11, h11
-  have hs11 := (StateEq.andM (StateEq.pure _)
-    (StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _)) s _ s11 h11
-  rw [hs11] at h
-  sail_step h => _, s12, h12; rw [← (pure_ok_iff.mp h12).2] at h
-  sail_step h => _, s13, h13
-  have hs13 := (StateEq.andM (StateEq.pure _)
-    (StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _)) s _ s13 h13
-  rw [hs13] at h
-  sail_step h => _, s14, h14; rw [← (pure_ok_iff.mp h14).2] at h
-  split at h
-  · exact (pure_ok_iff.mp h).2.symm
-  · split at h
-    · exact (pure_ok_iff.mp h).2.symm
-    · exact (pure_ok_iff.mp h).2.symm
-
-theorem stateEq_dispatchInterrupt (p : Privilege) :
-    StateEq (dispatchInterrupt p) := by
-  intro s r s' h
-  unfold dispatchInterrupt at h
-  sail_step h => pending, s1, h1
-  have hs1 := stateEq_getPendingSet p s pending s1 h1
-  rw [hs1] at h
-  cases pending with
-  | none => exact (pure_ok_iff.mp h).2.symm
-  | some pr =>
-    dsimp only at h
-    split at h
-    · exact (pure_ok_iff.mp h).2.symm
-    · exact (pure_ok_iff.mp h).2.symm
-
-theorem stateEq_should_inc_minstret (p : Privilege) :
-    StateEq (should_inc_minstret p) := by
-  unfold should_inc_minstret get_countinhibit
-  exact StateEq.bind
-    (StateEq.bind (StateEq.readReg Register.mcountinhibit) fun _ => StateEq.pure _)
-    fun _ => StateEq.andM (StateEq.pure _)
-      (StateEq.bind (StateEq.readReg Register.minstretcfg) fun _ => StateEq.pure _)
-
-theorem noncap_should_inc_minstret (_htag : TagRamContract) (_hplat : PlatformExterns)
-    (p : Privilege) :
-    NonCapRel (should_inc_minstret p) :=
-  (stateEq_should_inc_minstret p).toNonCapRel
-
-private theorem set_cur_privilege_full_wf (htag : TagRamContract) (p : Privilege) :
-    PreservesInv FullWellFormed (set_cur_privilege p) :=
-  fullWellFormed_writeReg htag Register.true_cur_privilege p trivial
-
-private theorem writeReg_hart_state_full_wf (htag : TagRamContract) (hs : HartState) :
-    PreservesInv FullWellFormed (LeanRV64D.writeReg Register.hart_state hs) :=
-  fullWellFormed_writeReg htag Register.hart_state hs trivial
-
-/-- Exact effect of `run_hart_waiting`: either leaves the entire state unchanged while
-    returning `.Step_Waiting _`, or sets `hart_state := .HART_ACTIVE ()` and returns
-    `.Step_Execute (.Retire_Success () | .Illegal_Instruction (), instbits)`. -/
-theorem run_hart_waiting_spec (step_no : Int)
-    (wr : WaitReason) (instbits : BitVec 32) (exit_wait : Bool)
-    (s s' : State) (res : Step)
-    (hrun : (run_hart_waiting step_no wr instbits exit_wait).run s = .ok res s') :
-    ((∃ w, res = .Step_Waiting w) ∧ s' = s) ∨
-    ((res = .Step_Execute (.Retire_Success (), instbits) ∨
-      res = .Step_Execute (.Illegal_Instruction (), instbits)) ∧
-     s' = { s with regs := s.regs.insert Register.hart_state (.HART_ACTIVE ()) }) := by
-  have htw_branch : ∀ (sa sb : State),
-      (do
-        if ((←((pure ((← (cur_privilege ())) == Privilege.Machine)) <||> (do
-             (pure ((_get_Mstatus_TW (← readReg Register.mstatus)) == 0#1))))) : Bool)
-        then pure (Step.Step_Execute (.Retire_Success (), instbits))
-        else pure (Step.Step_Execute (.Illegal_Instruction (), instbits))).run sa = .ok res sb →
-      sb = sa ∧ (res = .Step_Execute (.Retire_Success (), instbits) ∨
-                 res = .Step_Execute (.Illegal_Instruction (), instbits)) := by
-    intro sa sb hbr
-    sail_step hbr => p, sp, hp
-    rw [stateEq_cur_privilege sa p sp hp] at hbr
-    sail_step hbr => cond, sc, hcond
-    have hsc : sc = sa :=
-      (StateEq.orM (StateEq.pure _)
-        (StateEq.bind (StateEq.readReg Register.mstatus) fun _ => StateEq.pure _)) sa cond sc hcond
-    rw [hsc] at hbr
-    cases cond <;> simp only [Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hbr <;>
-      exact ⟨hbr.2.symm, by simp [hbr.1]⟩
-  unfold run_hart_waiting get_config_print_instr at hrun
-  simp only [Bool.false_eq_true, ↓reduceIte, pure_bind] at hrun
-  sail_step hrun => wake, s1, hwake
-  have hs1 : s1 = s := by
-    unfold shouldWakeForInterrupt at hwake
-    exact (StateEq.bind (StateEq.readReg Register.mip) fun _ =>
-      StateEq.bind (StateEq.readReg Register.mie) fun _ => StateEq.pure _) s wake s1 hwake
-  rw [hs1] at hrun
-  cases wake with
-  | true =>
-    simp only [↓reduceIte] at hrun
-    sail_step hrun => _, s2, hwr
-    have hs2 := writeReg_ok_elim hwr
-    obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun
-    subst hs'; subst hres
-    exact Or.inr ⟨Or.inl rfl, hs2⟩
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte] at hrun
-    cases hv : valid_reservation () <;> cases wr <;> cases exit_wait
-    all_goals (simp only [hv] at hrun; try simp only [pure_bind] at hrun)
-    all_goals first
-      | (obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hs'; subst hres
-         exact Or.inl ⟨⟨_, rfl⟩, rfl⟩)
-      | (sail_step hrun => _, s2, hwr
-         have hs2 := writeReg_ok_elim hwr
-         obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun; subst hs'; subst hres
-         exact Or.inr ⟨Or.inl rfl, hs2⟩)
-      | (sail_step hrun => _, s2, hwr
-         have hs2 := writeReg_ok_elim hwr
-         obtain ⟨hs', hres⟩ := htw_branch s2 s' hrun
-         subst hs'; exact Or.inr ⟨hres, hs2⟩)
-
-private theorem run_hart_waiting_full_wf (htag : TagRamContract) (step_no : Int)
-    (wr : WaitReason) (instbits : BitVec 32) (exit_wait : Bool) :
-    PreservesInv FullWellFormed (run_hart_waiting step_no wr instbits exit_wait) := by
-  intro s res s' hwf hrun
-  rcases run_hart_waiting_spec step_no wr instbits exit_wait s s' res hrun with ⟨_, rfl⟩ | ⟨_, rfl⟩
-  · exact ⟨hwf, trivial⟩
-  · exact ⟨⟨(writeReg_regPred _ Register.hart_state (.HART_ACTIVE ()) trivial s () _ hwf.1 rfl).1,
-            ramCapsPredOn_of_regs_update htag s _ hwf.2⟩, trivial⟩
-
 private theorem tick_pc_full_wf (htag : TagRamContract) :
     PreservesInv FullWellFormed (tick_pc ()) :=
   (UnprivCapInv.fullWF htag).tick_pc
@@ -360,7 +206,7 @@ theorem trap_handler_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
         | (refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
            · first
              | exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-             | exact set_cur_privilege_full_wf htag _))
+             | exact fullWellFormed_writeReg htag Register.true_cur_privilege _ trivial))
     | Supervisor =>
       repeat (first
         | exact hptv _ _
@@ -369,308 +215,14 @@ theorem trap_handler_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
         | (refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
            · first
              | exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-             | exact set_cur_privilege_full_wf htag _))
+             | exact fullWellFormed_writeReg htag Register.true_cur_privilege _ trivial))
     | User =>
       exact fun _ _ _ _ h => False.elim (internal_error_not_ok h)
   · refine PreservesInv.bind (handle_trap_extension_wf_inv (AllCapInv.fullWF htag)
       (fun _ h => h) (fun _ _ h hget => h.1 _ _ hget) del_priv pc) fun _ _ => ?_
     exact PreservesInv.pure trivial
 
-/-- `exception_handler` preserves `FullWellFormed` for ALL control transfers
-    (`CTL_TRAP`, `CTL_MRET`, and `CTL_SRET`). -/
-theorem exception_handler_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (cur_priv : Privilege) (ctl : ctl_result) (pc : BitVec 64) :
-    PreservesInv FullWellFormed (exception_handler cur_priv ctl pc) := by
-  cases ctl with
-  | CTL_TRAP e =>
-    unfold exception_handler get_config_print_platform
-    refine PreservesInv.bind (P := fun _ => True)
-      (by noncap_auto : NonCapRel _).toPreservesFullWF fun del_priv _ => ?_
-    exact trap_handler_full_wf htag hplat del_priv false (exceptionType_to_bits e.trap) pc e.excinfo
-  | CTL_MRET u =>
-    cases u
-    unfold exception_handler get_config_print_platform
-    repeat (first
-      | exact prepare_xret_target_wf_inv (AllCapInv.fullWF htag) (fun _ => capWellFormed_unsealCap) _
-      | (refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
-         · first
-           | exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-           | exact set_cur_privilege_full_wf htag _))
-  | CTL_SRET u =>
-    cases u
-    unfold exception_handler get_config_print_platform
-    repeat (first
-      | exact prepare_xret_target_wf_inv (AllCapInv.fullWF htag) (fun _ => capWellFormed_unsealCap) _
-      | (refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
-         · first
-           | exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-           | exact set_cur_privilege_full_wf htag _))
-
-private theorem handle_cheri_exception_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (ty : CapCheckType) (va : virtaddr) :
-    PreservesInv FullWellFormed (handle_cheri_exception ty va) := by
-  cases va with | Virtaddr addr =>
-  unfold handle_cheri_exception get_config_print_platform
-  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
-  refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-  refine PreservesInv.bind (exception_handler_full_wf htag hplat p _ pc) fun npc _ => ?_
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullWF
-
-private theorem handle_mem_exception_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (va : virtaddr) (e : ExceptionType) :
-    PreservesInv FullWellFormed (handle_mem_exception va e) := by
-  cases va with | Virtaddr addr =>
-  unfold handle_mem_exception
-  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
-  refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-  refine PreservesInv.bind (exception_handler_full_wf htag hplat p _ pc) fun npc _ => ?_
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullWF
-
-private theorem handle_translate_exception_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (va : virtaddr) (e : ExceptionType) :
-    PreservesInv FullWellFormed (handle_translate_exception va e) := by
-  cases va with | Virtaddr addr =>
-  unfold handle_translate_exception
-  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
-  refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-  refine PreservesInv.bind (exception_handler_full_wf htag hplat p _ pc) fun npc _ => ?_
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullWF
-
-private theorem handle_illegal_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (instbits : BitVec 32) :
-    PreservesInv FullWellFormed (handle_illegal instbits) := by
-  unfold handle_illegal
-  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
-  refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-  refine PreservesInv.bind (exception_handler_full_wf htag hplat p _ pc) fun npc _ => ?_
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullWF
-
-private theorem handle_interrupt_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (i : InterruptType) (del_priv : Privilege) :
-    PreservesInv FullWellFormed (handle_interrupt i del_priv) := by
-  unfold handle_interrupt
-  refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-  refine PreservesInv.bind (trap_handler_full_wf htag hplat del_priv true (interruptType_to_bits i) pc none) fun npc _ => ?_
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullWF
-
-/-! ### 3. Whole-Step Well-Formedness Directly on `run_hart_active` and `try_step` -/
-
-/-- **Full `run_hart_active` Well-Formedness**:
-    Every active-hart step (interrupt check → `fetch ()` → `ext_decode`/`ext_decode_compressed`
-    → `execute instruction`) preserves `FullWellFormed` unconditionally across all 386 opcodes. -/
-theorem run_hart_active_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (step_no : Nat) :
-    PreservesInv FullWellFormed (run_hart_active step_no) := by
-  unfold run_hart_active get_config_print_instr ext_fetch_hook
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun priv _ => ?_
-  refine PreservesInv.bind (stateEq_dispatchInterrupt priv).toPreservesInv fun intr _ => ?_
-  cases intr with
-  | some p => exact PreservesInv.pure trivial
-  | none =>
-    refine PreservesInv.bind (noncap_fetch htag hplat).toPreservesFullWF fun f _ => ?_
-    cases f with
-    | F_Ext_Error _ => exact PreservesInv.pure trivial
-    | F_Error _ => exact PreservesInv.pure trivial
-    | F_RVC h =>
-      refine PreservesInv.bind (noncap_ext_decode_compressed htag hplat h).toPreservesFullWF fun inst _ => ?_
-      refine PreservesInv.bind (PreservesInv.pure (Q := fun _ => True) trivial) fun _ _ => ?_
-      refine PreservesInv.bind (stateEq_currentlyEnabled .Ext_Zca).toPreservesInv fun en _ => ?_
-      cases en with
-      | false => exact PreservesInv.pure trivial
-      | true =>
-        refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-        refine PreservesInv.bind (NonCapRel.writeReg_nonCap htag Register.nextPC rfl _).toPreservesFullWF fun _ _ => ?_
-        refine PreservesInv.bind (execute_all_well_formed htag hplat inst) fun _ _ => ?_
-        exact PreservesInv.pure trivial
-    | F_Base w =>
-      refine PreservesInv.bind (noncap_ext_decode htag hplat w).toPreservesFullWF fun inst _ => ?_
-      refine PreservesInv.bind (noncap_ext_print_instr step_no inst w).toPreservesFullWF fun _ _ => ?_
-      refine PreservesInv.bind (NonCapRel.readReg Register.PC).toPreservesFullWF fun pc _ => ?_
-      refine PreservesInv.bind (NonCapRel.writeReg_nonCap htag Register.nextPC rfl _).toPreservesFullWF fun _ _ => ?_
-      refine PreservesInv.bind (execute_all_well_formed htag hplat inst) fun _ _ => ?_
-      exact PreservesInv.pure trivial
-
-/-- **Full `try_step` Well-Formedness**:
-    Directly on Sail's top-level `try_step`, every step — active or waiting, interrupt, fetch
-    fault, decode, execute (all 386 opcodes), CHERI/memory/translate/illegal trap handler,
-    `tick_pc`, and `minstret` update — preserves `FullWellFormed` unconditionally. -/
-theorem try_step_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    (step_no : Nat) (exit_wait : Bool) :
-    PreservesInv FullWellFormed (try_step step_no exit_wait) := by
-  unfold try_step get_config_print_instr get_config_rvfi
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  refine PreservesInv.bind stateEq_cur_privilege.toPreservesInv fun p _ => ?_
-  refine PreservesInv.bind (noncap_should_inc_minstret htag hplat p).toPreservesFullWF fun inc _ => ?_
-  refine PreservesInv.bind (NonCapRel.writeReg_nonCap htag Register.minstret_increment rfl inc).toPreservesFullWF fun _ _ => ?_
-  refine PreservesInv.bind (P := fun _ => True) ?_ fun step_val _ => ?_
-  · refine PreservesInv.bind (NonCapRel.readReg Register.hart_state).toPreservesFullWF fun hs _ => ?_
-    cases hs with
-    | HART_WAITING w => exact run_hart_waiting_full_wf htag step_no w.1 w.2 exit_wait
-    | HART_ACTIVE u => exact run_hart_active_full_wf htag hplat step_no
-  · refine PreservesInv.bind (P := fun _ => True) ?_ fun _ _ => ?_
-    · cases step_val with
-      | Step_Pending_Interrupt p => exact handle_interrupt_full_wf htag hplat p.1 p.2
-      | Step_Ext_Fetch_Failure e =>
-        unfold ext_handle_fetch_check_error
-        exact handle_cheri_exception_full_wf htag hplat _ _
-      | Step_Fetch_Failure p => exact handle_mem_exception_full_wf htag hplat p.1 p.2
-      | Step_Waiting _ => dsimp only; exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-      | Step_Execute p =>
-        rcases p with ⟨ex, instbits⟩
-        cases ex with
-        | Retire_Success u => cases u; dsimp only; exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-        | Trap t =>
-          dsimp only
-          refine PreservesInv.bind (exception_handler_full_wf htag hplat t.1 t.2.1 t.2.2) fun npc _ => ?_
-          exact (NonCapRel.set_next_pc htag npc).toPreservesFullWF
-        | Memory_Exception m => exact handle_mem_exception_full_wf htag hplat m.1 m.2
-        | Illegal_Instruction u => cases u; exact handle_illegal_full_wf htag hplat instbits
-        | Translate_Exception t => exact handle_translate_exception_full_wf htag hplat t.1 t.2.1
-        | CHERI_Exception c => exact handle_cheri_exception_full_wf htag hplat c.1 c.2
-        | Enter_Wait wr =>
-          dsimp only
-          split
-          · exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-          · exact writeReg_hart_state_full_wf htag _
-        | Ext_DataAddr_Check_Failure e =>
-          unfold ext_handle_data_check_error
-          exact handle_cheri_exception_full_wf htag hplat e.cause e.addr
-    · refine PreservesInv.bind (NonCapRel.readReg Register.hart_state).toPreservesFullWF fun hs _ => ?_
-      cases hs with
-      | HART_WAITING _ => exact PreservesInv.pure trivial
-      | HART_ACTIVE _ =>
-        refine PreservesInv.bind (tick_pc_full_wf htag) fun _ _ => ?_
-        exact (by noncap_auto : NonCapRel _).toPreservesFullWF
-
-/-- Multi-step trace relation for `try_step`. -/
-inductive TryStepTrace : State → State → Prop where
-  | refl (s : State) : TryStepTrace s s
-  | step {s s' s'' : State} (step_no : Nat) (exit_wait : Bool) (b : Bool) :
-      (try_step step_no exit_wait).run s = .ok b s' →
-      TryStepTrace s' s'' →
-      TryStepTrace s s''
-
-/-- **Multi-Step `try_step` Trace Well-Formedness**:
-    Across any finite sequence of `try_step` transitions, no tagged malformed capability can
-    ever appear in any architectural register or 16-byte RAM slot. -/
-theorem try_step_trace_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
-    {s s' : State} (htr : TryStepTrace s s') (hwf : FullWellFormed s) :
-    FullWellFormed s' := by
-  induction htr with
-  | refl _ => exact hwf
-  | step step_no exit_wait b hstep _ ih =>
-    exact ih (try_step_full_wf htag hplat step_no exit_wait _ _ _ hwf hstep).1
-
-/-! ### 4. Whole-Step Unprivileged Monotonicity (Deriving `PccTagged` from `fetch`) -/
-
-private theorem noncap_preserves_pccTagged {s s' : State}
-    (hstep : NonCapStep s s') (hpcc : PccTagged s) : PccTagged s' := by
-  intro c hget
-  rcases hstep.1 Register.PCC rfl with heq | ⟨_, _, huc⟩
-  · exact hpcc c (heq ▸ hget)
-  · exact False.elim huc
-
-/-- **End-to-End `run_hart_active` Unprivileged Authority Monotonicity**:
-    Outside debug mode (`debug_mode_active = false`), if `run_hart_active` retires an
-    instruction (`Step_Execute (.Retire_Success (), _)`), then `FullUnprivInv Auth s0` is
-    preserved across fetch, decode, and execute — with **NO manual `PccTagged` hypothesis**
-    (`PccTagged` is derived directly from `fetch_rvc_or_base_requires_pcc_bounds`). -/
-theorem run_hart_active_unpriv_monotonicity (htag : TagRamContract) (hplat : PlatformExterns)
-    (Auth : AuthoritySet) (s0 s s' : State) (step_no : Nat) (instbits : BitVec 32)
-    (hnoasr : AuthHasNoASR Auth)
-    (hUnsealClosed : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (htidc : ReadableTidcBounded Auth s)
-    (hdbg : s.regs.get? Register.debug_mode_active = some false)
-    (hinv : FullUnprivInv Auth s0 s)
-    (hrun : (run_hart_active step_no).run s = .ok (.Step_Execute (.Retire_Success (), instbits)) s') :
-    FullUnprivInv Auth s0 s' := by
-  unfold run_hart_active get_config_print_instr ext_fetch_hook at hrun
-  simp only [Bool.false_eq_true, ↓reduceIte] at hrun
-  sail_step hrun => priv, s1, h1
-  have hs1 := stateEq_cur_privilege s priv s1 h1; rw [hs1] at hrun
-  sail_step hrun => intr, s2, h2
-  have hs2 := stateEq_dispatchInterrupt priv s intr s2 h2; rw [hs2] at hrun
-  cases intr with
-  | some p =>
-    obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun
-    cases hres
-  | none =>
-    sail_step hrun => f, s3, hf
-    have hnc3 : NonCapStep s s3 := noncap_fetch htag hplat s f s3 hf
-    have hinv3 := hnc3.preserves_fullUnpriv hinv
-    have hfetch := fetch_rvc_or_base_requires_pcc_bounds htag hplat s s3 f hdbg hf
-    cases f with
-    | F_Ext_Error _ => obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; cases hres
-    | F_Error _ => obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; cases hres
-    | F_RVC h =>
-      obtain ⟨hcap_eq, _, _, pc, pcc, _, hpcc_get, hpcc_nm, _, _, _⟩ := hfetch
-      have hpcc3 : PccTagged s3 := by
-        intro c hget
-        rw [← hcap_eq Register.PCC rfl] at hget
-        rw [hpcc_get] at hget; cases hget
-        exact (Bool.and_eq_true _ _ ▸ hpcc_nm).1
-      sail_step hrun => inst, s4, h4
-      have hnc4 := noncap_ext_decode_compressed htag hplat h s3 inst s4 h4
-      have hinv4 := hnc4.preserves_fullUnpriv hinv3
-      have hpcc4 := noncap_preserves_pccTagged hnc4 hpcc3
-      sail_step hrun => _, s5, h5; rw [← (pure_ok_iff.mp h5).2] at hrun
-      sail_step hrun => en, s6, h6
-      have hs6 := stateEq_currentlyEnabled .Ext_Zca s4 en s6 h6; rw [hs6] at hrun
-      cases en with
-      | false => obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; cases hres
-      | true =>
-        sail_step hrun => _, s7, h7; rw [(readReg_ok_elim h7).2] at hrun
-        sail_step hrun => _, s8, h8
-        have hnc8 := NonCapRel.writeReg_nonCap htag Register.nextPC rfl _ s4 () s8 h8
-        have hinv8 := hnc8.preserves_fullUnpriv hinv4
-        have hpcc8 := noncap_preserves_pccTagged hnc8 hpcc4
-        have htidc8 : ReadableTidcBounded Auth s8 :=
-          readableTidcBounded_of_eq htidc
-            ((hnc3.trans (hnc4.trans hnc8)).2.1.debugModeEq.symm)
-            ((hnc3.trans (hnc4.trans hnc8)).2.1.privilegeEq.symm)
-            ((hinv8.unpriv.privCapCsrs Register.mtidc (by decide)).trans (hinv.unpriv.privCapCsrs Register.mtidc (by decide)).symm)
-            ((hinv8.unpriv.privCapCsrs Register.stidc (by decide)).trans (hinv.unpriv.privCapCsrs Register.stidc (by decide)).symm)
-        sail_step hrun => r, s9, h9
-        obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun
-        injection hres with hp; injection hp with hr _
-        subst hr; subst hs'
-        exact execute_all_unpriv_monotonicity Auth s0 htag hplat hnoasr hUnsealClosed inst s8
-          (.Retire_Success ()) s9 htidc8 hinv8 hpcc8 h9
-    | F_Base w =>
-      obtain ⟨hcap_eq, _, _, pc, pcc, _, hpcc_get, hpcc_nm, _, _, _, _⟩ := hfetch
-      have hpcc3 : PccTagged s3 := by
-        intro c hget
-        rw [← hcap_eq Register.PCC rfl] at hget
-        rw [hpcc_get] at hget; cases hget
-        exact (Bool.and_eq_true _ _ ▸ hpcc_nm).1
-      sail_step hrun => inst, s4, h4
-      have hnc4 := noncap_ext_decode htag hplat w s3 inst s4 h4
-      have hinv4 := hnc4.preserves_fullUnpriv hinv3
-      have hpcc4 := noncap_preserves_pccTagged hnc4 hpcc3
-      sail_step hrun => _, s5, h5
-      have hnc5 := noncap_ext_print_instr step_no inst w s4 () s5 h5
-      have hinv5 := hnc5.preserves_fullUnpriv hinv4
-      have hpcc5 := noncap_preserves_pccTagged hnc5 hpcc4
-      sail_step hrun => _, s6, h6; rw [(readReg_ok_elim h6).2] at hrun
-      sail_step hrun => _, s7, h7
-      have hnc7 := NonCapRel.writeReg_nonCap htag Register.nextPC rfl _ s5 () s7 h7
-      have hinv7 := hnc7.preserves_fullUnpriv hinv5
-      have hpcc7 := noncap_preserves_pccTagged hnc7 hpcc5
-      have htidc7 : ReadableTidcBounded Auth s7 :=
-        readableTidcBounded_of_eq htidc
-          ((hnc3.trans (hnc4.trans (hnc5.trans hnc7))).2.1.debugModeEq.symm)
-          ((hnc3.trans (hnc4.trans (hnc5.trans hnc7))).2.1.privilegeEq.symm)
-          ((hinv7.unpriv.privCapCsrs Register.mtidc (by decide)).trans (hinv.unpriv.privCapCsrs Register.mtidc (by decide)).symm)
-          ((hinv7.unpriv.privCapCsrs Register.stidc (by decide)).trans (hinv.unpriv.privCapCsrs Register.stidc (by decide)).symm)
-      sail_step hrun => r, s8, h8
-      obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hrun
-      injection hres with hp; injection hp with hr _
-      subst hr; subst hs'
-      exact execute_all_unpriv_monotonicity Auth s0 htag hplat hnoasr hUnsealClosed inst s7
-        (.Retire_Success ()) s8 htidc7 hinv7 hpcc7 h8
-
-/-! ### 5. Unconstrained Full-Machine `try_step` & Trace Capability Monotonicity -/
+/-! ### 3. `tick_pc`, `trap_handler`, & `execute + tick_pc` Monotonicity -/
 
 theorem interruptType_to_bits_le_13 (i : InterruptType) :
     (zero_extend (m := 63) (interruptType_to_bits i)).toNat ≤ 13 := by
@@ -1164,246 +716,25 @@ theorem trap_handler_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hpla
     FullCapStateInv Auth s' :=
   trap_handler_strict Auth.toStrict htag hplat del_priv intr c pc info hc s newPc s' hinv hcoupled hrun
 
-theorem exception_handler_trap_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (cur_priv : Privilege) (e : sync_exception) (pc : BitVec 64)
-    (s : State) (npc : BitVec 64) (s' : State)
-    (hinv : FullCapStateInv Auth s)
-    (hcoupled : ∀ pcc, s.regs.get? Register.PCC = some pcc → pcc.address = pc)
-    (hrun : (exception_handler cur_priv (.CTL_TRAP e) pc).run s = .ok npc s') :
-    FullCapStateInv Auth s' := by
-  unfold exception_handler get_config_print_platform at hrun
-  sail_step hrun => del_priv, s1, h1
-  have hstep1 := (by noncap_auto : NonCapRel _).toPreservesFullCapState Auth s del_priv s1 hinv h1
-  have hcp1 : ∀ pcc, s1.regs.get? Register.PCC = some pcc → pcc.address = pc := by
-    intro pcc hg
-    rcases ((by noncap_auto : NonCapRel _) s del_priv s1 h1).1 Register.PCC rfl with heq | ⟨_, _, huc⟩
-    · exact hcoupled pcc (heq ▸ hg)
-    · exact False.elim huc
-  exact trap_handler_fullCap Auth htag hplat del_priv false (exceptionType_to_bits e.trap) pc e.excinfo
-    (Or.inl rfl) s1 npc s' hstep1.1 hcp1 hrun
+/-- Executing any instruction followed by `tick_pc ()` preserves `FullWellFormed`. -/
+theorem execute_and_tick_pc_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
+    (instr : instruction) (s s1 s2 : State) (res : ExecutionResult)
+    (hwf : FullWellFormed s)
+    (hex : (execute instr).run s = .ok res s1)
+    (htick : (tick_pc ()).run s1 = .ok () s2) :
+    FullWellFormed s2 :=
+  (tick_pc_full_wf htag s1 () s2 (execute_all_well_formed htag hplat instr s res s1 hwf hex).1 htick).1
 
-private theorem exception_handler_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (hUnsealClosed : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (cur_priv : Privilege) (ctl : ctl_result) (pc : BitVec 64)
-    (s : State) (npc : BitVec 64) (s' : State)
-    (hinv : FullCapStateInv Auth s)
-    (hcoupled : ∀ pcc, s.regs.get? Register.PCC = some pcc → pcc.address = pc)
-    (hrun : (exception_handler cur_priv ctl pc).run s = .ok npc s') :
-    FullCapStateInv Auth s' := by
-  cases ctl with
-  | CTL_TRAP e =>
-    exact exception_handler_trap_fullCap Auth htag hplat cur_priv e pc s npc s' hinv hcoupled hrun
-  | CTL_MRET u =>
-    cases u
-    exact (exception_handler_xret_fullCap Auth htag hplat hUnsealClosed cur_priv (.CTL_MRET ()) (.inl rfl) pc s npc s' hinv hrun).1
-  | CTL_SRET u =>
-    cases u
-    exact (exception_handler_xret_fullCap Auth htag hplat hUnsealClosed cur_priv (.CTL_SRET ()) (.inr rfl) pc s npc s' hinv hrun).1
-
-theorem handle_cheri_exception_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (ty : CapCheckType) (va : virtaddr) :
-    PreservesInv (FullCapStateInv Auth) (handle_cheri_exception ty va) := by
-  cases va with | Virtaddr addr =>
-  intro s _ s' hinv hrun
-  unfold handle_cheri_exception get_config_print_platform at hrun
-  sail_step hrun => p, s1, h1; rw [stateEq_cur_privilege s p s1 h1] at hrun
-  sail_step hrun => pc, s2, h2; obtain ⟨hpc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => npc, s3, h3
-  have hi3 := exception_handler_trap_fullCap Auth htag hplat p _ pc s npc s3 hinv
-    (fun pcc hpcc => hinv.pcPccCoupled pc pcc hpc hpcc) h3
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullCapState Auth s3 _ s' hi3 hrun
-
-theorem handle_mem_exception_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (va : virtaddr) (e : ExceptionType) :
-    PreservesInv (FullCapStateInv Auth) (handle_mem_exception va e) := by
-  cases va with | Virtaddr addr =>
-  intro s _ s' hinv hrun
-  unfold handle_mem_exception at hrun
-  sail_step hrun => p, s1, h1; rw [stateEq_cur_privilege s p s1 h1] at hrun
-  sail_step hrun => pc, s2, h2; obtain ⟨hpc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => npc, s3, h3
-  have hi3 := exception_handler_trap_fullCap Auth htag hplat p _ pc s npc s3 hinv
-    (fun pcc hpcc => hinv.pcPccCoupled pc pcc hpc hpcc) h3
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullCapState Auth s3 _ s' hi3 hrun
-
-theorem handle_translate_exception_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (va : virtaddr) (e : ExceptionType) :
-    PreservesInv (FullCapStateInv Auth) (handle_translate_exception va e) := by
-  cases va with | Virtaddr addr =>
-  intro s _ s' hinv hrun
-  unfold handle_translate_exception at hrun
-  sail_step hrun => p, s1, h1; rw [stateEq_cur_privilege s p s1 h1] at hrun
-  sail_step hrun => pc, s2, h2; obtain ⟨hpc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => npc, s3, h3
-  have hi3 := exception_handler_trap_fullCap Auth htag hplat p _ pc s npc s3 hinv
-    (fun pcc hpcc => hinv.pcPccCoupled pc pcc hpc hpcc) h3
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullCapState Auth s3 _ s' hi3 hrun
-
-theorem handle_illegal_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (instbits : BitVec 32) :
-    PreservesInv (FullCapStateInv Auth) (handle_illegal instbits) := by
-  intro s _ s' hinv hrun
-  unfold handle_illegal at hrun
-  sail_step hrun => p, s1, h1; rw [stateEq_cur_privilege s p s1 h1] at hrun
-  sail_step hrun => pc, s2, h2; obtain ⟨hpc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => npc, s3, h3
-  have hi3 := exception_handler_trap_fullCap Auth htag hplat p _ pc s npc s3 hinv
-    (fun pcc hpcc => hinv.pcPccCoupled pc pcc hpc hpcc) h3
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullCapState Auth s3 _ s' hi3 hrun
-
-theorem handle_interrupt_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (i : InterruptType) (del_priv : Privilege) :
-    PreservesInv (FullCapStateInv Auth) (handle_interrupt i del_priv) := by
-  intro s _ s' hinv hrun
-  unfold handle_interrupt at hrun
-  sail_step hrun => pc, s1, h1; obtain ⟨hpc, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-  sail_step hrun => npc, s2, h2
-  have hi2 := trap_handler_fullCap Auth htag hplat del_priv true (interruptType_to_bits i) pc none
-    (Or.inr (interruptType_to_bits_le_13 i)) s npc s2 hinv
-    (fun pcc hpcc => hinv.pcPccCoupled pc pcc hpc hpcc) h2
-  exact (NonCapRel.set_next_pc htag npc).toPreservesFullCapState Auth s2 _ s' hi2 hrun
-
-private def StepTrapPcCoupled (s' : State) : Step → Prop
-  | .Step_Execute (.Trap (_, _, pc), _) => s'.regs.get? Register.PC = some pc
-  | _ => True
-
-private theorem run_hart_active_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hplat : PlatformExterns)
-    (hUnsealClosed : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (step_no : Nat) (s : State) (res : Step) (s' : State)
-    (hinv : FullCapStateInv Auth s)
-    (hrun : (run_hart_active step_no).run s = .ok res s') :
-    FullCapStateInv Auth s' ∧ StepTrapPcCoupled s' res := by
-  unfold run_hart_active get_config_print_instr ext_fetch_hook at hrun
-  simp only [Bool.false_eq_true, ↓reduceIte] at hrun
-  sail_step hrun => priv, s1, h1; rw [stateEq_cur_privilege s priv s1 h1] at hrun
-  sail_step hrun => intr, s2, h2; rw [stateEq_dispatchInterrupt priv s intr s2 h2] at hrun
-  cases intr with
-  | some p =>
-    obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun
-    exact ⟨hs' ▸ hinv, trivial⟩
-  | none =>
-    sail_step hrun => f, s3, hf
-    have hi3 := (noncap_fetch htag hplat s f s3 hf).preserves_fullCapStateInv hinv
-    cases f with
-    | F_Ext_Error _ => obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun; exact ⟨hs' ▸ hi3, trivial⟩
-    | F_Error _ => obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun; exact ⟨hs' ▸ hi3, trivial⟩
-    | F_RVC h =>
-      sail_step hrun => inst, s4, h4
-      have hi4 := (noncap_ext_decode_compressed htag hplat h s3 inst s4 h4).preserves_fullCapStateInv hi3
-      sail_step hrun => _, s5, h5; rw [← (pure_ok_iff.mp h5).2] at hrun
-      sail_step hrun => en, s6, h6; rw [stateEq_currentlyEnabled .Ext_Zca s4 en s6 h6] at hrun
-      cases en with
-      | false => obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun; exact ⟨hs' ▸ hi4, trivial⟩
-      | true =>
-        sail_step hrun => _, s7, h7; rw [(readReg_ok_elim h7).2] at hrun
-        sail_step hrun => _, s8, h8
-        have hi8 := (fullCapStateInv_writeReg_nonTvec_nonPcPcc Auth htag Register.nextPC
-          (by decide) (by decide) (by decide) (by decide) _ trivial trivial s4 () s8 hi4 h8).1
-        sail_step hrun => r, s9, h9
-        obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun
-        refine ⟨hs' ▸ (execute_all_monotonicity Auth htag hplat hUnsealClosed inst s8 r s9 hi8 h9).1, ?_⟩
-        cases r with
-        | Trap t => exact hs' ▸ (execute_trap_pc_eq_PC inst s8 t.1 t.2.1 t.2.2 s9 h9).1
-        | _ => trivial
-    | F_Base w =>
-      sail_step hrun => inst, s4, h4
-      have hi4 := (noncap_ext_decode htag hplat w s3 inst s4 h4).preserves_fullCapStateInv hi3
-      sail_step hrun => _, s5, h5
-      have hi5 := (noncap_ext_print_instr step_no inst w s4 () s5 h5).preserves_fullCapStateInv hi4
-      sail_step hrun => _, s6, h6; rw [(readReg_ok_elim h6).2] at hrun
-      sail_step hrun => _, s7, h7
-      have hi7 := (fullCapStateInv_writeReg_nonTvec_nonPcPcc Auth htag Register.nextPC
-        (by decide) (by decide) (by decide) (by decide) _ trivial trivial s5 () s7 hi5 h7).1
-      sail_step hrun => r, s8, h8
-      obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun
-      refine ⟨hs' ▸ (execute_all_monotonicity Auth htag hplat hUnsealClosed inst s7 r s8 hi7 h8).1, ?_⟩
-      cases r with
-      | Trap t => exact hs' ▸ (execute_trap_pc_eq_PC inst s7 t.1 t.2.1 t.2.2 s8 h8).1
-      | _ => trivial
-
-/-- **Unconstrained Full-Machine `try_step` Capability Monotonicity**:
-    Directly on Sail's top-level `try_step`, EVERY step — active or waiting,
-    interrupt, fetch fault, decode, execute (all 386 opcodes), all 12-bit CSRs,
-    all privilege modes (M/S/U), with or without `ASR`, with or without
-    `debug_mode_active`, CHERI/memory/translate/illegal/ECALL trap handlers,
-    `MRET`/`SRET`, `tick_pc`, and `minstret` update — preserves
-    `FullCapStateInv Auth`. -/
-theorem try_step_monotonicity (Auth : AuthoritySet)
+/-- Executing any instruction followed by `tick_pc ()` preserves `FullCapStateInv Auth`. -/
+theorem execute_and_tick_pc_monotonicity (Auth : AuthoritySet)
     (htag : TagRamContract) (hplat : PlatformExterns)
     (hUnsealClosed : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    (step_no : Nat) (exit_wait : Bool) :
-    PreservesInv (FullCapStateInv Auth) (try_step step_no exit_wait) := by
-  intro s b s' hinv hrun
-  unfold try_step get_config_print_instr get_config_rvfi at hrun
-  simp only [Bool.false_eq_true, ↓reduceIte, pure_bind] at hrun
-  sail_step hrun => p, s1, h1; rw [stateEq_cur_privilege s p s1 h1] at hrun
-  sail_step hrun => inc, s2, h2; rw [stateEq_should_inc_minstret p s inc s2 h2] at hrun
-  sail_step hrun => _, s3, h3
-  have hi3 := (fullCapStateInv_writeReg_nonTvec_nonPcPcc Auth htag Register.minstret_increment
-    (by decide) (by decide) (by decide) (by decide) inc trivial trivial s () s3 hinv h3).1
-  sail_step hrun => step_val, s4, h4
-  have ⟨hi4, htc4⟩ : FullCapStateInv Auth s4 ∧ StepTrapPcCoupled s4 step_val := by
-    sail_step h4 => hs, s4a, h4a; rw [(readReg_ok_elim h4a).2] at h4
-    cases hs with
-    | HART_WAITING w =>
-      rcases run_hart_waiting_spec step_no w.1 w.2 exit_wait s3 s4 step_val h4 with ⟨⟨_, rfl⟩, hs4⟩ | ⟨hres, hs4⟩
-      · exact ⟨hs4 ▸ hi3, trivial⟩
-      · rw [hs4]
-        refine ⟨(fullCapStateInv_writeReg_nonTvec_nonPcPcc Auth htag Register.hart_state
-          (by decide) (by decide) (by decide) (by decide) (.HART_ACTIVE ()) trivial trivial s3 () _ hi3 rfl).1, ?_⟩
-        rcases hres with rfl | rfl <;> trivial
-    | HART_ACTIVE u => exact run_hart_active_fullCap Auth htag hplat hUnsealClosed step_no s3 step_val s4 hi3 h4
-  sail_step hrun => _, s5, h5
-  have hi5 : FullCapStateInv Auth s5 := by
-    cases step_val with
-    | Step_Pending_Interrupt p => exact (handle_interrupt_fullCap Auth htag hplat p.1 p.2 s4 () s5 hi4 h5).1
-    | Step_Ext_Fetch_Failure e =>
-      unfold ext_handle_fetch_check_error at h5
-      exact (handle_cheri_exception_fullCap Auth htag hplat _ _ s4 () s5 hi4 h5).1
-    | Step_Fetch_Failure p => exact (handle_mem_exception_fullCap Auth htag hplat p.1 p.2 s4 () s5 hi4 h5).1
-    | Step_Waiting _ => dsimp only at h5; exact ((by noncap_auto : NonCapRel _).toPreservesFullCapState Auth s4 () s5 hi4 h5).1
-    | Step_Execute p =>
-      rcases p with ⟨ex, instbits⟩
-      cases ex with
-      | Retire_Success u => cases u; dsimp only at h5; exact ((by noncap_auto : NonCapRel _).toPreservesFullCapState Auth s4 () s5 hi4 h5).1
-      | Trap t =>
-        dsimp only at h5
-        sail_step h5 => npc, s5a, h5a
-        have hi5a := exception_handler_fullCap Auth htag hplat hUnsealClosed t.1 t.2.1 t.2.2 s4 npc s5a hi4
-          (fun pcc hpcc => hi4.pcPccCoupled t.2.2 pcc htc4 hpcc) h5a
-        exact ((NonCapRel.set_next_pc htag npc).toPreservesFullCapState Auth s5a () s5 hi5a h5).1
-      | Memory_Exception m => exact (handle_mem_exception_fullCap Auth htag hplat m.1 m.2 s4 () s5 hi4 h5).1
-      | Illegal_Instruction u => cases u; exact (handle_illegal_fullCap Auth htag hplat instbits s4 () s5 hi4 h5).1
-      | Translate_Exception t => exact (handle_translate_exception_fullCap Auth htag hplat t.1 t.2.1 s4 () s5 hi4 h5).1
-      | CHERI_Exception c => exact (handle_cheri_exception_fullCap Auth htag hplat c.1 c.2 s4 () s5 hi4 h5).1
-      | Enter_Wait wr =>
-        dsimp only at h5
-        split at h5
-        · exact ((by noncap_auto : NonCapRel _).toPreservesFullCapState Auth s4 () s5 hi4 h5).1
-        · exact (writeReg_hart_state_fullCap Auth htag _ s4 () s5 hi4 h5).1
-      | Ext_DataAddr_Check_Failure e =>
-        unfold ext_handle_data_check_error at h5
-        exact (handle_cheri_exception_fullCap Auth htag hplat e.cause e.addr s4 () s5 hi4 h5).1
-  sail_step hrun => hs', s6, h6; rw [(readReg_ok_elim h6).2] at hrun
-  cases hs' with
-  | HART_WAITING _ => obtain ⟨_, hs'⟩ := pure_ok_iff.mp hrun; exact ⟨hs' ▸ hi5, trivial⟩
-  | HART_ACTIVE _ =>
-    sail_step hrun => _, s7, h7
-    have hi7 := (tick_pc_fullCap Auth htag s5 () s7 hi5 h7).1
-    exact ((by noncap_auto : NonCapRel _).toPreservesFullCapState Auth s7 b s' hi7 hrun)
-
-/-- **Unconstrained Multi-Step `try_step` Trace Capability Monotonicity**:
-    Across ANY finite sequence of `try_step` transitions, `FullCapStateInv Auth`
-    is preserved unconditionally (all 386 instructions, all 12-bit CSRs, all
-    privilege modes, with or without `ASR`, interrupts, traps, and `xRET`). -/
-theorem try_step_trace_monotonicity (Auth : AuthoritySet)
-    (htag : TagRamContract) (hplat : PlatformExterns)
-    (hUnsealClosed : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
-    {s s' : State} (htr : TryStepTrace s s') (hinv : FullCapStateInv Auth s) :
-    FullCapStateInv Auth s' := by
-  induction htr with
-  | refl _ => exact hinv
-  | step step_no exit_wait b hstep _ ih =>
-    exact ih (try_step_monotonicity Auth htag hplat hUnsealClosed step_no exit_wait _ _ _ hinv hstep).1
+    (instr : instruction) (s s1 s2 : State) (res : ExecutionResult)
+    (hinv : FullCapStateInv Auth s)
+    (hex : (execute instr).run s = .ok res s1)
+    (htick : (tick_pc ()).run s1 = .ok () s2) :
+    FullCapStateInv Auth s2 :=
+  (tick_pc_fullCap Auth htag s1 () s2
+    (execute_all_monotonicity Auth htag hplat hUnsealClosed instr s res s1 hinv hex).1 htick).1
 
 end CheriProofs

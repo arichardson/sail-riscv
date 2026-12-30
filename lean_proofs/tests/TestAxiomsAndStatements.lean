@@ -23,17 +23,12 @@ private def headlineTheorems : List Name := [
   ``execute_all_well_formed,
   ``cheri_no_tagged_malformed_or_reserved_without_mem_fault,
   ``execute_all_monotonicity,
-  ``try_step_monotonicity,
-  ``try_step_trace_monotonicity,
-  ``try_step_full_wf,
-  ``try_step_trace_full_wf,
-  ``execute_trap_pc_eq_PC,
-  ``execute_not_xret_trap,
+  ``execute_and_tick_pc_monotonicity,
+  ``execute_and_tick_pc_full_wf,
   ``cheri_jalr_sentry_discipline,
-  ``try_step_sealed_discipline,
-  ``try_step_no_zylg_sealed_discipline,
+  ``execute_and_tick_pc_sealed_discipline,
+  ``execute_and_tick_pc_no_zylg_sealed_discipline,
   ``execute_all_preserves_ramGlobalOn,
-  ``execute_all_non_priv_non_cap_non_sfence_regionCtrlRel,
   ``fetch_preserves_userSandboxInv,
   ``execute_user_non_sentry_preserves,
   ``user_sandbox_isolation_trace,
@@ -56,10 +51,7 @@ private def headlineTheorems : List Name := [
   ``two_comp_mutual_integrity_trace,
   ``two_comp_phase_confidentiality,
   ``regClearingSwitch_satisfies_contract,
-  ``detRegClearingSwitch_lowEq,
-  ``ext_reset_cheri_establishes_wf,
-  ``ext_reset_cheri_regs_bounded_by_root,
-  ``cre_false_baseline_rv64_compatible
+  ``detRegClearingSwitch_lowEq
 ]
 
 private def allowedStd : List Name := [

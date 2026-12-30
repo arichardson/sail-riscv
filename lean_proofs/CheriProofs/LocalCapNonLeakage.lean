@@ -268,55 +268,22 @@ private theorem execute_StoreCapImm_local_non_leakage
     (hrun : (execute_StoreCapImm rs2 rs1 imm).run s = .ok res s') :
     RamGlobalOn SharedPAddr s' := by
   let U := UnprivCapInv.unpriv Auth s0
-  unfold execute_StoreCapImm at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨_, hauth_in⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hinv h1
-  have hram1 := ((UnprivCapInv.ramGlobalOn SharedPAddr htag).get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hram h1).1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_Write s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ =>
-    rw [← (pure_ok_iff.mp hrun).2]; exact hram1
-  | none =>
-    have hauth_ok : CapMemAuthorised auth_val (bits_of_virtaddr vaddr) Cap_Write := (hspec2.2.1 rfl).1
-    sail_step hrun => rs2_cap, s3, h3
-    rw [stateEq_rY_bits rs2 s1 rs2_cap s3 h3] at hrun
-    sail_step hrun => b_canC, s4, h4
-    have hs4 : s4 = s1 := (pureSail_canC auth_val).stateEq h4
-    rw [hs4] at hrun
-    sail_step hrun => c1, s4b, h4b
-    rw [← (pure_ok_iff.mp h4b).2] at hrun
-    sail_step hrun => c2, s5, h5
-    have hs5 := (pureSail_legalizeStoredPermissions c1 auth_val).stateEq h5
-    rw [hs5] at hrun
-    sail_step hrun => tr, s6, h6
-    have hram6 := (translateAddr_preserves_ramGlobalOn SharedPAddr htag hplat vaddr _ s1 tr s6 hram1 h6).1
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_StoreCapImm_elim rs2 rs1 imm hrun
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_ok, _, raw_rs2, rs2_cap, bC, tr, s_tr, _, _, hleg, htr, hrest⟩
+  · exact hram
+  · have hauth_in := (U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s hinv hga).2.1
+    have hram_tr := (translateAddr_preserves_ramGlobalOn SharedPAddr htag hplat vaddr _ s tr s_tr hram htr).1
     cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram6
+    | Err _ => exact hrest.2 ▸ hram_tr
     | Ok t =>
       rcases t with ⟨pa, pbmt, ext_ptw⟩
-      dsimp only at hrun
-      cases h_ea : mem_write_ea_cap pa (false && false) false false with
-      | Err _ => simp only [h_ea] at hrun; rw [← (pure_ok_iff.mp hrun).2]; exact hram6
-      | Ok _ =>
-        simp only [h_ea] at hrun
-        sail_step hrun => wr, s7, h7
-        have hglobal : SharedPAddr (bits_of_physaddr pa) → c2.tag = true → c2.g = 1#1 := by
-          intro hsh htag_c2
-          have hva_sh : SharedVAddr (bits_of_virtaddr vaddr) :=
-            htrans vaddr _ s1 s6 pa pbmt ext_ptw (hs1 ▸ htrans_s) h6 hsh
-          have hnoSL_auth := hnoSL auth_val (bits_of_virtaddr vaddr) hauth_in.1 hva_sh (Or.inl hauth_ok)
-          exact legalized_stored_global_of_no_SL c1 auth_val c2 s1 s5 hnoSL_auth h5 htag_c2
-        have hram7 := (mem_write_cap_preserves_ramGlobalOn SharedPAddr htag hplat pa pbmt c2 (false && false) false false hglobal s6 wr s7 hram6 h7).1
-        cases wr with
-        | Ok b =>
-          cases b with
-          | true => rw [← (pure_ok_iff.mp hrun).2]; exact hram7
-          | false => exact False.elim (internal_error_not_ok hrun)
-        | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram7
+      rcases hrest with ⟨_, _, _, hs'⟩ | ⟨_, mw, hmw, _⟩
+      · exact hs' ▸ hram_tr
+      · have hglobal : SharedPAddr (bits_of_physaddr pa) → rs2_cap.tag = true → rs2_cap.g = 1#1 := fun hsh htag_c =>
+          legalized_stored_global_of_no_SL _ auth_val rs2_cap s s
+            (hnoSL auth_val _ hauth_in (htrans vaddr _ s s_tr pa pbmt ext_ptw htrans_s htr hsh) (Or.inl hauth_ok))
+            hleg htag_c
+        exact (mem_write_cap_preserves_ramGlobalOn SharedPAddr htag hplat pa pbmt rs2_cap false false false hglobal s_tr mw s' hram_tr hmw).1
 
 private theorem execute_StoreCondCap_local_non_leakage
     (Auth : AuthoritySet) (s0 : State) (TransInv : State → Prop)
@@ -333,63 +300,35 @@ private theorem execute_StoreCondCap_local_non_leakage
     RamGlobalOn SharedPAddr s' := by
   let U := UnprivCapInv.unpriv Auth s0
   let UR := UnprivCapInv.ramGlobalOn SharedPAddr htag
-  unfold execute_StoreCondCap at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨_, hauth_in⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hinv h1
-  have hram1 := (UR.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hram h1).1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_Write s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram1
-  | none =>
-    have hauth_ok : CapMemAuthorised auth_val (bits_of_virtaddr vaddr) Cap_Write := (hspec2.2.1 rfl).1
-    sail_step hrun => rs2_cap, s3, h3
-    rw [stateEq_rY_bits rs2 s1 rs2_cap s3 h3] at hrun
-    sail_step hrun => b_canC, s4, h4
-    have hs4 : s4 = s1 := (pureSail_canC auth_val).stateEq h4
-    rw [hs4] at hrun
-    sail_step hrun => c1, s4b, h4b
-    rw [← (pure_ok_iff.mp h4b).2] at hrun
-    sail_step hrun => c2, s5, h5
-    have hs5 := (pureSail_legalizeStoredPermissions c1 auth_val).stateEq h5
-    rw [hs5] at hrun
-    sail_step hrun => tr, s6, h6
-    have hram6 := (translateAddr_preserves_ramGlobalOn SharedPAddr htag hplat vaddr _ s1 tr s6 hram1 h6).1
+  have hcancel : ∀ v sa sb, RamGlobalOn SharedPAddr sa →
+      (∃ s1, (wX_bits rd v).run sa = .ok () s1 ∧ (cancel_reservation ()).run s1 = .ok () sb) →
+      RamGlobalOn SharedPAddr sb := by
+    rintro v sa sb hra ⟨s1, hwx, hcr⟩
+    exact (cancel_reservation_preserves_ramGlobalOn SharedPAddr hplat s1 () sb
+      (UR.wX_bits rd v sa () s1 hra hwx).1 hcr).1
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_StoreCondCap_elim rd rs2 rs1 aq rl hrun
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_ok, _, raw_rs2, rs2_cap, bC, tr, s_tr, _, _, hleg, htr, hrest⟩
+  · exact hram
+  · have hauth_in := (U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s hinv hga).2.1
+    have hram_tr := (translateAddr_preserves_ramGlobalOn SharedPAddr htag hplat vaddr _ s tr s_tr hram htr).1
     cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram6
+    | Err _ => exact hrest.2 ▸ hram_tr
     | Ok t =>
       rcases t with ⟨pa, pbmt, ext_ptw⟩
-      dsimp only at hrun
-      split at hrun
-      · sail_step hrun => _, s7, h7
-        have hram7 := (UR.wX_bits rd _ s6 _ s7 hram6 h7).1
-        sail_step hrun => _, s8, h8
-        have hram8 := (cancel_reservation_preserves_ramGlobalOn SharedPAddr hplat s7 _ s8 hram7 h8).1
-        rw [← (pure_ok_iff.mp hrun).2]; exact hram8
-      · cases h_ea : mem_write_ea_cap pa (aq && rl) rl true with
-        | Err _ => simp only [h_ea] at hrun; rw [← (pure_ok_iff.mp hrun).2]; exact hram6
-        | Ok _ =>
-          simp only [h_ea] at hrun
-          sail_step hrun => wr, s7, h7
-          have hglobal : SharedPAddr (bits_of_physaddr pa) → c2.tag = true → c2.g = 1#1 := by
-            intro hsh htag_c2
-            have hva_sh : SharedVAddr (bits_of_virtaddr vaddr) :=
-              htrans vaddr _ s1 s6 pa pbmt ext_ptw (hs1 ▸ htrans_s) h6 hsh
-            have hnoSL_auth := hnoSL auth_val (bits_of_virtaddr vaddr) hauth_in.1 hva_sh (Or.inl hauth_ok)
-            exact legalized_stored_global_of_no_SL c1 auth_val c2 s1 s5 hnoSL_auth h5 htag_c2
-          have hram7 := (mem_write_cap_preserves_ramGlobalOn SharedPAddr htag hplat pa pbmt c2 (aq && rl) rl true hglobal s6 wr s7 hram6 h7).1
-          cases wr with
+      rcases hrest with ⟨_, s1, hwx, hcr, _⟩ | ⟨_, hres⟩
+      · exact hcancel _ s_tr s' hram_tr ⟨s1, hwx, hcr⟩
+      · rcases hres with ⟨_, _, _, hs'⟩ | ⟨_, mw, s_mw, hmw, hmw_rest⟩
+        · exact hs' ▸ hram_tr
+        · have hglobal : SharedPAddr (bits_of_physaddr pa) → rs2_cap.tag = true → rs2_cap.g = 1#1 := fun hsh htag_c =>
+            legalized_stored_global_of_no_SL _ auth_val rs2_cap s s
+              (hnoSL auth_val _ hauth_in (htrans vaddr _ s s_tr pa pbmt ext_ptw htrans_s htr hsh) (Or.inl hauth_ok))
+              hleg htag_c
+          have hram_mw := (mem_write_cap_preserves_ramGlobalOn SharedPAddr htag hplat pa pbmt rs2_cap (aq && rl) rl true hglobal s_tr mw s_mw hram_tr hmw).1
+          cases mw with
+          | Err _ => exact hmw_rest.2 ▸ hram_mw
           | Ok b =>
-            cases b <;> (
-              sail_step hrun => _, s8, h8
-              have hram8 := (UR.wX_bits rd _ s7 _ s8 hram7 h8).1
-              sail_step hrun => _, s9, h9
-              have hram9 := (cancel_reservation_preserves_ramGlobalOn SharedPAddr hplat s8 _ s9 hram8 h9).1
-              rw [← (pure_ok_iff.mp hrun).2]; exact hram9)
-          | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram7
+            obtain ⟨s1, hwx, hcr, _⟩ := hmw_rest
+            exact hcancel _ s_mw s' hram_mw ⟨s1, hwx, hcr⟩
 
 private theorem execute_AMOSwapCap_local_non_leakage
     (Auth : AuthoritySet) (s0 : State) (TransInv : State → Prop)
@@ -406,77 +345,33 @@ private theorem execute_AMOSwapCap_local_non_leakage
     RamGlobalOn SharedPAddr s' := by
   let U := UnprivCapInv.unpriv Auth s0
   let UR := UnprivCapInv.ramGlobalOn SharedPAddr htag
-  unfold execute_AMOSwapCap at hrun
-  sail_step hrun => p, s1, h1
-  rcases p with ⟨auth_val, vaddr⟩
-  have hs1 : s1 = s := stateEq_get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 h1
-  have ⟨_, hauth_in⟩ := U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hinv h1
-  have hram1 := (UR.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s1 hram h1).1
-  sail_step hrun => err, s2, h2
-  have hspec2 := pureSail_cap_mem_standard_errors auth_val vaddr Cap_ReadWrite s1 err s2 h2
-  rw [hspec2.1] at hrun
-  cases err with
-  | some _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram1
-  | none =>
-    have hauth_ok : CapMemAuthorised auth_val (bits_of_virtaddr vaddr) Cap_ReadWrite := (hspec2.2.1 rfl).1
-    sail_step hrun => rs2_cap, s3, h3
-    rw [stateEq_rY_bits rs2 s1 rs2_cap s3 h3] at hrun
-    sail_step hrun => b_canC, s4, h4
-    have hs4 : s4 = s1 := (pureSail_canC auth_val).stateEq h4
-    rw [hs4] at hrun
-    sail_step hrun => c1, s4b, h4b
-    rw [← (pure_ok_iff.mp h4b).2] at hrun
-    sail_step hrun => c2, s5, h5
-    have hs5 := (pureSail_legalizeStoredPermissions c1 auth_val).stateEq h5
-    rw [hs5] at hrun
-    sail_step hrun => typ, s5b, h5b
-    have hs5b : s5b = s1 :=
-      (PureSail.bind (pureSail_canC auth_val) fun b _ => by
-        cases b <;> exact PureSail.pure (Q := fun _ => True) trivial).stateEq h5b
-    rw [hs5b] at hrun
-    sail_step hrun => acc, s5c, h5c
-    rw [← (pure_ok_iff.mp h5c).2] at hrun
-    sail_step hrun => tr, s6, h6
-    have hram6 := (translateAddr_preserves_ramGlobalOn SharedPAddr htag hplat vaddr acc s1 tr s6 hram1 h6).1
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_AMOSwapCap_elim rd rs2 rs1 aq rl hrun
+  rcases hcase with ⟨_, rfl⟩ | ⟨_, hauth_ok, _, raw_rs2, rs2_cap, bC, acc, tr, s_tr, _, _, hleg, _, htr, hrest⟩
+  · exact hram
+  · have hauth_in := (U.get_cheri_mode_cap_addr rs1 _ s (auth_val, vaddr) s hinv hga).2.1
+    have hram_tr := (translateAddr_preserves_ramGlobalOn SharedPAddr htag hplat vaddr acc s tr s_tr hram htr).1
     cases tr with
-    | Err _ => rw [← (pure_ok_iff.mp hrun).2]; exact hram6
+    | Err _ => exact hrest.2 ▸ hram_tr
     | Ok t =>
       rcases t with ⟨pa, pbmt, ext_ptw⟩
-      dsimp only at hrun
-      cases h_ea : mem_write_ea_cap pa (aq && rl) rl false with
-      | Err _ => simp only [h_ea] at hrun; rw [← (pure_ok_iff.mp hrun).2]; exact hram6
-      | Ok _ =>
-        simp only [h_ea] at hrun
-        sail_step hrun => mr, s7, h7
-        have hram7 := (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag acc pa pbmt aq (aq && rl) false s6 mr s7 hram6 h7).1
+      rcases hrest with ⟨_, _, _, hs'⟩ | ⟨_, mr, s_mr, hmr, hmr_rest⟩
+      · exact hs' ▸ hram_tr
+      · have hram_mr := (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag acc pa pbmt aq (aq && rl) false s_tr mr s_mr hram_tr hmr).1
         cases mr with
-        | Err _ => dsimp only at hrun; rw [← (pure_ok_iff.mp hrun).2]; exact hram7
+        | Err _ => exact hmr_rest.2 ▸ hram_mr
         | Ok v =>
-          dsimp only at hrun
-          split at hrun
-          · rw [← (pure_ok_iff.mp hrun).2]; exact hram7
-          · sail_step hrun => wr, s8, h8
-            have hglobal : SharedPAddr (bits_of_physaddr pa) → c2.tag = true → c2.g = 1#1 := by
-              intro hsh htag_c2
-              have hva_sh : SharedVAddr (bits_of_virtaddr vaddr) :=
-                htrans vaddr acc s1 s6 pa pbmt ext_ptw (hs1 ▸ htrans_s) h6 hsh
-              have hnoSL_auth := hnoSL auth_val (bits_of_virtaddr vaddr) hauth_in.1 hva_sh (Or.inr hauth_ok)
-              exact legalized_stored_global_of_no_SL c1 auth_val c2 s1 s5 hnoSL_auth h5 htag_c2
-            have hram8 := (mem_write_cap_preserves_ramGlobalOn SharedPAddr htag hplat pa pbmt c2 (aq && rl) rl false hglobal s7 wr s8 hram7 h8).1
-            cases wr with
-            | Err _ => dsimp only at hrun; rw [← (pure_ok_iff.mp hrun).2]; exact hram8
+          rcases hmr_rest with ⟨_, _, hs'⟩ | ⟨_, mw, s_mw, hmw, hmw_rest⟩
+          · exact hs' ▸ hram_mr
+          · have hglobal : SharedPAddr (bits_of_physaddr pa) → rs2_cap.tag = true → rs2_cap.g = 1#1 := fun hsh htag_c =>
+              legalized_stored_global_of_no_SL _ auth_val rs2_cap s s
+                (hnoSL auth_val _ hauth_in (htrans vaddr acc s s_tr pa pbmt ext_ptw htrans_s htr hsh) (Or.inr hauth_ok))
+                hleg htag_c
+            have hram_mw := (mem_write_cap_preserves_ramGlobalOn SharedPAddr htag hplat pa pbmt rs2_cap (aq && rl) rl false hglobal s_mr mw s_mw hram_mr hmw).1
+            cases mw with
+            | Err _ => exact hmw_rest.2 ▸ hram_mw
             | Ok _ =>
-              dsimp only at hrun
-              sail_step hrun => ct, s9, h9
-              have hs9 : s9 = s8 :=
-                (PureSail.orM (PureSail.pure trivial)
-                  (PureSail.bind (pureSail_canC auth_val) fun _ _ => PureSail.pure trivial)).stateEq h9
-              rw [hs9] at hrun
-              sail_step hrun => cl, s10, h10
-              rw [(pureSail_legalizeLoadedPermissions _ auth_val).stateEq h10] at hrun
-              sail_step hrun => _, s11, h11
-              have hram11 := (UR.wY_bits rd trivial s8 _ s11 hram8 h11).1
-              rw [← (pure_ok_iff.mp hrun).2]; exact hram11
+              obtain ⟨res_cap, _, hwy, _⟩ := hmw_rest
+              exact (UR.wY_bits rd trivial s_mw () s' hram_mw hwy).1
 
 /-! ### 4. O(1) Dispatcher for All 377 Non-Store, Non-Privileged Instructions -/
 

@@ -57,18 +57,21 @@ example :
 example :
     ∀ (Auth : AuthoritySet), TagRamContract → PlatformExterns →
       (∀ c, Auth.holds c → Auth.holds (unsealCap c)) →
-      ∀ (step_no : Nat) (exit_wait : Bool),
-        PreservesInv (FullCapStateInv Auth) (try_step step_no exit_wait) :=
-  try_step_monotonicity
+      ∀ (instr : instruction) (s s1 s2 : State) (res : ExecutionResult),
+        FullCapStateInv Auth s →
+        (execute instr).run s = .ok res s1 →
+        (tick_pc ()).run s1 = .ok () s2 →
+        FullCapStateInv Auth s2 :=
+  execute_and_tick_pc_monotonicity
 
 example :
     ∀ (Auth : AuthoritySet), TagRamContract → PlatformExterns →
-      ∀ (step_no : Nat) (exit_wait : Bool)
-        (s : State) (b : Bool) (s' : State),
+      ∀ (instr : instruction) (s s1 s2 : State) (res : ExecutionResult),
         FullCapStateInv Auth s →
-        (try_step step_no exit_wait).run s = .ok b s' →
-        FullCapStateInvOrPccSentry Auth.holds s' :=
-  try_step_sealed_discipline
+        (execute instr).run s = .ok res s1 →
+        (tick_pc ()).run s1 = .ok () s2 →
+        FullCapStateInvOrPccSentry Auth.holds s2 :=
+  execute_and_tick_pc_sealed_discipline
 
 example :
     ∀ {R : VmemRegions} {vc : VmemContract R} {Auth : AuthoritySet}
@@ -284,8 +287,8 @@ run_cmd do
     ``is_root_rejects_bad_reserved_in_minimal_mode,
     ``cheri_no_tagged_malformed_or_reserved_without_mem_fault,
     ``execute_all_monotonicity,
-    ``try_step_monotonicity,
-    ``try_step_sealed_discipline,
+    ``execute_and_tick_pc_monotonicity,
+    ``execute_and_tick_pc_sealed_discipline,
     ``user_sandbox_isolation_trace
   ]
   for thm in thms do

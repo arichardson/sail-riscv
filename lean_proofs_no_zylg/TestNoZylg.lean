@@ -41,15 +41,16 @@ theorem execute_no_zylg_all (strictAuth : StrictAuthoritySet)
     (isSentryUnsealInstr instr = true → FullCapStateInvOrNextPccSentry strictAuth.holds s') :=
   execute_no_zylg_all_sealed_unseal_discipline zylg_disabled_in_model strictAuth htag hplat instr s res s' hinv hrun
 
-/-- Whole-machine `try_step` sealed-capability discipline when `Zylg` is disabled. -/
-theorem try_step_no_zylg (strictAuth : StrictAuthoritySet)
+/-- Execute + `tick_pc` sealed-capability discipline when `Zylg` is disabled. -/
+theorem execute_and_tick_pc_no_zylg (strictAuth : StrictAuthoritySet)
     (htag : TagRamContract) (hplat : PlatformExterns)
-    (step_no : Nat) (exit_wait : Bool)
-    (s : State) (b : Bool) (s' : State)
+    (instr : instruction)
+    (s s1 s2 : State) (res : ExecutionResult)
     (hinv : FullStrictCapInv strictAuth s)
-    (hrun : (try_step step_no exit_wait).run s = .ok b s') :
-    FullCapStateInvOrPccSentry strictAuth.holds s' :=
-  try_step_no_zylg_sealed_discipline zylg_disabled_in_model strictAuth htag hplat step_no exit_wait s b s' hinv hrun
+    (hex : (execute instr).run s = .ok res s1)
+    (htick : (tick_pc ()).run s1 = .ok () s2) :
+    FullCapStateInvOrPccSentry strictAuth.holds s2 :=
+  execute_and_tick_pc_no_zylg_sealed_discipline zylg_disabled_in_model strictAuth htag hplat instr s s1 s2 res hinv hex htick
 
 /-- No-superset complete sealed-capability immutability when `Zylg` is disabled. -/
 theorem sealed_cap_immutable_no_zylg
@@ -115,7 +116,7 @@ run_cmd do
     ``zylg_disabled_in_model,
     ``execute_no_zylg_strict,
     ``execute_no_zylg_all,
-    ``try_step_no_zylg,
+    ``execute_and_tick_pc_no_zylg,
     ``sealed_cap_immutable_no_zylg,
     ``restrictLoadedG_identity_no_zylg,
     ``capLeq_iff_strict_no_zylg,

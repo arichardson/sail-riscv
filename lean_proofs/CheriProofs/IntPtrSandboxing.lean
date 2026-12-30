@@ -26,7 +26,6 @@
 -/
 
 import CheriProofs.Sandboxing
-import CheriProofs.RvyGatingAndExactSpecs
 
 namespace CheriProofs
 
@@ -624,7 +623,7 @@ theorem int_ptr_user_wx_sandbox_trace
     (hpcc_ro : pcc0.tag = true → (canW pcc0).run default = .ok false default)
     (hddc_bnd : CapBoundsIn R.sandboxVAddr ddc0)
     (hsent : ∀ c, Sentries c → c.sealed = true)
-    (hmem : MemAccessContract vc (intPtrSandboxAuth pcc0 ddc0 Sentries))
+    (hmem : NonCheriInstrContract vc (intPtrSandboxAuth pcc0 ddc0 Sentries))
     {calleeRel trapRel : State → State → Prop}
     (hcallee : UserSentryCalleeContract vc (intPtrSandboxAuth pcc0 ddc0 Sentries) calleeRel)
     (htrap : UserTrapHandlerContract vc (intPtrSandboxAuth pcc0 ddc0 Sentries) trapRel)

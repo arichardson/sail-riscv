@@ -7,7 +7,7 @@
   2. `AMOSwapCap` trap-before-write ordering (`execute_AMOSwapCap_trap_before_write`).
 -/
 
-import CheriProofs.MemorySafety
+import CheriProofs.CapMemSpecs
 
 open Sail
 open Sail.ConcurrencyInterfaceV1
@@ -208,54 +208,25 @@ abbrev LoadPermsEnforced (auth_val out : Capability) (s_auth : State) : Prop :=
     out.tag = true → capIsSealed out = false →
       ∀ sq, (canW out).run sq = .ok false sq ∧ (canLM out).run sq = .ok false sq ∧ (canSL out).run sq = .ok false sq)
 
-private theorem cap_mem_standard_errors_ne_retire (auth : Capability) (vaddr : virtaddr) (acc : CapAccessType)
-    (s s' : State) (r : ExecutionResult) (h : (cap_mem_standard_errors auth vaddr acc).run s = .ok (some r) s') :
-    r ≠ RETIRE_SUCCESS := by
-  unfold cap_mem_standard_errors at h; sail_step h => b, _, _
-  cases b with
-  | false =>
-    simp only [Functions.not, Bool.not_false, ↓reduceIte, pure_ok_iff] at h
-    cases h.1; intro hne; cases hne
-  | true =>
-    simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-    cases hal : is_aligned_vaddr vaddr Functions.cap_size.toNat
-    · simp only [hal, Bool.not_false, ↓reduceIte, pure_ok_iff] at h
-      cases h.1; intro hne; cases hne
-    · simp only [hal, Bool.not_true, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at h
-      cases h.1
-
-private theorem cap_load_finalize_perms_spec (rd : regidx) (v auth_val : Capability) (ptw : ext_ptw)
-    (s_auth s4 s' : State)
-    (hrun : (do
-      let c ← legalizeLoadedPermissions
-        (clearTagIf v (← ((Pure.pure (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) : SailM Bool) <||>
-          (do Pure.pure (Functions.not (← canC auth_val)))))) auth_val
-      wY_bits rd c
-      Pure.pure RETIRE_SUCCESS).run s4 = .ok RETIRE_SUCCESS s') :
+private theorem load_res_perms_enforced (rd : regidx) (v auth_val res_cap : Capability)
+    (bC : Bool) (ptw : ext_ptw) (s_auth s_lr s' : State)
+    (hc : (canC auth_val).run s_auth = .ok bC s_auth)
+    (hleg : (legalizeLoadedPermissions
+      (clearTagIf v ((ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) || Functions.not bC))
+      auth_val).run s_lr = .ok res_cap s_lr)
+    (hwy : (wY_bits rd res_cap).run s_lr = .ok () s') :
     ∀ out s'', (rY_bits rd).run s' = .ok out s'' → LoadPermsEnforced auth_val out s_auth := by
-  sail_step hrun => bClr, s4a, hclr; sail_step hrun => res_cap, s5, hleg
-  sail_step hrun => _, s6, hwy; obtain ⟨_, rfl⟩ := pure_ok_iff.mp hrun
   intro out s'' hr
   rcases wY_bits_read_eq rd res_cap hwy hr with rfl | h_eq
   · exact ⟨fun _ => rfl, fun _ => ⟨(fun h => by cases h), (fun h _ => by cases h)⟩, fun _ h => by cases h⟩
   · rw [h_eq]
-    have hs4a : s4a = s4 := by
-      cases hclb : (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear)
-      · rw [hclb, orM_pure_false] at hclr; sail_step hclr => _, sa, hc
-        rw [(pureSail_canC auth_val).stateEq hc] at hclr; exact (pure_ok_iff.mp hclr).2.symm
-      · rw [hclb, orM_pure_true] at hclr; cases hclr; rfl
-    subst s4a
-    have ⟨_, hteq, hseq, hlg_spec, hlm_spec⟩ := legalizeLoadedPermissions_spec _ auth_val s4 res_cap s5 hleg
+    have ⟨_, hteq, hseq, hlg_spec, hlm_spec⟩ := legalizeLoadedPermissions_spec _ auth_val s_lr res_cap s_lr hleg
     refine ⟨fun hnoC => ?_, fun hnoLG => ?_, fun hnoLM ht hns => ?_⟩
-    · have hbClr : bClr = true := by
-        cases hclb : (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear)
-        · rw [hclb, orM_pure_false, esm_bind_ok ((pureSail_canC auth_val).transfer hnoC s4)] at hclr
-          exact (pure_ok_iff.mp hclr).1.symm
-        · rw [hclb, orM_pure_true] at hclr; cases hclr; rfl
-      subst hbClr; rw [hteq]; simp [clearTagIf, Functions.not]
-    · have ⟨hgz, hclg⟩ := hlg_spec ((pureSail_canLG auth_val).transfer hnoLG s4)
+    · rw [hnoC] at hc; cases hc
+      rw [hteq]; simp [clearTagIf, Functions.not]
+    · have ⟨hgz, hclg⟩ := hlg_spec ((pureSail_canLG auth_val).transfer hnoLG s_lr)
       exact ⟨fun ht => hgz (hteq.symm.trans ht), fun ht hns => hclg (hteq.symm.trans ht) (hseq.symm.trans hns)⟩
-    · exact hlm_spec ((pureSail_canLM auth_val).transfer hnoLM s4) (hteq.symm.trans ht) (hseq.symm.trans hns)
+    · exact hlm_spec ((pureSail_canLM auth_val).transfer hnoLM s_lr) (hteq.symm.trans ht) (hseq.symm.trans hns)
 
 theorem execute_LoadCapImm_retire_spec (rd rs1 : regidx) (imm : BitVec 12) (s s' : State)
     (hrun : (execute_LoadCapImm rd rs1 imm).run s = .ok RETIRE_SUCCESS s') :
@@ -272,40 +243,22 @@ theorem execute_LoadCapImm_retire_spec (rd rs1 : regidx) (imm : BitVec 12) (s s'
         (clearTagIf v ((ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) || Functions.not bC))
         auth_val).run s4 = .ok res_cap s4 ∧
       (∀ out s'', (rY_bits rd).run s' = .ok out s'' → out = null_cap ∨ out = res_cap) := by
-  unfold execute_LoadCapImm at hrun
-  sail_step hrun => ⟨auth_val, vaddr⟩, s1, hga; sail_step hrun => err, s2, hse
-  cases err with
-  | some r => exact absurd (pure_ok_iff.mp hrun).1 (cap_mem_standard_errors_ne_retire _ _ _ _ _ _ hse)
-  | none =>
-    simp only [bind_assoc] at hrun
-    sail_step hrun => bC, s2a, hc1
-    have hs2a := (pureSail_canC auth_val).stateEq hc1; rw [hs2a] at hc1 hrun
-    rw [esm_bind_ok (show (if bC = true then Pure.pure ext_access_type.Tagged else (Pure.pure ext_access_type.Data : SailM _)).run s2 =
-      .ok (if bC then ext_access_type.Tagged else ext_access_type.Data) s2 by cases bC <;> rfl)] at hrun
-    simp only [pure_bind] at hrun; sail_step hrun => tr, s3, htr
-    cases tr with
-    | Err _ => cases (pure_ok_iff.mp hrun).1
-    | Ok res_tr =>
-      rcases res_tr with ⟨addr, pbmt, ptw⟩; sail_step hrun => mr, s4, hmr
+  obtain ⟨auth_val, vaddr, hga, hcase⟩ := execute_LoadCapImm_elim rd rs1 imm hrun
+  rcases hcase with ⟨hse, _⟩ | ⟨hse, _, _, bC, tr, s_tr, hc, htr, hrest⟩
+  · exact absurd rfl (cap_mem_standard_errors_ne_retire _ _ _ _ _ _ hse)
+  · cases tr with
+    | Err p => cases hrest.1
+    | Ok t =>
+      rcases t with ⟨addr, pbmt, ptw⟩
+      obtain ⟨mr, s_mr, hmr, hmr_rest⟩ := hrest
       cases mr with
-      | Err _ => cases (pure_ok_iff.mp hrun).1
+      | Err _ => cases hmr_rest.1
       | Ok v =>
-        cases htrap : cap_load_should_trap ptw v.tag with
-        | true => simp only [htrap, ↓reduceIte, pure_ok_iff] at hrun; cases hrun.1
-        | false =>
-          simp only [htrap, Bool.false_eq_true, ↓reduceIte] at hrun
-          have hct : ((Pure.pure (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) : SailM Bool) <||>
-              (do Pure.pure (Functions.not (← canC auth_val)))).run s4 =
-              .ok ((ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) || Functions.not bC) s4 := by
-            cases (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear)
-            · rw [orM_pure_false, esm_bind_ok ((pureSail_canC auth_val).transfer hc1 s4)]; rfl
-            · rfl
-          rw [esm_bind_ok hct] at hrun
-          sail_step hrun => res_cap, s4a, hleg
-          have hs4a := (pureSail_legalizeLoadedPermissions _ auth_val).stateEq hleg; rw [hs4a] at hleg hrun
-          sail_step hrun => _, s5, hwy; obtain ⟨_, rfl⟩ := pure_ok_iff.mp hrun
-          exact ⟨auth_val, vaddr, bC, _, addr, pbmt, ptw, v, res_cap, s1, s2, s3, s4,
-                 hga, hse, hc1, rfl, htr, hmr, htrap, hleg, fun _ _ hr => wY_bits_read_eq rd res_cap hwy hr⟩
+        rcases hmr_rest with ⟨_, hres, _⟩ | ⟨htrap, s_lr, res_cap, hs_lr, hleg, hwy, _⟩
+        · cases hres
+        · subst hs_lr
+          exact ⟨auth_val, vaddr, bC, _, addr, pbmt, ptw, v, res_cap, s, s, s_tr, s_lr,
+                 hga, hse, hc, rfl, htr, hmr, htrap, hleg, fun _ _ hr => wY_bits_read_eq rd res_cap hwy hr⟩
 
 theorem execute_LoadCapImm_no_C_no_tag (rd rs1 : regidx) (imm : BitVec 12) (s s' : State)
     (auth_val : Capability) (vaddr : virtaddr) (s1 : State)
@@ -403,88 +356,70 @@ theorem execute_StoreCapImm_no_C_no_tag (rs2 rs1 : regidx) (imm : BitVec 12) (s 
       rs2_cap.tag = false ∧
       (translateAddr vaddr (AccessType.Write ext_access_type.Data)).run s1 = .ok (.Ok (addr, pbmt, ptw)) s2 ∧
       (mem_write_cap addr pbmt rs2_cap false false false).run s2 = .ok (.Ok true) s' := by
-  unfold execute_StoreCapImm at hrun
-  rw [esm_bind_ok hga, esm_bind_ok hse] at hrun; dsimp only at hrun
-  sail_step hrun => raw, s1a, hr2
-  have hs1a := stateEq_rY_bits rs2 s1 raw s1a hr2
-  subst s1a; rw [esm_bind_ok hnoC] at hrun; simp only [pure_bind] at hrun
-  sail_step hrun => rs2_cap, s1b, hls
-  have ⟨hs1b, htag_f, _⟩ := legalizeStoredPermissions_spec _ auth_val s1 rs2_cap s1b hls; subst s1b
-  have htag : rs2_cap.tag = false := htag_f (by simp [clearTagIf, Functions.not])
-  simp only [htag, Bool.false_eq_true, ↓reduceIte] at hrun; sail_step hrun => tr, s2, htr
-  cases tr with
-  | Err _ => cases (pure_ok_iff.mp hrun).1
-  | Ok res_tr =>
-    rcases res_tr with ⟨addr, pbmt, ptw⟩
-    cases hea : mem_write_ea_cap addr (false && false) false false with
-    | Err _ => simp only [hea, pure_ok_iff] at hrun; cases hrun.1
-    | Ok _ =>
-      simp only [hea] at hrun; sail_step hrun => mw, s3, hmw
-      cases mw with
-      | Err _ => cases (pure_ok_iff.mp hrun).1
-      | Ok b =>
-        cases b; exact absurd hrun internal_error_not_ok
-        obtain ⟨_, rfl⟩ := pure_ok_iff.mp hrun; exact ⟨rs2_cap, addr, pbmt, ptw, s2, htag, htr, hmw⟩
+  obtain ⟨auth_val', vaddr', hga', hcase⟩ := execute_StoreCapImm_elim rs2 rs1 imm hrun
+  rw [hga] at hga'; cases hga'
+  rcases hcase with ⟨hse', _⟩ | ⟨_, _, _, raw_rs2, rs2_cap, bC, tr, s_tr, _, hc, hleg, htr, hrest⟩
+  · rw [hse] at hse'; cases hse'
+  · rw [hnoC] at hc; cases hc
+    have htag : rs2_cap.tag = false :=
+      (legalizeStoredPermissions_spec _ auth_val s rs2_cap s hleg).2.1 (by simp [clearTagIf, Functions.not])
+    simp only [htag, Bool.false_eq_true, ↓reduceIte] at htr
+    cases tr with
+    | Err _ => cases hrest.1
+    | Ok t =>
+      rcases t with ⟨addr, pbmt, ptw⟩
+      rcases hrest with ⟨_, _, hres, _⟩ | ⟨_, mw, hmw, hmw_res⟩
+      · cases hres
+      · rcases hmw_res with ⟨rfl, _⟩ | ⟨_, rfl, hres⟩
+        · exact ⟨rs2_cap, addr, pbmt, ptw, s_tr, htag, htr, hmw⟩
+        · cases hres
 
 theorem execute_LoadResCap_perms_spec (rd rs1 : regidx) (aq rl : Bool) (s s' : State)
     (auth_val : Capability) (vaddr : virtaddr) (s1 : State)
     (hga : (get_cheri_mode_cap_addr rs1 (zeros (n := 64))).run s = .ok (auth_val, vaddr) s1)
     (hrun : (execute_LoadResCap rd rs1 aq rl).run s = .ok RETIRE_SUCCESS s') :
     ∀ out s'', (rY_bits rd).run s' = .ok out s'' → LoadPermsEnforced auth_val out s1 := by
-  unfold execute_LoadResCap at hrun; rw [esm_bind_ok hga] at hrun; sail_step hrun => err, s2, hse
-  cases err with
-  | some r => exact absurd (pure_ok_iff.mp hrun).1 (cap_mem_standard_errors_ne_retire _ _ _ _ _ _ hse)
-  | none =>
-    simp only [bind_assoc] at hrun; sail_step hrun => bC, s2a, _
-    rw [esm_bind_ok (show (if bC = true then Pure.pure ext_access_type.Tagged else (Pure.pure ext_access_type.Data : SailM _)).run s2a =
-      .ok (if bC then ext_access_type.Tagged else ext_access_type.Data) s2a by cases bC <;> rfl)] at hrun
-    simp only [pure_bind] at hrun; sail_step hrun => tr, s3, _
-    cases tr with
-    | Err _ => cases (pure_ok_iff.mp hrun).1
-    | Ok res_tr =>
-      rcases res_tr with ⟨_, _, ptw⟩; sail_step hrun => mr, s4, _
+  obtain ⟨auth_val', vaddr', hga', hcase⟩ := execute_LoadResCap_elim rd rs1 aq rl hrun
+  rw [hga] at hga'; cases hga'
+  rcases hcase with ⟨hse, _⟩ | ⟨_, _, _, bC, tr, _, hc, _, hrest⟩
+  · exact absurd rfl (cap_mem_standard_errors_ne_retire _ _ _ _ _ _ hse)
+  · cases tr with
+    | Err _ => cases hrest.1
+    | Ok t =>
+      rcases t with ⟨_, _, ptw⟩
+      obtain ⟨mr, _, _, hmr_rest⟩ := hrest
       cases mr with
-      | Err _ => cases (pure_ok_iff.mp hrun).1
+      | Err _ => cases hmr_rest.1
       | Ok v =>
-        cases htrap : cap_load_should_trap ptw v.tag with
-        | true => simp only [htrap, ↓reduceIte, pure_ok_iff] at hrun; cases hrun.1
-        | false =>
-          simp only [htrap, Bool.false_eq_true, ↓reduceIte] at hrun
-          sail_step hrun => _, s4r, _
-          exact cap_load_finalize_perms_spec rd v auth_val ptw s1 s4r s' hrun
+        rcases hmr_rest with ⟨_, hres, _⟩ | ⟨_, s_lr, res_cap, _, hleg, hwy, _⟩
+        · cases hres
+        · exact load_res_perms_enforced rd v auth_val res_cap bC ptw s s_lr s' hc hleg hwy
 
 theorem execute_AMOSwapCap_perms_spec (rd rs2 rs1 : regidx) (aq rl : Bool) (s s' : State)
     (auth_val : Capability) (vaddr : virtaddr) (s1 : State)
     (hga : (get_cheri_mode_cap_addr rs1 (zeros (n := 64))).run s = .ok (auth_val, vaddr) s1)
     (hrun : (execute_AMOSwapCap rd rs2 rs1 aq rl).run s = .ok RETIRE_SUCCESS s') :
     ∀ out s'', (rY_bits rd).run s' = .ok out s'' → LoadPermsEnforced auth_val out s1 := by
-  unfold execute_AMOSwapCap at hrun; rw [esm_bind_ok hga] at hrun; sail_step hrun => err, s2, hse
-  cases err with
-  | some r => exact absurd (pure_ok_iff.mp hrun).1 (cap_mem_standard_errors_ne_retire _ _ _ _ _ _ hse)
-  | none =>
-    simp only [bind_assoc] at hrun
-    sail_step hrun => _, _, _; sail_step hrun => _, _, _; simp only [pure_bind] at hrun
-    sail_step hrun => _, _, _; sail_step hrun => _, _, _; sail_step hrun => _, _, _
-    sail_step hrun => tr, s3, _
-    cases tr with
-    | Err _ => cases (pure_ok_iff.mp hrun).1
-    | Ok res_tr =>
-      rcases res_tr with ⟨addr, _, ptw⟩
-      cases hea : mem_write_ea_cap addr (aq && rl) rl false with
-      | Err _ => simp only [hea, pure_ok_iff] at hrun; cases hrun.1
-      | Ok _ =>
-        simp only [hea] at hrun; sail_step hrun => mr, s4, _
-        cases mr with
-        | Err _ => cases (pure_ok_iff.mp hrun).1
+  obtain ⟨auth_val', vaddr', hga', hcase⟩ := execute_AMOSwapCap_elim rd rs2 rs1 aq rl hrun
+  rw [hga] at hga'; cases hga'
+  rcases hcase with ⟨hse, _⟩ | ⟨_, _, _, _, _, bC, _, tr, s_tr, _, hc, _, _, _, hrest⟩
+  · exact absurd rfl (cap_mem_standard_errors_ne_retire _ _ _ _ _ _ hse)
+  · cases tr with
+    | Err _ => cases hrest.1
+    | Ok t =>
+      rcases t with ⟨_, _, ptw⟩
+      rcases hrest with ⟨_, _, hres, _⟩ | ⟨_, mr, _, _, hmr_rest⟩
+      · cases hres
+      · cases mr with
+        | Err _ => cases hmr_rest.1
         | Ok v =>
-          cases htrap : cap_load_should_trap ptw v.tag with
-          | true => simp only [htrap, ↓reduceIte, pure_ok_iff] at hrun; cases hrun.1
-          | false =>
-            simp only [htrap, Bool.false_eq_true, ↓reduceIte] at hrun
-            sail_step hrun => mw, s5, _
-            cases mw with
-            | Err _ => cases (pure_ok_iff.mp hrun).1
-            | Ok _ => exact cap_load_finalize_perms_spec rd v auth_val ptw s1 s5 s' hrun
+          rcases hmr_rest with ⟨_, hres, _⟩ | ⟨_, mw, s_mw, _, hmw_rest⟩
+          · cases hres
+          · cases mw with
+            | Err _ => cases hmw_rest.1
+            | Ok _ =>
+              obtain ⟨res_cap, hleg, hwy, _⟩ := hmw_rest
+              exact load_res_perms_enforced rd v auth_val res_cap bC ptw s s_mw s' hc hleg hwy
 
 theorem execute_AMOSwapCap_trap_before_write
     (rd rs2 rs1 : regidx) (aq rl : Bool) (s : State) (res : ExecutionResult) (s' : State)
@@ -507,20 +442,24 @@ theorem execute_AMOSwapCap_trap_before_write
     res = ExecutionResult.Translate_Exception
             (vaddr, ExceptionType.E_Extension (ext_exc_type.EXC_CHERI (CapCheckType.CapCheckType_Pte CheriPageAccess.CheriPage_Ld)), ptw) ∧
     s' = s5 := by
-  unfold execute_AMOSwapCap at hrun
-  rw [esm_bind_ok h1, esm_bind_ok h2] at hrun; dsimp only at hrun
-  sail_step h3 => c0, s2a, hr2; rw [esm_bind_ok hr2] at hrun
-  sail_step h3 => b1, s2b, hc1; rw [esm_bind_ok hc1] at hrun
-  simp only [pure_bind] at h3 hrun
-  sail_step h3 => c1, s2c, hls; rw [esm_bind_ok hls] at hrun
-  simp only [bind_assoc] at h3 hrun
-  sail_step h3 => b2, s2d, hc2; rw [esm_bind_ok hc2] at hrun
-  cases b2 <;> (
-    simp only [Bool.false_eq_true, ↓reduceIte, pure_bind, pure_ok_iff] at h3 hrun
-    obtain ⟨hpair, rfl⟩ := h3; cases hpair
-    rw [esm_bind_ok h4] at hrun; dsimp only at hrun; rw [hea] at hrun; dsimp only at hrun
-    rw [esm_bind_ok h5] at hrun; dsimp only at hrun
-    simp only [htrap, ↓reduceIte, pure_ok_iff] at hrun
-    exact ⟨hrun.1.symm, hrun.2.symm⟩)
+  obtain ⟨auth_val', vaddr', hga', hcase⟩ := execute_AMOSwapCap_elim rd rs2 rs1 aq rl hrun
+  rw [h1] at hga'; cases hga'
+  have hs2 : s2 = s := (pureSail_cap_mem_standard_errors auth_val vaddr CapAccessType.Cap_ReadWrite).stateEq h2
+  subst hs2
+  rcases hcase with ⟨hse', _⟩ | ⟨_, _, _, raw_rs2, rs2_cap', bC, typ', tr, s_tr, hr2, hc, hleg, htyp, htr, hrest⟩
+  · rw [h2] at hse'; cases hse'
+  · rw [esm_bind_ok hr2, esm_bind_ok hc] at h3; simp only [pure_bind] at h3
+    rw [esm_bind_ok hleg, esm_bind_ok hc] at h3
+    cases bC <;> (
+      simp only [Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at h3
+      obtain ⟨hpair, hs3⟩ := h3; cases hpair; subst hs3; subst htyp
+      simp only [Bool.false_eq_true, ↓reduceIte] at htr
+      rw [htr] at h4; cases h4
+      rcases hrest with ⟨_, hea', _, _⟩ | ⟨_, mr, s_mr, hmr, hmr_rest⟩
+      · rw [hea] at hea'; cases hea'
+      · simp only [Bool.false_eq_true, ↓reduceIte] at hmr; rw [h5] at hmr; cases hmr
+        rcases hmr_rest with ⟨_, hres, hs'⟩ | ⟨htrap', _⟩
+        · exact ⟨hres, hs'⟩
+        · rw [htrap] at htrap'; cases htrap')
 
 end CheriProofs

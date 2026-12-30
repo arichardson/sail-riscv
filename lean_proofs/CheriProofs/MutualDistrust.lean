@@ -8,8 +8,8 @@
   (`TODO(svadu-vmem)`; discharged unconditionally for Bare mode via
   `TwoCompVmemContract.ofBare` using `VmemContract.ofBare` and
   `translateAddr_bare_lowEq`). Non-CHERI memory-loop safety and non-interference
-  are supplied via `MemAccessContract` and `MemNonInterfContract`
-  (`TODO(mem-access-contract)`).
+  are supplied via `NonCheriInstrContract` and `NonCheriNonInterfContract`
+  (`TODO(non-cheri-instr-contract)`).
 
   Headline theorems:
   - `two_comp_step_isolation`
@@ -241,10 +241,10 @@ structure MutualDistrustCtx (sys : TwoCompSystem) (H : BitVec 64 → Prop)
   readFetchBoundB : AuthReadFetchBoundedToVAddr sys.compB.auth sys.compB.vaddr
   externNiA : ExternNonInterf sys.compA.paddr
   externNiB : ExternNonInterf sys.compB.paddr
-  memAccessA : MemAccessContract (tvc.forComp .A) sys.compA.auth
-  memAccessB : MemAccessContract (tvc.forComp .B) sys.compB.auth
-  memNiA : MemNonInterfContract (tvc.forComp .A) sys.compB.paddr sys.compA.auth
-  memNiB : MemNonInterfContract (tvc.forComp .B) sys.compA.paddr sys.compB.auth
+  nonCheriA : NonCheriInstrContract (tvc.forComp .A) sys.compA.auth
+  nonCheriB : NonCheriInstrContract (tvc.forComp .B) sys.compB.auth
+  nonCheriNiA : NonCheriNonInterfContract (tvc.forComp .A) sys.compB.paddr sys.compA.auth
+  nonCheriNiB : NonCheriNonInterfContract (tvc.forComp .B) sys.compA.paddr sys.compB.auth
 
 theorem MutualDistrustCtx.gran {sys : TwoCompSystem} {H : BitVec 64 → Prop}
     {tvc : TwoCompVmemContract sys H} (ctx : MutualDistrustCtx sys H tvc) :
@@ -262,8 +262,8 @@ theorem MutualDistrustCtx.disjHost {sys : TwoCompSystem} {H : BitVec 64 → Prop
 theorem MutualDistrustCtx.sandboxCtx {sys : TwoCompSystem} {H : BitVec 64 → Prop}
     {tvc : TwoCompVmemContract sys H} (ctx : MutualDistrustCtx sys H tvc) :
     ∀ cid : CompId, SandboxCtx (sys.regions H cid) (tvc.forComp cid) (sys.comp cid).auth
-  | .A => ⟨ctx.tagRam, ctx.plat, ctx.granA, ctx.disjHost .A, ctx.vaddrBoundA, ctx.writeBoundA, ctx.memAccessA⟩
-  | .B => ⟨ctx.tagRam, ctx.plat, ctx.granB, ctx.disjHost .B, ctx.vaddrBoundB, ctx.writeBoundB, ctx.memAccessB⟩
+  | .A => ⟨ctx.tagRam, ctx.plat, ctx.granA, ctx.disjHost .A, ctx.vaddrBoundA, ctx.writeBoundA, ctx.nonCheriA⟩
+  | .B => ⟨ctx.tagRam, ctx.plat, ctx.granB, ctx.disjHost .B, ctx.vaddrBoundB, ctx.writeBoundB, ctx.nonCheriB⟩
 
 theorem MutualDistrustCtx.confCtx {sys : TwoCompSystem} {H : BitVec 64 → Prop}
     {tvc : TwoCompVmemContract sys H} (ctx : MutualDistrustCtx sys H tvc) :
@@ -271,11 +271,11 @@ theorem MutualDistrustCtx.confCtx {sys : TwoCompSystem} {H : BitVec 64 → Prop}
   | .A => ⟨ctx.sandboxCtx .A, sys.disjoint, ctx.readFetchBoundA, ctx.externNiB,
            fun vAddr ac s1 s2 res s1' hv hlow hr =>
              tvc.translate_lowEq .A vAddr ac s1 s2 res s1' ((tvc.invEq .A) ▸ hv) hlow hr,
-           ctx.memNiA⟩
+           ctx.nonCheriNiA⟩
   | .B => ⟨ctx.sandboxCtx .B, sys.disjoint_other .B, ctx.readFetchBoundB, ctx.externNiA,
            fun vAddr ac s1 s2 res s1' hv hlow hr =>
              tvc.translate_lowEq .B vAddr ac s1 s2 res s1' ((tvc.invEq .B) ▸ hv) hlow hr,
-           ctx.memNiB⟩
+           ctx.nonCheriNiB⟩
 
 /-! ### 3. Contracts & `execute`+`fetch` Mutual-Distrust Traces -/
 
@@ -351,7 +351,7 @@ theorem two_comp_step_confidentiality
   | exec hns hex htick =>
     obtain ⟨s2a, hex2, hlow1⟩ := execute_all_nonInterf (ctx.confCtx cid) _ s1 s2 _ _ hinv.toUserSandboxInv.core hlow hex
     obtain ⟨s2', htick2, hlow'⟩ := loweq_tick_pc (sys.comp cid.other).paddr ctx.tagRam
-      (ctx.confCtx cid).externNi () _ s2a () _ hlow1 htick
+      (ctx.confCtx cid).externNi _ s2a () _ hlow1 htick
     exact ⟨s2', .exec hns hex2 htick2, hlow'⟩
 
 /-- Arbitrary multi-round interleaved trace between compartments `A` and `B`

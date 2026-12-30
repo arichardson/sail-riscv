@@ -9,10 +9,10 @@ import CheriProofs.StateTransitions
 import CheriProofs.RamAndContracts
 import CheriProofs.MemorySubsystem
 import CheriProofs.MemorySafety
+import CheriProofs.CapMemSpecs
 import CheriProofs.Monotonicity
 import CheriProofs.VmemContract
 import CheriProofs.NonCapEffect
-import CheriProofs.CtrlEffect
 import CheriProofs.NonCapAuto
 import CheriProofs.AllInstructions
 
@@ -26,21 +26,11 @@ import CheriProofs.SentryDiscipline
 import CheriProofs.MemAndFetchSafety
 import CheriProofs.CapLoadStorePermissions
 import CheriProofs.VmemAndPte
-import CheriProofs.RvyGatingAndExactSpecs
 import CheriProofs.YbldSpec
-import CheriProofs.NotXret
 import CheriProofs.StepAndDecode
 import CheriProofs.LocalCapNonLeakage
-import CheriProofs.CtrlAndMemSafety
 import CheriProofs.Sandboxing
 import CheriProofs.SealedCaps
 import CheriProofs.IntPtrSandboxing
-import CheriProofs.ResetBaseCase
-import CheriProofs.DebugAndDisableY
-import CheriProofs.BoundsAndArithExact
-import CheriProofs.CheriExceptions
-import CheriProofs.VmemCapLoadStorePmp
-import CheriProofs.CheriExactSpecsAndTotality
-import CheriProofs.LowEqAuto
 import CheriProofs.SandboxConfidentiality
 import CheriProofs.MutualDistrust
