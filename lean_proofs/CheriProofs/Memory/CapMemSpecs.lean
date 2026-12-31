@@ -92,16 +92,6 @@ theorem cap_mem_standard_errors_ne_retire (auth : Capability) (vaddr : virtaddr)
     · simp only [hal, Bool.not_true, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at h
       cases h.1
 
-theorem pureSail_canC_tagged (auth_val : Capability) :
-    PureSail (do if (← canC auth_val) then pure ext_access_type.Tagged else pure ext_access_type.Data) :=
-  PureSail.bind (pureSail_canC auth_val) fun b _ => by cases b <;> exact PureSail.pure trivial
-
-theorem canC_tagged_eval (auth_val : Capability) (bC : Bool) {s : State}
-    (hc : (canC auth_val).run s = .ok bC s) :
-    (do if (← canC auth_val) then pure ext_access_type.Tagged else pure ext_access_type.Data).run s =
-      .ok (if bC then ext_access_type.Tagged else ext_access_type.Data) s := by
-  rw [esm_bind_ok hc]; cases bC <;> rfl
-
 theorem cap_load_clear_flag_eval (auth_val : Capability) (bC : Bool) (ptw : ext_ptw)
     {s : State} (hc : (canC auth_val).run s = .ok bC s) (sq : State) :
     ((pure (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) : SailM Bool) <||>

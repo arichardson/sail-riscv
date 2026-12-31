@@ -183,6 +183,8 @@ def TwoCompVmemContract.ofBare (sys : TwoCompSystem) (H : BitVec 64 → Prop)
         exact hveq ▸ hk'⟩
     preserves_mem_write := fun _ _ _ _ hctrl _ _ hbare p =>
       translationMode_congr hctrl.symm p (hbare p)
+    flush_tlb_preserves := fun asid addr s s' hbare hfl p =>
+      translationMode_congr (flush_TLB_preserves_ctrl asid addr s s' hfl).symm p (hbare p)
   }
   invEq _ := rfl
   translate_lowEq _ vAddr ac _ _ res _ hbare hlow hrun :=

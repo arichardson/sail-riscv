@@ -68,13 +68,6 @@ theorem capLeqStrict_of_capIsSubset {c0 c1 : Capability} (ht1 : c1.tag = true) (
   exact ⟨fun _ => ⟨ht1, fun _ => hm0, fun _ => hm1, hb, hp, hgle, fun hs1 => by rw [huns1] at hs1; cases hs1⟩,
          fun _ hs1 => by rw [huns1] at hs1; cases hs1⟩
 
-theorem capLeq_of_capIsSubset {c0 c1 : Capability} (ht1 : c1.tag = true) (huns1 : c1.sealed = false)
-    (hsub : capIsMalformed c0 = false ∧ capIsMalformed c1 = false ∧
-      (∃ b0 t0 b1 t1, capBounds c0 = some (b0, t0) ∧ capBounds c1 = some (b1, t1) ∧ b1 ≤ b0 ∧ t0 ≤ t1) ∧
-      (∃ p0 p1, capPackedPerms c0 = some p0 ∧ capPackedPerms c1 = some p1 ∧ permsLeq p0 p1) ∧
-      c0.g.toNat ≤ c1.g.toNat) : capLeq { c0 with tag := true } c1 :=
-  (capLeqStrict_of_capIsSubset ht1 huns1 hsub).1
-
 theorem cap_sealCap_linkCap (U : UnprivCapInv) {pcc linkCap : Capability} {addr : BitVec 64}
     (hpcc : U.cap pcc) (hnew : linkCap = { pcc with address := addr })
     (hrep : ∃ base top, capBounds pcc = some (base, top) ∧ capBounds linkCap = some (base, top) ∧

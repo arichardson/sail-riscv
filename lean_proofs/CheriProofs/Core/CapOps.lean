@@ -62,11 +62,6 @@ theorem capWellFormed_clearTagIf_malformed (c : Capability) (other : Bool) :
   have h := (clearTagIf_tag_eq_true ht).2
   simp only [Bool.or_eq_false_iff] at h; exact h.2
 
-theorem capWellFormed_clearTagIf_malformed_mid (c : Capability) (a b : Bool) :
-    capWellFormed (clearTagIf c (a || (capIsMalformed c || b))) := fun ht => by
-  have h := (clearTagIf_tag_eq_true ht).2
-  simp only [Bool.or_eq_false_iff] at h; exact h.2.1
-
 private theorem capIsMalformed_false_parts {c : Capability} (hm : capIsMalformed c = false) :
     boundsMalformed c = false ∧ permsMalformed c = false ∧ capReservedValid c = true := by
   unfold capIsMalformed at hm
@@ -91,14 +86,6 @@ theorem capIsMalformed_eq_false_of_capBoundsCheckMalformed_false_full
     (hfull : sys_cheri_minimal_integrity_checks = false) {c : Capability}
     (hm : capBoundsCheckMalformed c = false) : capIsMalformed c = false := by
   simpa [capBoundsCheckMalformed, hfull] using hm
-
-theorem capIsMalformed_false_of_wf_and_boundsCheck {c : Capability}
-    (hwf : capWellFormed c) (ht : c.tag = true) (hbm : capBoundsCheckMalformed c = false) :
-    capIsMalformed c = false := by
-  have ⟨_, hpm, hrv⟩ := capIsMalformed_false_parts (hwf ht)
-  have hbo := boundsMalformed_eq_false_of_capBoundsCheckMalformed_false hbm
-  unfold capIsMalformed
-  simp [Functions.not, hrv, hpm, hbo]
 
 /-! ### 2. Exhaustive Finite Proofs for RV64 Architectural Permissions -/
 
@@ -450,14 +437,6 @@ theorem capPackedPerms_some_of_wf {c : Capability} (hwf : capWellFormed c) (htag
       simp only [hm, Bool.false_eq_true, ↓reduceIte, Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure]
       rw [hrun']; rfl)
 
-theorem getCapBounds_run_of_capBounds {c : Capability} {b t : Nat}
-    (hb : capBounds c = some (b, t)) (s : State) :
-    (getCapBounds c).run s = EStateM.Result.ok (some (b, t)) s := by
-  unfold capBounds at hb
-  cases h : (getCapBounds c).run default with
-  | error _ _ => rw [h] at hb; cases hb
-  | ok opt0 s0 => rw [h] at hb; subst hb; exact (pureSail_getCapBounds c).transfer h s
-
 theorem capLeq_refl_of_bounds {c : Capability} (hwf : capWellFormed c)
     (hb : c.tag = true → ∃ b t, capBounds c = some (b, t)) : capLeq c c := by
   intro ht
@@ -485,17 +464,6 @@ theorem CapDerivedFrom.trans {c2 c1 c : Capability} (h2 : CapDerivedFrom c2 c1) 
   have hb1 : c1.tag = true → ∃ b t, capBounds c1 = some (b, t) := fun ht1 => by
     obtain ⟨b, t, _, _, hbt, _⟩ := capLeq_bounds hle1 ht1; exact ⟨b, t, hbt⟩
   exact capLeq_trans (h2.authorityLe (h1.preservesWellFormed hwf) hb1) hle1
-
-theorem StrictCapDerivedFrom.trans {c2 c1 c : Capability}
-    (h2 : StrictCapDerivedFrom c2 c1) (h1 : StrictCapDerivedFrom c1 c) :
-    StrictCapDerivedFrom c2 c := by
-  refine ⟨fun hwf => h2.preservesWellFormed (h1.preservesWellFormed hwf),
-          fun hcan => h2.preservesCanonical (h1.preservesCanonical hcan),
-          fun hwf hb => ?_⟩
-  have hle1 := h1.authorityLeStrict hwf hb
-  have hb1 : c1.tag = true → ∃ b t, capBounds c1 = some (b, t) := fun ht1 => by
-    obtain ⟨b, t, _, _, hbt, _⟩ := capLeq_bounds hle1.toCapLeq ht1; exact ⟨b, t, hbt⟩
-  exact capLeqStrict_trans (h2.authorityLeStrict (h1.preservesWellFormed hwf) hb1) hle1
 
 theorem capBounds_with_ap_p (cap : Capability) (ap : BitVec 9)
     (hm1 : capIsMalformed cap = false) (hm2 : capIsMalformed { cap with ap_p := ap } = false) :
@@ -848,16 +816,6 @@ private theorem pureSail_restrictLoadedG (loaded auth : Capability) :
              · exact Or.inl (by cases loaded; simp at hg ⊢; exact hg.symm)
              · exact Or.inr ⟨hz, hg, rfl⟩⟩
 
-private theorem pureSail_restrictLoadedG_strict (hz : sys_cheri_zylg = false) (loaded auth : Capability) :
-    PureSail (restrictLoadedG loaded auth) (fun c' => c' = loaded) := by
-  unfold restrictLoadedG
-  refine PureSail.bind (PureSail.andM_both (PureSail.pure id) fun _ =>
-    PureSail.andM_both (PureSail.pure id) fun _ =>
-      PureSail.bind (pureSail_canLG auth) fun _ _ => PureSail.pure fun _ => trivial) fun restrictG hres => ?_
-  cases restrictG
-  · exact PureSail.pure rfl
-  · exfalso; have := (hres rfl).1; rw [hz] at this; cases this
-
 private theorem archPermsLeq_clearWLM_LG (p : ArchPerms) (clearWLM clearLG : Bool) :
     archPermsLeq
       { p with W := p.W && Functions.not clearWLM,
@@ -914,14 +872,6 @@ theorem pureSail_legalizeLoadedPermissions (loaded auth : Capability) :
   · exact (pureSail_legalizeLoadedArchPerms c1 auth).weaken fun _ h2 => h2.toDerivedFrom.trans h1
   · exact PureSail.pure h1
 
-theorem pureSail_legalizeLoadedPermissions_strict (hz : sys_cheri_zylg = false) (loaded auth : Capability) :
-    PureSail (legalizeLoadedPermissions loaded auth) (fun derived => StrictCapDerivedFrom derived loaded) := by
-  unfold legalizeLoadedPermissions
-  refine PureSail.bind (pureSail_restrictLoadedG_strict hz loaded auth) fun c1 h1 => ?_
-  rw [h1]; dsimp only; split
-  · exact pureSail_legalizeLoadedArchPerms loaded auth
-  · exact PureSail.pure (StrictCapDerivedFrom.refl loaded)
-
 theorem pureSail_legalizeStoredPermissions (stored auth : Capability) :
     PureSail (legalizeStoredPermissions stored auth) (fun derived => StrictCapDerivedFrom derived stored) := by
   unfold legalizeStoredPermissions legalizeSL
@@ -935,17 +885,10 @@ theorem pureSail_legalizeStoredPermissions (stored auth : Capability) :
 
 /-! ### 5. Invalid Virtual Address Conversion (`validAddr`, `convertInvalidAddrBits`, `convertInvalidAddrCap`) -/
 
-private theorem hartSupports_Ext_Sv57_true : hartSupports .Ext_Sv57 = true := by
-  unfold hartSupports; decide
-
 theorem validAddr_convertInvalidAddrBits_eq (a : BitVec 64) (h : validAddr a = true) :
     convertInvalidAddrBits a = a := by
   unfold convertInvalidAddrBits
   simp [sys_invalid_addr_conversion, h]
-
-private theorem replicateBits_one_7 (b : BitVec 1) :
-    BitVec.replicateBits b 7 = if b = 0#1 then 0x00#7 else 0x7F#7 := by
-  decide +revert
 
 private theorem extractLsb_eq_bv {w : Nat} (x : BitVec w) (hi lo : Nat) :
     Sail.BitVec.extractLsb x hi lo = (x >>> lo).setWidth (hi - lo + 1) := by
@@ -965,39 +908,6 @@ private theorem access_eq_bv {w : Nat} (x : BitVec w) (i : Nat) :
                BitVec.getLsbD_ushiftRight, Nat.add_zero]
     rw [getElem!_def, BitVec.getElem?_eq_none hle]
     exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by decide) hle))).symm
-
-private theorem signExtend_eq_bv {w m : Nat} (x : BitVec w) :
-    Sail.BitVec.signExtend x m = x.signExtend m := rfl
-
-private theorem validAddr_eq_bv (a : BitVec 64) :
-    validAddr a = (a == (a.setWidth 57).signExtend 64) := by
-  unfold validAddr
-  simp only [sys_invalid_addr_conversion, hartSupports_Ext_Sv57_true, Functions.not,
-             Bool.not_true, Bool.false_eq_true, ↓reduceIte, sign_extend, signExtend_eq_bv,
-             extractLsb_eq_bv, BitVec.ushiftRight_zero]
-
-private theorem convertInvalidAddrBits_eq_bv (a : BitVec 64) :
-    convertInvalidAddrBits a =
-      if a == (a.setWidth 57).signExtend 64 then a
-      else (if (a >>> 56).setWidth 1 = 1#1 then 0x00#7 else 0x7F#7) +++ a.setWidth 57 := by
-  unfold convertInvalidAddrBits
-  rw [validAddr_eq_bv]
-  simp only [sys_invalid_addr_conversion, hartSupports_Ext_Sv57_true, Functions.not,
-             Bool.not_true, Bool.false_or, ↓reduceIte, replicateBits_one_7,
-             extractLsb_eq_bv, BitVec.ushiftRight_zero, Complement.complement]
-  cases h : (a == (a.setWidth 57).signExtend 64) <;> simp only [Bool.false_eq_true, ↓reduceIte]
-  bv_decide
-
-theorem convertInvalidAddrBits_invalid_not_valid (a : BitVec 64) (h : validAddr a = false) :
-    validAddr (convertInvalidAddrBits a) = false := by
-  rw [validAddr_eq_bv] at h ⊢
-  rw [convertInvalidAddrBits_eq_bv]
-  bv_decide
-
-theorem convertInvalidAddrBits_idempotent (a : BitVec 64) :
-    convertInvalidAddrBits (convertInvalidAddrBits a) = convertInvalidAddrBits a := by
-  rw [convertInvalidAddrBits_eq_bv, convertInvalidAddrBits_eq_bv]
-  bv_decide
 
 /-- If a non-malformed, canonical capability has infinite bounds (`base = 0 ∧ top ≥ 2^64`),
     then mutating `address` leaves `capBounds` completely unchanged (because `decodedBoundsInfinite`
@@ -1187,11 +1097,6 @@ structure ConvertInvalidAddrCapSpec (cap c' : Capability) : Prop where
   preservesCanonical : CapCanonical cap → CapCanonical c'
   authorityLeStrict : capWellFormed cap → CapCanonical cap →
     (cap.tag = true → ∃ b t, capBounds cap = some (b, t)) → capLeqStrict c' cap
-
-theorem ConvertInvalidAddrCapSpec.authorityLe {cap c' : Capability}
-    (h : ConvertInvalidAddrCapSpec cap c') (hwf : capWellFormed cap) (hcan : CapCanonical cap)
-    (hb : cap.tag = true → ∃ b t, capBounds cap = some (b, t)) : capLeq c' cap :=
-  (h.authorityLeStrict hwf hcan hb).toCapLeq
 
 /-- Under configurable invalid virtual address translation (`invalid_addr_conversion = true`,
     `accurate_tag_clearing = false`), `convertInvalidAddrCap` is state-independent, converts

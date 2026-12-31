@@ -188,7 +188,7 @@ theorem UnprivMemInv.fullWF (htag : TagRamContract) (hplat : PlatformExterns) :
       cases tr with | Ok _ => exact fun _ => trivial | Err _ => exact trivial
   mem_write_cap_inv addr pbmt cap aq rl con hc :=
     mem_write_cap_fullWF htag hplat addr pbmt cap aq rl con hc
-  mem_read_cap_inv typ addr pbmt aq rl res _ := mem_read_cap_fullWF htag typ addr pbmt aq rl res
+  mem_read_cap_inv typ addr pbmt aq rl res _ := mem_read_cap_fullWF htag hplat typ addr pbmt aq rl res
   load_reservation_inv addr :=
     PreservesInv.ofEquiv fullWellFormed_iff
       ((hplat.load_reservation_capState addr).toPreservesInv capRegOnly_stateWellFormed.toCapMode)

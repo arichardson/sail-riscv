@@ -33,16 +33,6 @@ structure VmemRegions where
   sandboxPAddr : BitVec 64 → Prop
   hostPAddr : BitVec 64 → Prop
 
-/-- Complement of a granule-closed physical address predicate is granule-closed. -/
-theorem GranuleClosed.compl {P : BitVec 64 → Prop} (h : GranuleClosed P) :
-    GranuleClosed (fun a => ¬ P a) :=
-  fun a b hab hna hb => hna (h b a hab.symm hb)
-
-/-- Union of two granule-closed physical address predicates is granule-closed. -/
-theorem GranuleClosed.union {P Q : BitVec 64 → Prop}
-    (hP : GranuleClosed P) (hQ : GranuleClosed Q) : GranuleClosed (fun a => P a ∨ Q a) :=
-  fun a b hab h => h.elim (fun ha => Or.inl (hP a b hab ha)) (fun ha => Or.inr (hQ a b hab ha))
-
 /-- Every raw byte and capability-tag slot inside `Region` agrees between `s1` and `s2`. -/
 structure MemTagsEqOn (Region : BitVec 64 → Prop) (s1 s2 : State) : Prop where
   memEqOn : ∀ addr : BitVec 64, Region addr → s2.mem[addr.toNat]? = s1.mem[addr.toNat]?
@@ -76,12 +66,6 @@ theorem MemTagsEqOutside.toMemTagsEqOn {Outside Region : BitVec 64 → Prop} {s1
 theorem MemTagsEq.toMemTagsEqOn {Region : BitVec 64 → Prop} {s1 s2 : State}
     (h : MemTagsEq s1 s2) : MemTagsEqOn Region s1 s2 :=
   ⟨fun _ _ => by rw [h.memEq], fun _ _ b => h.tagsEq _ b⟩
-
-theorem MemTagsEqOutside.of_compl_toOn {Target : BitVec 64 → Prop} {s1 s2 : State}
-    (h : MemTagsEqOutside (fun a => ¬ Target a) s1 s2) :
-    MemTagsEqOn Target s1 s2 :=
-  ⟨fun a ha => h.memEqOutside a (fun hn => hn ha),
-   fun a ha b => h.tagsEqOutside a (fun hn => hn ha) b⟩
 
 /-! ### 2. Minimal Control-Register Congruence for `translationMode` -/
 
@@ -164,6 +148,39 @@ theorem translationMode_congr {s0 s : State} (hctrl : CtrlRegsEq s0 s)
 
 /-! ### 3. Mode-Independent `VmemContract` & Bare-Mode Discharge -/
 
+/-- `flush_TLB` only updates `Register.tlb`, so it preserves `CtrlRegsEq`. -/
+theorem flush_TLB_preserves_ctrl (asid : Option (BitVec 16)) (addr : Option (BitVec 64))
+    (s s' : State) (hrun : (flush_TLB asid addr).run s = .ok () s') :
+    CtrlRegsEq s s' := by
+  unfold flush_TLB at hrun
+  sail_step hrun => t0, s1, ht0; rw [(readReg_ok_elim ht0).2] at hrun
+  sail_step hrun => u, s2, hu; rw [(pure_ok_iff.mp hu).2.symm] at hrun
+  sail_step hrun => lv, s3, hloop
+  rw [← (pure_ok_iff.mp hrun).2]
+  refine intRange_forIn'_preserves (P := CtrlRegsEq s) _ () (fun i _ acc => _) ?_ (CtrlRegsEq.refl s) hloop
+  intro i _ _ sa _ sb hctrl hstep
+  sail_step hstep => t, st, ht; rw [(readReg_ok_elim ht).2] at hstep
+  cases hopt : GetElem?.getElem! t i with
+  | none =>
+    simp only [hopt] at hstep
+    sail_step hstep => _, s_if, hif; rw [(pure_ok_iff.mp hif).2.symm] at hstep
+    simp only [pure_bind] at hstep; rw [← (pure_ok_iff.mp hstep).2]; exact hctrl
+  | some entry =>
+    simp only [hopt] at hstep
+    sail_step hstep => _, s_if, hif; simp only [pure_bind] at hstep
+    rw [← (pure_ok_iff.mp hstep).2]
+    by_cases hf : flush_TLB_Entry entry asid addr = true
+    · simp only [hf, ↓reduceIte] at hif
+      sail_step hif => t2, st2, ht2; rw [(readReg_ok_elim ht2).2] at hif
+      have hs := writeReg_ok_elim hif
+      refine hctrl.trans ⟨fun r hr => ?_, ?_⟩
+      · have hne : (Register.tlb == r) = false :=
+          beq_eq_false_iff_ne.mpr fun h => by subst h; simp [isCtrlReg] at hr
+        rw [hs]; dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp [hne]
+      · unfold MstatusCtrlEq; rw [hs]; dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp
+    · simp only [hf, Bool.false_eq_true, ↓reduceIte] at hif
+      rw [← (pure_ok_iff.mp hif).2]; exact hctrl
+
 /-- Explicit virtual-memory contract capturing the semantic invariance properties
     needed by sandbox, confidentiality, and mutual-distrust proofs.
 
@@ -195,6 +212,11 @@ structure VmemContract (R : VmemRegions) where
       TlbSubset s s' →
       MemTagsEqOutside R.sandboxPAddr s s' →
       inv s → inv s'
+  flush_tlb_preserves :
+    ∀ asid addr s s',
+      inv s →
+      (flush_TLB asid addr).run s = .ok () s' →
+      inv s'
 
 /-- Pointwise (`bytes = 1`) specialization of `VmemContract.translate_subpage`. -/
 theorem VmemContract.translate_pointwise {R : VmemRegions} (vc : VmemContract R)
@@ -209,24 +231,6 @@ theorem VmemContract.translate_pointwise {R : VmemRegions} (vc : VmemContract R)
     intro k hk; rw [Nat.lt_one_iff.mp hk]; simpa [BitVec.ofNat_toNat] using hva
   have hpa := (vc.translate_subpage va 1 ac pa pbmt ep s s' hinv (by omega) hsub hvin hrun).2 0 (by omega)
   simpa [BitVec.ofNat_toNat] using hpa
-
-/-- Updating only `hart_state` preserves `vc.inv`. -/
-theorem VmemContract.insert_hart_state {R : VmemRegions} (vc : VmemContract R)
-    (htag : TagRamContract) (hs : HartState) {s : State} (hinv : vc.inv s) :
-    vc.inv { s with regs := s.regs.insert Register.hart_state hs } := by
-  refine vc.preserves_mem_write s _ ?_ ?_ ?_ ?_ ?_ hinv
-  · simp [Std.ExtDHashMap.get?_insert]
-  · simp [Std.ExtDHashMap.get?_insert]
-  · exact ⟨fun r hr => by
-      have hne : (Register.hart_state == r) = false :=
-        beq_eq_false_iff_ne.mpr fun h => by subst h; simp [isCtrlReg] at hr
-      simp [Std.ExtDHashMap.get?_insert, hne],
-      by unfold MstatusCtrlEq; simp [Std.ExtDHashMap.get?_insert]⟩
-  · intro i hi ent ⟨t, ht, hent⟩
-    have hne : (Register.hart_state == Register.tlb) = false := by decide
-    simp only [Std.ExtDHashMap.get?_insert, hne, Bool.false_eq_true, ↓reduceDIte] at ht
-    exact ⟨t, ht, hent⟩
-  · exact MemTagsEq.toOutside R.sandboxPAddr ⟨rfl, fun ta b => htag.read_indep_regs_mem ta s _ s.mem b⟩
 
 /-- Helper: in Bare translation mode (`satp.MODE = 0`), `translateAddr` is pure identity. -/
 theorem translateAddr_bare_eq {s s' : State} {vAddr : virtaddr}
@@ -268,6 +272,8 @@ def VmemContract.ofBare (R : BitVec 64 → Prop) : VmemContract ⟨R, R, fun a =
     exact ⟨hnowrap, hvin⟩
   preserves_mem_write s s' _ _ hctrl _ _ hbare p :=
     translationMode_congr hctrl.symm p (hbare p)
+  flush_tlb_preserves asid addr s s' hbare hfl p :=
+    translationMode_congr (flush_TLB_preserves_ctrl asid addr s s' hfl).symm p (hbare p)
 
 /-! ### 4. `SharedVmemContract` for Local-Capability Non-Leakage -/
 
@@ -291,11 +297,5 @@ theorem SharedVmemContract.ofBare (R : BitVec 64 → Prop) :
       have h := congrArg (fun r => match r with | .Ok (Physaddr p, _, _) => p | _ => 0#64) hres
       simpa [bits_of_virtaddr, zero_extend, Sail.BitVec.zeroExtend] using h
     exact hpa_eq ▸ hpa⟩
-
-/-- When `SharedVAddr` covers all virtual addresses, `SharedVmemContract` holds vacuously. -/
-theorem SharedVmemContract.univ {R : VmemRegions} (vc : VmemContract R)
-    (SharedPAddr : BitVec 64 → Prop) :
-    SharedVmemContract vc (fun _ => True) SharedPAddr :=
-  ⟨fun _ _ _ _ _ _ _ _ _ _ => trivial⟩
 
 end CheriProofs

@@ -57,17 +57,12 @@ private def builtinRules : Std.HashMap Name Name :=
     (``LeanRV64D.Functions.rX_bits, ``stateEq_rX_bits),
     (``LeanRV64D.Functions.rY_bits, ``stateEq_rY_bits),
     (``LeanRV64D.Functions.effectivePrivilege, ``stateEq_effectivePrivilege),
-    (``LeanRV64D.Functions.phys_access_check, ``stateEq_phys_access_check),
-    (``LeanRV64D.Functions.within_mmio_writable, ``stateEq_within_mmio_writable),
-    (``LeanRV64D.Functions.within_mmio_readable, ``stateEq_within_mmio_readable),
-    (``LeanRV64D.Functions.within_clint, ``stateEq_within_clint),
+
     (``LeanRV64D.Functions.write_kind_of_flags, ``stateEq_write_kind_of_flags),
     (``LeanRV64D.Functions.ext_data_get_addr, ``stateEq_ext_data_get_addr),
     (``LeanRV64D.Functions.xreg_write_callback, ``stateEq_xreg_write_callback),
     (``LeanRV64D.Functions.get_cheri_mode_cap_addr, ``stateEq_get_cheri_mode_cap_addr),
-    (``LeanRV64D.Functions.pmpCheck, ``stateEq_pmpCheck),
-    (``LeanRV64D.Functions.pmaCheck, ``stateEq_pmaCheck),
-    (``LeanRV64D.Functions.mmio_read, ``stateEq_mmio_read),
+
     (``LeanRV64D.Functions.canR, ``pureSail_canR),
     (``LeanRV64D.Functions.canW, ``pureSail_canW),
     (``LeanRV64D.Functions.canX, ``pureSail_canX),
@@ -76,8 +71,7 @@ private def builtinRules : Std.HashMap Name Name :=
     (``LeanRV64D.Functions.getCapBounds, ``pureSail_getCapBounds),
     (``LeanRV64D.Functions.inCapBounds, ``pureSail_inCapBounds),
     (``LeanRV64D.Functions.capBoundsInfinite, ``pureSail_capBoundsInfinite),
-    (``LeanRV64D.Functions.translateAddr, ``nonCapRel_translateAddr),
-    (``LeanRV64D.Functions.mmio_write, ``capState_mmio_write)
+    (``LeanRV64D.Functions.translateAddr, ``nonCapRel_translateAddr)
   ]
 
 /-- Maps a Sail function name to a proved theorem concluding `NonCapRel` / `StateEq` / `PreservesCapState` / `PureSail`. -/
@@ -712,6 +706,22 @@ partial def proveNonCap (e : Expr) (isME : Bool) (ctx : Ctx) : MetaM Expr := do
       return ← liftCap (← mkAppM ``PlatformExterns.plat_term_write_capState #[ctx.hplat, args[0]!])
     if c == ``_root_.get_16_random_bits then
       return ← liftCap (← mkAppM ``PlatformExterns.get_16_random_bits_capState #[ctx.hplat])
+    if c == ``LeanRV64D.Functions.mmio_write then
+      return ← liftCap (← mkAppM ``PlatformExterns.mmio_write_capState #[ctx.hplat, args[0]!, args[1]!, args[2]!])
+    let liftSe (se : Expr) : MetaM Expr :=
+      mkAppM ``StateEq.toNonCapRel #[se]
+    if c == ``LeanRV64D.Functions.within_mmio_readable then
+      return ← liftSe (← mkAppM ``PlatformExterns.within_mmio_readable_stateEq #[ctx.hplat, args[0]!, args[1]!])
+    if c == ``LeanRV64D.Functions.within_mmio_writable then
+      return ← liftSe (← mkAppM ``PlatformExterns.within_mmio_writable_stateEq #[ctx.hplat, args[0]!, args[1]!])
+    if c == ``LeanRV64D.Functions.mmio_read then
+      return ← liftSe (← mkAppM ``PlatformExterns.mmio_read_stateEq #[ctx.hplat, args[0]!, args[1]!, args[2]!])
+    if c == ``LeanRV64D.Functions.pmpCheck then
+      return ← liftSe (← mkAppM ``PlatformExterns.pmpCheck_stateEq #[ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!])
+    if c == ``LeanRV64D.Functions.pmaCheck then
+      return ← liftSe (← mkAppM ``PlatformExterns.pmaCheck_stateEq #[ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!])
+    if c == ``LeanRV64D.Functions.phys_access_check then
+      return ← liftSe (← mkAppM ``PlatformExterns.phys_access_check_stateEq #[ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!])
     if c == ``LeanRV64D.Functions.vmem_read then
       return ← mkAppM ``nonCapRel_vmem_read #[ctx.htag, ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!]
     if c == ``LeanRV64D.Functions.vmem_write then
@@ -745,37 +755,32 @@ partial def proveNonCap (e : Expr) (isME : Bool) (ctx : Ctx) : MetaM Expr := do
     if c == ``LeanRV64D.Functions.mem_write_ea then
       return ← liftStateEq (← mkAppM ``stateEq_mem_write_ea #[args[0]!, args[1]!, args[2]!, args[3]!, args[4]!])
     if c == ``LeanRV64D.Functions.mem_read then
-      return ← liftStateEq (← mkAppM ``stateEq_mem_read #[args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!])
+      return ← liftStateEq (← mkAppM ``stateEq_mem_read #[ctx.hplat, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!])
     if c == ``LeanRV64D.Functions.mem_read_priv then
       return ← liftStateEq (← mkAppM ``stateEq_mem_read_priv #[args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, args[7]!])
     if c == ``PreSail.choose then
       return ← mkRelApp ctx false "choose" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_unit || c == ``PreSail.undefined_unit then
-      return ← mkRelApp ctx false "undefined_unit" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_bit || c == ``PreSail.undefined_bit then
-      return ← mkRelApp ctx false "undefined_bit" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_bool || c == ``PreSail.undefined_bool then
-      return ← mkRelApp ctx false "undefined_bool" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_int || c == ``PreSail.undefined_int then
-      return ← mkRelApp ctx false "undefined_int" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_nat || c == ``PreSail.undefined_nat then
-      return ← mkRelApp ctx false "undefined_nat" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_string || c == ``PreSail.undefined_string then
-      return ← mkRelApp ctx false "undefined_string" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_bitvector || c == ``PreSail.undefined_bitvector then
-      return ← mkRelApp ctx false "undefined_bitvector" #[args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_range || c == ``PreSail.undefined_range then
-      return ← mkRelApp ctx false "undefined_range" #[args[args.size - 2]!, args[args.size - 1]!]
-    if c == ``LeanRV64D.undefined_vector || c == ``PreSail.undefined_vector then
-      return ← mkRelApp ctx false "undefined_vector" #[args[args.size - 2]!, args[args.size - 1]!]
-    if c == ``LeanRV64D.internal_pick || c == ``PreSail.internal_pick then
-      return ← mkRelApp ctx false "internal_pick" #[args[args.size - 1]!]
-    if c == ``PreSail.sail_barrier || c == ``LeanRV64D.ConcurrencyInterfaceV1.sail_barrier then
-      return ← mkRelApp ctx false "sail_barrier" #[args[args.size - 1]!]
-    if c == ``PreSail.sail_cache_op || c == ``LeanRV64D.ConcurrencyInterfaceV1.sail_cache_op then
-      return ← mkRelApp ctx false "sail_cache_op" #[args[args.size - 1]!]
-    if c == ``PreSail.sail_tlbi || c == ``LeanRV64D.ConcurrencyInterfaceV1.sail_tlbi then
-      return ← mkRelApp ctx false "sail_tlbi" #[args[args.size - 1]!]
+    let prim1 : List (Name × String) := [
+      (``LeanRV64D.undefined_unit, "undefined_unit"), (``PreSail.undefined_unit, "undefined_unit"),
+      (``LeanRV64D.undefined_bit, "undefined_bit"), (``PreSail.undefined_bit, "undefined_bit"),
+      (``LeanRV64D.undefined_bool, "undefined_bool"), (``PreSail.undefined_bool, "undefined_bool"),
+      (``LeanRV64D.undefined_int, "undefined_int"), (``PreSail.undefined_int, "undefined_int"),
+      (``LeanRV64D.undefined_nat, "undefined_nat"), (``PreSail.undefined_nat, "undefined_nat"),
+      (``LeanRV64D.undefined_string, "undefined_string"), (``PreSail.undefined_string, "undefined_string"),
+      (``LeanRV64D.undefined_bitvector, "undefined_bitvector"), (``PreSail.undefined_bitvector, "undefined_bitvector"),
+      (``LeanRV64D.internal_pick, "internal_pick"), (``PreSail.internal_pick, "internal_pick"),
+      (``PreSail.sail_barrier, "sail_barrier"), (``LeanRV64D.ConcurrencyInterfaceV1.sail_barrier, "sail_barrier"),
+      (``PreSail.sail_cache_op, "sail_cache_op"), (``LeanRV64D.ConcurrencyInterfaceV1.sail_cache_op, "sail_cache_op"),
+      (``PreSail.sail_tlbi, "sail_tlbi"), (``LeanRV64D.ConcurrencyInterfaceV1.sail_tlbi, "sail_tlbi")
+    ]
+    if let some (_, suf) := prim1.find? (·.1 == c) then
+      return ← mkRelApp ctx false suf #[args[args.size - 1]!]
+    let prim2 : List (Name × String) := [
+      (``LeanRV64D.undefined_range, "undefined_range"), (``PreSail.undefined_range, "undefined_range"),
+      (``LeanRV64D.undefined_vector, "undefined_vector"), (``PreSail.undefined_vector, "undefined_vector")
+    ]
+    if let some (_, suf) := prim2.find? (·.1 == c) then
+      return ← mkRelApp ctx false suf #[args[args.size - 2]!, args[args.size - 1]!]
     if c == ``PreSail.readRegRef then
       return ← mkRelApp ctx false "readRegRef" #[args[args.size - 1]!]
     if c == ``PreSail.reg_deref then
@@ -915,6 +920,35 @@ elab "noncap_auto" : tactic => do
     let prf ← proveNonCap mExpr isME { htag, hplat, meErrTy }
     goal.assign prf
 
+private def deriveOneNonCap (fnName : Name) (failedRef : IO.Ref (Std.HashSet Name)) :
+    TermElabM Unit := do
+  let info ← getConstInfo fnName
+  let thmName := (`CheriProofs).str ("noncap_" ++ fnName.getString!)
+  if (← getEnv).contains thmName then
+    modifyEnv fun env => nonCapExt.addEntry env (fnName, thmName)
+    return
+  let (thmType, thmVal) ←
+    withLocalDeclD `htag (mkConst ``TagRamContract) fun htag =>
+    withLocalDeclD `hplat (mkConst ``PlatformExterns) fun hplat =>
+    forallTelescope info.type fun xs retTy => do
+      let some (0, isME, meErrTy) ← classifyMonadicType retTy
+        | throwError "derive_noncap: `{fnName}` does not return `SailM` or `SailME` (returns {retTy})"
+      let appExpr := mkAppN (mkConst fnName (info.levelParams.map Level.param)) xs
+      let goalTy ← mkRelGoal { htag, hplat } appExpr isME
+      let some unfolded ← unfoldDefinition? appExpr
+        | throwError "derive_noncap: cannot unfold `{fnName}`"
+      let prf ← proveNonCap unfolded isME { htag, hplat, meErrTy, autoCache := true, failedCache := some failedRef }
+      let fullTy ← mkForallFVars (#[htag, hplat] ++ xs) goalTy
+      let fullVal ← mkLambdaFVars (#[htag, hplat] ++ xs) prf
+      return (fullTy, fullVal)
+  addDecl <| Declaration.thmDecl {
+    name := thmName
+    levelParams := info.levelParams
+    type := thmType
+    value := thmVal
+  }
+  modifyEnv fun env => nonCapExt.addEntry env (fnName, thmName)
+
 /-- `derive_noncap f₁ f₂ ...` proves `NonCapRel (fᵢ ...)` (or `NonCapRelME (fᵢ ...)`) for each
     Sail function `fᵢ`, automatically memoizing shared `LeanRV64D.Functions.*` helpers bottom-up
     in `nonCapExt`, so every helper and instruction is proved at most once. -/
@@ -922,33 +956,7 @@ elab "derive_noncap " ids:ident+ : command => do
   let failedRef ← IO.mkRef (∅ : Std.HashSet Name)
   for id in ids do
     liftTermElabM do
-      let fnName ← realizeGlobalConstNoOverload id
-      let info ← getConstInfo fnName
-      let thmName := (`CheriProofs).str ("noncap_" ++ fnName.getString!)
-      if (← getEnv).contains thmName then
-        modifyEnv fun env => nonCapExt.addEntry env (fnName, thmName)
-        return
-      let (thmType, thmVal) ←
-        withLocalDeclD `htag (mkConst ``TagRamContract) fun htag =>
-        withLocalDeclD `hplat (mkConst ``PlatformExterns) fun hplat =>
-        forallTelescope info.type fun xs retTy => do
-          let some (0, isME, meErrTy) ← classifyMonadicType retTy
-            | throwError "derive_noncap: `{fnName}` does not return `SailM` or `SailME` (returns {retTy})"
-          let appExpr := mkAppN (mkConst fnName (info.levelParams.map Level.param)) xs
-          let goalTy ← mkRelGoal { htag, hplat } appExpr isME
-          let some unfolded ← unfoldDefinition? appExpr
-            | throwError "derive_noncap: cannot unfold `{fnName}`"
-          let prf ← proveNonCap unfolded isME { htag, hplat, meErrTy, autoCache := true, failedCache := some failedRef }
-          let fullTy ← mkForallFVars (#[htag, hplat] ++ xs) goalTy
-          let fullVal ← mkLambdaFVars (#[htag, hplat] ++ xs) prf
-          return (fullTy, fullVal)
-      addDecl <| Declaration.thmDecl {
-        name := thmName
-        levelParams := info.levelParams
-        type := thmType
-        value := thmVal
-      }
-      modifyEnv fun env => nonCapExt.addEntry env (fnName, thmName)
+      deriveOneNonCap (← realizeGlobalConstNoOverload id) failedRef
 
 /-- Collect all `LeanRV64D.Functions.execute_*` constants referenced in `LeanRV64D.Functions.execute`,
     and prove + cache `NonCapRel` for every non-capability instruction in a single bottom-up pass
@@ -970,41 +978,14 @@ elab "derive_noncap_execute" : command => do
     if forbiddenFns.contains fnName then
       skipped := skipped.push (fnName, "forbidden")
       continue
-    let env ← getEnv
-    if (nonCapExt.getState env).contains fnName then
+    if (nonCapExt.getState (← getEnv)).contains fnName then
       continue
     let ok ← liftTermElabM do
       try
-        let info ← getConstInfo fnName
-        let thmName := (`CheriProofs).str ("noncap_" ++ fnName.getString!)
-        if (← getEnv).contains thmName then
-          modifyEnv fun env => nonCapExt.addEntry env (fnName, thmName)
-          return Except.ok ()
-        let (thmType, thmVal) ←
-          withLocalDeclD `htag (mkConst ``TagRamContract) fun htag =>
-          withLocalDeclD `hplat (mkConst ``PlatformExterns) fun hplat =>
-          forallTelescope info.type fun xs retTy => do
-            let some (0, isME, meErrTy) ← classifyMonadicType retTy
-              | throwError "not SailM/SailME"
-            let appExpr := mkAppN (mkConst fnName (info.levelParams.map Level.param)) xs
-            let goalTy ← mkRelGoal { htag, hplat } appExpr isME
-            let some unfolded ← unfoldDefinition? appExpr
-              | throwError "cannot unfold"
-            let prf ← proveNonCap unfolded isME { htag, hplat, meErrTy, autoCache := true, failedCache := some failedRef }
-            let fullTy ← mkForallFVars (#[htag, hplat] ++ xs) goalTy
-            let fullVal ← mkLambdaFVars (#[htag, hplat] ++ xs) prf
-            return (fullTy, fullVal)
-        addDecl <| Declaration.thmDecl {
-          name := thmName
-          levelParams := info.levelParams
-          type := thmType
-          value := thmVal
-        }
-        modifyEnv fun env => nonCapExt.addEntry env (fnName, thmName)
+        deriveOneNonCap fnName failedRef
         return Except.ok ()
       catch e =>
-        let msg ← e.toMessageData.toString
-        return Except.error msg
+        return Except.error (← e.toMessageData.toString)
     match ok with
     | .ok () => provedCount := provedCount + 1
     | .error msg => skipped := skipped.push (fnName, msg)

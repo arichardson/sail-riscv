@@ -763,22 +763,8 @@ theorem exception_delegatee_cheri_spec (cc : CapCheckType) (p : Privilege)
 private theorem currentlyEnabled_S_of_misa_eq {s1 s2 : State} {s_en : Bool}
     (hmisa : s2.regs.get? Register.misa = s1.regs.get? Register.misa)
     (hs : (currentlyEnabled .Ext_S).run s1 = .ok s_en s1) :
-    (currentlyEnabled .Ext_S).run s2 = .ok s_en s2 := by
-  unfold currentlyEnabled at hs ⊢
-  cases hsup : hartSupports .Ext_S
-  · rw [hsup] at hs; simp only [andM_pure_false] at hs ⊢
-    obtain ⟨rfl, _⟩ := pure_ok_iff.mp hs; rfl
-  · rw [hsup] at hs; simp only [andM_pure_true] at hs ⊢
-    sail_step hs => mv, sm, hmv
-    obtain ⟨hget, hsm⟩ := readReg_ok_elim hmv; rw [hsm] at hs
-    rw [esm_bind_ok (readReg_eval (by rw [hmisa, hget]))]
-    rcases andM_ok_elim hs with ⟨hbit, rfl⟩ | ⟨st, hbit, hz⟩
-    · rw [(pure_ok_iff.mp hbit).1]; exact andM_pure_false
-    · obtain ⟨hb, hst⟩ := pure_ok_iff.mp hbit
-      rw [hb, andM_pure_true]
-      rw [← hst] at hz
-      unfold currentlyEnabled at hz ⊢
-      rw [(pure_ok_iff.mp hz).1]; rfl
+    (currentlyEnabled .Ext_S).run s2 = .ok s_en s2 :=
+  currentlyEnabled_congr_misa hmisa (Or.inr rfl) hs
 
 /-- **End-to-End `medeleg` Delegation for CHERI Exceptions**: Writing `v` to
     `medeleg` (`0x302`) via `write_CSR` and then computing `exception_delegatee`

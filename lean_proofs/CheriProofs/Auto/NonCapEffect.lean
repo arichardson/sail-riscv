@@ -44,27 +44,6 @@ def RegValUntaggedCanon : (r : Register) → RegisterType r → Prop
     c.tag = false ∧ CapCanonical c
   | _, _ => False
 
-/-- `true` for the 31 mutable integer/capability GPR registers (`x1`–`x31`). -/
-def isGprCapReg : Register → Bool
-  | .x1 | .x2 | .x3 | .x4 | .x5 | .x6 | .x7 | .x8
-  | .x9 | .x10 | .x11 | .x12 | .x13 | .x14 | .x15 | .x16
-  | .x17 | .x18 | .x19 | .x20 | .x21 | .x22 | .x23 | .x24
-  | .x25 | .x26 | .x27 | .x28 | .x29 | .x30 | .x31 => true
-  | _ => false
-
-/-- Value predicate asserting a GPR register value is untagged (`tag = false`). -/
-def RegValUntagged : (r : Register) → RegisterType r → Prop
-  | .x1, c | .x2, c | .x3, c | .x4, c | .x5, c | .x6, c | .x7, c | .x8, c
-  | .x9, c | .x10, c | .x11, c | .x12, c | .x13, c | .x14, c | .x15, c | .x16, c
-  | .x17, c | .x18, c | .x19, c | .x20, c | .x21, c | .x22, c | .x23, c | .x24, c
-  | .x25, c | .x26, c | .x27, c | .x28, c | .x29, c | .x30, c | .x31, c =>
-    c.tag = false
-  | _, _ => True
-
-/-- Every mutable GPR (`x1`–`x31`) present in `s` has `tag = false`. -/
-def AllGprsUntagged (s : State) : Prop :=
-  ∀ r, isGprCapReg r = true → ∀ v : RegisterType r, s.regs.get? r = some v → RegValUntagged r v
-
 /-- Registers whose values cannot be changed by `NonCapStep` except for untagged
     canonical writes to GPRs (`x1`–`x31`): all 43 capability registers plus
     `debug_mode_active`, `true_cur_privilege`, `hart_state`, and `PC`. -/
@@ -98,33 +77,6 @@ theorem NonCapStep.utidc_eq {s s' : State} (h : NonCapStep s s') :
   rcases h.1 Register.utidc rfl with heq | ⟨_, _, huc⟩
   · exact heq
   · exact False.elim huc
-
-theorem NonCapStep.pcc_eq {s s' : State} (h : NonCapStep s s') :
-    s'.regs.get? Register.PCC = s.regs.get? Register.PCC := by
-  rcases h.1 Register.PCC rfl with heq | ⟨_, _, huc⟩
-  · exact heq
-  · exact False.elim huc
-
-theorem NonCapStep.nextPcc_eq {s s' : State} (h : NonCapStep s s') :
-    s'.regs.get? Register.nextPCC = s.regs.get? Register.nextPCC := by
-  rcases h.1 Register.nextPCC rfl with heq | ⟨_, _, huc⟩
-  · exact heq
-  · exact False.elim huc
-
-theorem NonCapStep.ddc_eq {s s' : State} (h : NonCapStep s s') :
-    s'.regs.get? Register.ddc = s.regs.get? Register.ddc := by
-  rcases h.1 Register.ddc rfl with heq | ⟨_, _, huc⟩
-  · exact heq
-  · exact False.elim huc
-
-theorem NonCapStep.preserves_allGprsUntagged {s s' : State} (h : NonCapStep s s')
-    (hg : AllGprsUntagged s) : AllGprsUntagged s' := by
-  intro r hr v hget
-  have hcap : isCapReg r = true := by cases r <;> simp [isGprCapReg, isCapReg] at hr ⊢
-  rcases h.1 r hcap with heq | ⟨v', hv', huc⟩
-  · exact hg r hr v (heq ▸ hget)
-  · rw [hv'] at hget; cases hget
-    cases r <;> simp [isGprCapReg, RegValUntagged, RegValUntaggedCanon] at hr huc ⊢ <;> exact huc.1
 
 theorem NonCapStep.pc_eq {s s' : State} (h : NonCapStep s s') :
     s'.regs.get? Register.PC = s.regs.get? Register.PC := h.2.2.2
@@ -369,10 +321,6 @@ theorem NonCapStep.preserves_fullUnprivOn {Region : BitVec 64 → Prop} {Auth : 
     · exact heq.trans (hp r hpriv)
     · cases r <;> simp [isPrivCapCsr] at hpriv <;> exact False.elim huc
 
-theorem NonCapStep.preserves_fullUnpriv {Auth : AuthoritySet} {s0 s s' : State}
-    (hstep : NonCapStep s s') (hfull : FullUnprivInv Auth s0 s) : FullUnprivInv Auth s0 s' :=
-  hstep.preserves_fullUnprivOn hfull
-
 theorem NonCapRel.toPreservesFullWF {α : Type} {m : SailM α} (h : NonCapRel m) :
     PreservesInv FullWellFormed m :=
   fun s _ s' hs hrun => ⟨(h s _ s' hrun).preserves_fullWF hs, trivial⟩
@@ -399,7 +347,7 @@ theorem StateEq.toNonCapRel {α : Type} {m : SailM α} (h : StateEq m) : NonCapR
 
 theorem PreservesCapState.toNonCapRel {α : Type} {m : SailM α} (h : PreservesCapState m) :
     NonCapRel m := fun s a s' hrun => by
-  obtain ⟨hcap, hpc, hmode, _, hmem, htags⟩ := h s a s' hrun
+  obtain ⟨hcap, hpc, hmode, _, _, hmem, htags⟩ := h s a s' hrun
   refine ⟨fun r hr => Or.inl (hcap r hr).symm, hmode, fun addr v o _ hrt hrb => ?_, hpc⟩
   exact ⟨(htags _ true).mp hrt, (readBytes_congr 16 addr.toNat s' s (fun i _ => by rw [hmem]) (v, o)).mp hrb⟩
 
@@ -575,12 +523,12 @@ theorem NonCapRel.checked_mem_write_false (htag : TagRamContract) (hplat : Platf
     NonCapRel (checked_mem_write pbmt paddr width data typ priv aq rl con false) := by
   unfold checked_mem_write
   refine NonCapRel.ite (NonCapRel.pure _) ?_
-  refine NonCapRel.bind (stateEq_phys_access_check typ priv pbmt paddr width con).toNonCapRel fun r => ?_
+  refine NonCapRel.bind (hplat.phys_access_check_stateEq typ priv pbmt paddr width con).toNonCapRel fun r => ?_
   cases r with
   | some _ => exact NonCapRel.pure _
   | none =>
-    refine NonCapRel.bind (stateEq_within_mmio_writable paddr width).toNonCapRel fun isMmio => ?_
-    refine NonCapRel.ite (capState_mmio_write htag hplat paddr width data).toNonCapRel ?_
+    refine NonCapRel.bind (hplat.within_mmio_writable_stateEq paddr width).toNonCapRel fun isMmio => ?_
+    refine NonCapRel.ite (hplat.mmio_write_capState paddr width data).toNonCapRel ?_
     refine NonCapRel.bind (stateEq_write_kind_of_flags aq rl con).toNonCapRel fun wk => ?_
     dsimp only
     cases ext_check_phys_mem_write wk paddr width data false with
@@ -880,20 +828,18 @@ theorem nonCapRel_vmem_read (htag : TagRamContract) (hplat : PlatformExterns)
   dsimp only
   unfold misaligned_order
   split
-  · -- Decreasing: first = n - 1, last = 0, step = -1
-    refine NonCapRelME.bind ?_ (fun _ => NonCapRelME.pure _)
+  · refine NonCapRelME.bind ?_ (fun _ => NonCapRelME.pure _)
     refine NonCapRelME.bind
       (NonCapRelME.forIn_loop_terminating
         (Inv := fun _ => True) (measure := fun st => st.2.2) _ ?_ ?_ _ trivial)
       (fun _ => NonCapRelME.pure _)
     · intro ⟨data, finished, i⟩ _
-      refine NonCapRelME.bind
-        (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
+      refine NonCapRelME.bind (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
           cases tr with
           | Err _ => exact NonCapRelME.throw _
           | Ok p =>
             rcases p with ⟨paddr, pbmt, _⟩
-            refine NonCapRelME.bind (NonCapRelME.lift (stateEq_mem_read _ _ _ _ _ _ _).toNonCapRel) fun mr => by
+            exact NonCapRelME.bind (NonCapRelME.lift (stateEq_mem_read hplat _ _ _ _ _ _ _).toNonCapRel) fun mr => by
               cases mr with
               | Err _ => exact NonCapRelME.throw _
               | Ok _ =>
@@ -901,42 +847,35 @@ theorem nonCapRel_vmem_read (htag : TagRamContract) (hplat : PlatformExterns)
                   (NonCapRelME.ite (NonCapRelME.lift (hplat.load_reservation_capState _).toNonCapRel) (NonCapRelME.pure ()))
                   fun _ => NonCapRelME.pure _)
         fun _ => by
-          dsimp only
-          split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
+          dsimp only; split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
             NonCapRelME.ite (NonCapRelME.pure _) (NonCapRelME.bind (NonCapRelME.pure _) fun _ => NonCapRelME.pure _)
     · intro ⟨data, finished, i⟩ st ⟨d', f', i'⟩ st' _ hstep
       sail_step hstep => r1, s1, _
       cases r1 with
       | error _ => cases (pure_ok_iff.mp hstep).1
-      | ok data' =>
+      | ok _ =>
         simp only [ExceptT.mk, ExceptT.bindCont, Pure.pure, ExceptT.pure, Bind.bind, ExceptT.bind,
                    EStateM.run, EStateM.pure, EStateM.bind] at hstep
         by_cases hi0 : i = 0
         · simp [hi0, EStateM.pure] at hstep
-        · have hbeq : (i == (0 : Int).toNat) = false := beq_false_of_ne (by simpa using hi0)
-          simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hstep
+        · simp only [beq_false_of_ne (by simpa using hi0 : i ≠ (0 : Int).toNat), Bool.false_eq_true, ↓reduceIte] at hstep
           cases finished
           · simp only [Bool.false_eq_true, ↓reduceIte, EStateM.pure, EStateM.bind] at hstep
-            cases hstep
-            dsimp only
-            exact ⟨trivial, by omega⟩
-          · simp only [↓reduceIte, EStateM.pure] at hstep
-            cases hstep
-  · -- Increasing: first = 0, last = n - 1, step = 1
-    refine NonCapRelME.bind ?_ (fun _ => NonCapRelME.pure _)
+            cases hstep; dsimp only; exact ⟨trivial, by omega⟩
+          · simp only [↓reduceIte, EStateM.pure] at hstep; cases hstep
+  · refine NonCapRelME.bind ?_ (fun _ => NonCapRelME.pure _)
     refine NonCapRelME.bind
       (NonCapRelME.forIn_loop_terminating
         (Inv := fun st => st.2.2 ≤ (n - 1).toNat)
         (measure := fun st => (n - 1).toNat - st.2.2) _ ?_ ?_ _ (Nat.zero_le _))
       (fun _ => NonCapRelME.pure _)
     · intro ⟨data, finished, i⟩ _
-      refine NonCapRelME.bind
-        (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
+      refine NonCapRelME.bind (NonCapRelME.bind (NonCapRelME.lift (nonCapRel_translateAddr htag hplat _ _)) fun tr => by
           cases tr with
           | Err _ => exact NonCapRelME.throw _
           | Ok p =>
             rcases p with ⟨paddr, pbmt, _⟩
-            refine NonCapRelME.bind (NonCapRelME.lift (stateEq_mem_read _ _ _ _ _ _ _).toNonCapRel) fun mr => by
+            exact NonCapRelME.bind (NonCapRelME.lift (stateEq_mem_read hplat _ _ _ _ _ _ _).toNonCapRel) fun mr => by
               cases mr with
               | Err _ => exact NonCapRelME.throw _
               | Ok _ =>
@@ -944,27 +883,22 @@ theorem nonCapRel_vmem_read (htag : TagRamContract) (hplat : PlatformExterns)
                   (NonCapRelME.ite (NonCapRelME.lift (hplat.load_reservation_capState _).toNonCapRel) (NonCapRelME.pure ()))
                   fun _ => NonCapRelME.pure _)
         fun _ => by
-          dsimp only
-          split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
+          dsimp only; split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
             NonCapRelME.ite (NonCapRelME.pure _) (NonCapRelME.bind (NonCapRelME.pure _) fun _ => NonCapRelME.pure _)
     · intro ⟨data, finished, i⟩ st ⟨d', f', i'⟩ st' hle hstep
       sail_step hstep => r1, s1, _
       cases r1 with
       | error _ => cases (pure_ok_iff.mp hstep).1
-      | ok data' =>
+      | ok _ =>
         simp only [ExceptT.mk, ExceptT.bindCont, Pure.pure, ExceptT.pure, Bind.bind, ExceptT.bind,
                    EStateM.run, EStateM.pure, EStateM.bind] at hstep
         by_cases hil : i = (n - 1).toNat
         · simp [hil, EStateM.pure] at hstep
-        · have hbeq : (i == (n - 1).toNat) = false := beq_false_of_ne hil
-          simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hstep
+        · simp only [beq_false_of_ne hil, Bool.false_eq_true, ↓reduceIte] at hstep
           cases finished
           · simp only [Bool.false_eq_true, ↓reduceIte, EStateM.pure, EStateM.bind] at hstep
-            cases hstep
-            dsimp only at hle ⊢
-            exact ⟨by omega, by omega⟩
-          · simp only [↓reduceIte, EStateM.pure] at hstep
-            cases hstep
+            cases hstep; dsimp only at hle ⊢; exact ⟨by omega, by omega⟩
+          · simp only [↓reduceIte, EStateM.pure] at hstep; cases hstep
 
 /-- `vmem_write_addr` satisfies `NonCapRel` for any `width ≤ 2^64 - 16` (zero loop assumptions, both Svade & Svadu!). -/
 theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExterns)
@@ -994,7 +928,7 @@ theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExter
             · exact NonCapRelME.bind (NonCapRelME.lift (NonCapRel.readReg _)) fun _ =>
                 NonCapRelME.bind (NonCapRelME.lift stateEq_cur_privilege.toNonCapRel) fun _ =>
                 NonCapRelME.bind (NonCapRelME.lift (stateEq_effectivePrivilege _ _ _).toNonCapRel) fun effPriv =>
-                NonCapRelME.bind (NonCapRelME.lift (stateEq_phys_access_check _ _ _ _ _ _).toNonCapRel) fun pac => by
+                NonCapRelME.bind (NonCapRelME.lift (hplat.phys_access_check_stateEq _ _ _ _ _ _).toNonCapRel) fun pac => by
                   cases pac with
                   | some _ => exact NonCapRelME.throw _
                   | none => exact NonCapRelME.pure false
@@ -1009,27 +943,22 @@ theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExter
                     | Err _ => exact NonCapRelME.throw _
                     | Ok _ => exact NonCapRelME.pure _)
         fun _ => by
-          dsimp only
-          split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
+          dsimp only; split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
             NonCapRelME.ite (NonCapRelME.pure _) (NonCapRelME.bind (NonCapRelME.pure _) fun _ => NonCapRelME.pure _)
     · intro ⟨finished, i, ws⟩ st ⟨f', i', ws'⟩ st' _ hstep
       sail_step hstep => r1, s1, _
       cases r1 with
       | error _ => cases (pure_ok_iff.mp hstep).1
-      | ok ws1 =>
+      | ok _ =>
         simp only [ExceptT.mk, ExceptT.bindCont, Pure.pure, ExceptT.pure, Bind.bind, ExceptT.bind,
                    EStateM.run, EStateM.pure, EStateM.bind] at hstep
         by_cases hi0 : i = 0
         · simp [hi0, EStateM.pure] at hstep
-        · have hbeq : (i == (0 : Int).toNat) = false := beq_false_of_ne (by simpa using hi0)
-          simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hstep
+        · simp only [beq_false_of_ne (by simpa using hi0 : i ≠ (0 : Int).toNat), Bool.false_eq_true, ↓reduceIte] at hstep
           cases finished
           · simp only [Bool.false_eq_true, ↓reduceIte, EStateM.pure, EStateM.bind] at hstep
-            cases hstep
-            dsimp only
-            exact ⟨trivial, by omega⟩
-          · simp only [↓reduceIte, EStateM.pure] at hstep
-            cases hstep
+            cases hstep; dsimp only; exact ⟨trivial, by omega⟩
+          · simp only [↓reduceIte, EStateM.pure] at hstep; cases hstep
   · refine NonCapRelME.bind ?_ (fun _ => NonCapRelME.pure _)
     refine NonCapRelME.bind
       (NonCapRelME.forIn_loop_terminating
@@ -1047,7 +976,7 @@ theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExter
             · exact NonCapRelME.bind (NonCapRelME.lift (NonCapRel.readReg _)) fun _ =>
                 NonCapRelME.bind (NonCapRelME.lift stateEq_cur_privilege.toNonCapRel) fun _ =>
                 NonCapRelME.bind (NonCapRelME.lift (stateEq_effectivePrivilege _ _ _).toNonCapRel) fun effPriv =>
-                NonCapRelME.bind (NonCapRelME.lift (stateEq_phys_access_check _ _ _ _ _ _).toNonCapRel) fun pac => by
+                NonCapRelME.bind (NonCapRelME.lift (hplat.phys_access_check_stateEq _ _ _ _ _ _).toNonCapRel) fun pac => by
                   cases pac with
                   | some _ => exact NonCapRelME.throw _
                   | none => exact NonCapRelME.pure false
@@ -1062,27 +991,22 @@ theorem nonCapRel_vmem_write_addr (htag : TagRamContract) (hplat : PlatformExter
                     | Err _ => exact NonCapRelME.throw _
                     | Ok _ => exact NonCapRelME.pure _)
         fun _ => by
-          dsimp only
-          split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
+          dsimp only; split <;> exact NonCapRelME.bind (NonCapRelME.pure _) fun _ =>
             NonCapRelME.ite (NonCapRelME.pure _) (NonCapRelME.bind (NonCapRelME.pure _) fun _ => NonCapRelME.pure _)
     · intro ⟨finished, i, ws⟩ st ⟨f', i', ws'⟩ st' hle hstep
       sail_step hstep => r1, s1, _
       cases r1 with
       | error _ => cases (pure_ok_iff.mp hstep).1
-      | ok ws1 =>
+      | ok _ =>
         simp only [ExceptT.mk, ExceptT.bindCont, Pure.pure, ExceptT.pure, Bind.bind, ExceptT.bind,
                    EStateM.run, EStateM.pure, EStateM.bind] at hstep
         by_cases hil : i = (n - 1).toNat
         · simp [hil, EStateM.pure] at hstep
-        · have hbeq : (i == (n - 1).toNat) = false := beq_false_of_ne hil
-          simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hstep
+        · simp only [beq_false_of_ne hil, Bool.false_eq_true, ↓reduceIte] at hstep
           cases finished
           · simp only [Bool.false_eq_true, ↓reduceIte, EStateM.pure, EStateM.bind] at hstep
-            cases hstep
-            dsimp only at hle ⊢
-            exact ⟨by omega, by omega⟩
-          · simp only [↓reduceIte, EStateM.pure] at hstep
-            cases hstep
+            cases hstep; dsimp only at hle ⊢; exact ⟨by omega, by omega⟩
+          · simp only [↓reduceIte, EStateM.pure] at hstep; cases hstep
 
 /-- `vmem_write` satisfies `NonCapRel` for any `width ≤ 2^64 - 16`. -/
 theorem nonCapRel_vmem_write (htag : TagRamContract) (hplat : PlatformExterns)

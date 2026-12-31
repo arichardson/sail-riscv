@@ -7,8 +7,6 @@
   Main theorems under test:
     - `CheriProofs.execute_all_monotonicity` (`CheriProofs/CapMonotonicity.lean`, unconstrained)
     - `CheriProofs.try_step_monotonicity` (`CheriProofs/StepAndDecode.lean`, unconstrained)
-    - `CheriProofs.execute_all_unpriv_monotonicity`, `CheriProofs.execute_all_user_step_monotonicity`
-      (`CheriProofs/CapMonotonicity.lean`, sandbox helper theorems)
     - `CheriProofs.legalizePermsAndMode_64_rules`, `getCapPermsLegalized_malformed_zero`
       (`CheriProofs/CapOps.lean`)
 
@@ -245,10 +243,10 @@ private theorem packPerms_bit16_eq_asr (p : ArchPerms) (g : BitVec 1) (sd : BitV
         zeros, ones]
       bv_decide)
 
-/-- **Non-Vacuity Witness (Full-ISA 386-Instruction Unprivileged Monotonicity)**:
+/-- **Non-Vacuity Witness (Full-ISA Unprivileged Invariant)**:
     Exhibits a concrete non-ASR authority set `Auth` and U-mode initial state
-    satisfying ALL preconditions of `execute_all_unpriv_monotonicity` and
-    `execute_all_user_step_monotonicity`,
+    satisfying `FullUnprivInv Auth s0 s0`, `AuthHasNoASR Auth`, `PccTagged s0`,
+    `UserMode s0`, and `ReadableTidcBounded Auth s0`,
     together with succeeding top-level `execute` runs of both RV64I `ADDI` and
     CHERI `YADDI`. -/
 theorem full_isa_monotonicity_non_vacuous :

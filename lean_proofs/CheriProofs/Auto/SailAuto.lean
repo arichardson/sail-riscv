@@ -183,16 +183,6 @@ def tryUnfoldMatcher (c : Name) (fn : Expr) (args : Array Expr) : MetaM (Option 
         return some (mkAppN (val.instantiateLevelParams info.levelParams fn.constLevels!) args).headBeta
   return none
 
-/-- Reduce `Prod.casesOn` when its major premise is (or let-unwraps to) `Prod.mk`. -/
-def tryReduceProdCasesOn (c : Name) (args : Array Expr) : MetaM (Option Expr) := do
-  if c == ``Prod.casesOn && args.size ≥ 5 then
-    let maj := (← unwrapLetFVar args[3]!).consumeMData
-    if maj.isAppOfArity ``Prod.mk 4 then
-      let f := args[4]!
-      let extra := args[5:]
-      return some (mkAppN (mkApp2 f maj.getAppArgs[2]! maj.getAppArgs[3]!) extra).headBeta
-  return none
-
 /-- Generic proof-term synthesis for `Eq.rec`, `Eq.ndrec`, and `Eq.ndrec_symm`. -/
 def mkEqRecProof (c : Name) (lvls : List Level) (args : Array Expr)
     (isME : Bool) (localProofs : LocalMonadicProofs)
@@ -240,30 +230,22 @@ def mkEqRecProof (c : Name) (lvls : List Level) (args : Array Expr)
   let base := mkAppN (mkConst ``Eq.rec propLvls) #[alpha, lhs, newMotive, newRefl, rhs, eqArg]
   applyMonadicExtProofs base extra monadicExtInfo proveExt
 
-/-- Generic proof-term synthesis for `T.casesOn` (with monadic extra arguments). -/
-def mkCasesOnProof (tag : String) (c : Name) (lvls : List Level) (indVal : InductiveVal)
-    (args : Array Expr) (isME : Bool) (localProofs : LocalMonadicProofs)
+private def mkElimProof (tag kind : String) (c : Name) (lvls : List Level)
+    (numParams numMinors : Nat) (isCasesOn : Bool) (params : Array Expr) (oldMotive : Expr)
+    (indices : Array Expr) (major : Expr) (minors extra : Array Expr)
+    (isME : Bool) (localProofs : LocalMonadicProofs)
     (mkGoal : Expr → Bool → MetaM Expr)
     (proveBranch : Expr → Bool → LocalMonadicProofs → MetaM Expr)
     (proveExt : Expr → Bool → Option Expr → MetaM Expr)
-    (classify : Expr → MetaM (Option (Nat × Bool × Option Expr)) := classifyMonadicType) :
+    (classify : Expr → MetaM (Option (Nat × Bool × Option Expr))) :
     MetaM Expr := do
-  let numParams := indVal.numParams
-  let numIndices := indVal.numIndices
-  let numCtors := indVal.numCtors
-  let motiveIdx := numParams
-  let majorIdx := numParams + 1 + numIndices
-  let minorsStart := majorIdx + 1
+  let _ := numParams
   let propLvls := Level.zero :: lvls.tail!
-  let params := args[:numParams].toArray
-  let oldMotive := args[motiveIdx]!
-  let indices := args[numParams + 1 : majorIdx].toArray
-  let major := args[majorIdx]!
-  let minors := args[minorsStart : minorsStart + numCtors].toArray
-  let extra := args[minorsStart + numCtors :].toArray
   let monadicExtInfo ← if extra.isEmpty then pure #[] else collectMonadicExtInfo extra classify
   let newMotive ← forallTelescope (← inferType oldMotive) fun mVars _ => do
-    let eBase := mkAppN (mkConst c lvls) (params ++ #[oldMotive] ++ mVars ++ minors)
+    let eBase :=
+      if isCasesOn then mkAppN (mkConst c lvls) (params ++ #[oldMotive] ++ mVars ++ minors)
+      else mkAppN (mkConst c lvls) (params ++ #[oldMotive] ++ minors ++ mVars)
     if extra.isEmpty then
       mkLambdaFVars mVars (← mkGoal eBase isME)
     else
@@ -271,14 +253,16 @@ def mkCasesOnProof (tag : String) (c : Name) (lvls : List Level) (indVal : Induc
       mkLambdaFVars mVars body
   let numExt := extra.size
   let numHyps := monadicExtInfo.size
-  let headPrefix := mkAppN (mkConst c propLvls) (params ++ #[newMotive] ++ indices ++ #[major])
+  let headPrefix :=
+    if isCasesOn then mkAppN (mkConst c propLvls) (params ++ #[newMotive] ++ indices ++ #[major])
+    else mkAppN (mkConst c propLvls) (params ++ #[newMotive])
   let mut newMinors : Array Expr := #[]
   let mut curType ← inferType headPrefix
-  for i in [:numCtors] do
+  for i in [:numMinors] do
     let minorExpr := minors[i]!
     curType ← whnfD curType
     let .forallE _ minorExpectedTy restTy _ := curType
-      | throwError "{tag}: unexpected casesOn type for `{c}`"
+      | throwError "{tag}: unexpected {kind} type for `{c}`"
     let newMinor ← forallTelescope minorExpectedTy fun allVars _ => do
       let numLead := allVars.size - numExt - numHyps
       let fields := allVars[:numLead].toArray
@@ -290,9 +274,28 @@ def mkCasesOnProof (tag : String) (c : Name) (lvls : List Level) (indVal : Induc
       mkLambdaFVars allVars prf
     newMinors := newMinors.push newMinor
     curType := restTy.instantiate1 newMinor
-  let base := mkAppN headPrefix newMinors
+  let base :=
+    if isCasesOn then mkAppN headPrefix newMinors
+    else mkAppN (mkAppN headPrefix newMinors) (indices ++ #[major])
   if extra.isEmpty then return base
   applyMonadicExtProofs base extra monadicExtInfo proveExt
+
+/-- Generic proof-term synthesis for `T.casesOn` (with monadic extra arguments). -/
+def mkCasesOnProof (tag : String) (c : Name) (lvls : List Level) (indVal : InductiveVal)
+    (args : Array Expr) (isME : Bool) (localProofs : LocalMonadicProofs)
+    (mkGoal : Expr → Bool → MetaM Expr)
+    (proveBranch : Expr → Bool → LocalMonadicProofs → MetaM Expr)
+    (proveExt : Expr → Bool → Option Expr → MetaM Expr)
+    (classify : Expr → MetaM (Option (Nat × Bool × Option Expr)) := classifyMonadicType) :
+    MetaM Expr :=
+  let majorIdx := indVal.numParams + 1 + indVal.numIndices
+  let minorsStart := majorIdx + 1
+  mkElimProof tag "casesOn" c lvls indVal.numParams indVal.numCtors true
+    args[:indVal.numParams].toArray args[indVal.numParams]!
+    args[indVal.numParams + 1 : majorIdx].toArray args[majorIdx]!
+    args[minorsStart : minorsStart + indVal.numCtors].toArray
+    args[minorsStart + indVal.numCtors :].toArray
+    isME localProofs mkGoal proveBranch proveExt classify
 
 /-- Generic proof-term synthesis for `T.rec` (single motive, non-K, with monadic extra arguments). -/
 def mkRecProof (tag : String) (c : Name) (lvls : List Level) (recVal : RecursorVal)
@@ -301,52 +304,15 @@ def mkRecProof (tag : String) (c : Name) (lvls : List Level) (recVal : RecursorV
     (proveBranch : Expr → Bool → LocalMonadicProofs → MetaM Expr)
     (proveExt : Expr → Bool → Option Expr → MetaM Expr)
     (classify : Expr → MetaM (Option (Nat × Bool × Option Expr)) := classifyMonadicType) :
-    MetaM Expr := do
-  let numParams := recVal.numParams
-  let numMinors := recVal.numMinors
-  let numIndices := recVal.numIndices
-  let motiveIdx := numParams
-  let minorsStart := numParams + 1
-  let indicesStart := minorsStart + numMinors
-  let majorIdx := indicesStart + numIndices
-  let propLvls := Level.zero :: lvls.tail!
-  let params := args[:numParams].toArray
-  let oldMotive := args[motiveIdx]!
-  let minors := args[minorsStart : indicesStart].toArray
-  let indices := args[indicesStart : majorIdx].toArray
-  let major := args[majorIdx]!
-  let extra := args[majorIdx + 1 :].toArray
-  let monadicExtInfo ← if extra.isEmpty then pure #[] else collectMonadicExtInfo extra classify
-  let newMotive ← forallTelescope (← inferType oldMotive) fun mVars _ => do
-    let eBase := mkAppN (mkConst c lvls) (params ++ #[oldMotive] ++ minors ++ mVars)
-    if extra.isEmpty then
-      mkLambdaFVars mVars (← mkGoal eBase isME)
-    else
-      let body ← mkMonadicExtMotiveBody (mkAppN oldMotive mVars).headBeta extra.size (mkAppN eBase) isME mkGoal classify
-      mkLambdaFVars mVars body
-  let numExt := extra.size
-  let numHyps := monadicExtInfo.size
-  let headPrefix := mkAppN (mkConst c propLvls) (params ++ #[newMotive])
-  let mut newMinors : Array Expr := #[]
-  let mut curType ← inferType headPrefix
-  for i in [:numMinors] do
-    let minorExpr := minors[i]!
-    curType ← whnfD curType
-    let .forallE _ minorExpectedTy restTy _ := curType
-      | throwError "{tag}: unexpected rec type for `{c}`"
-    let newMinor ← forallTelescope minorExpectedTy fun allVars _ => do
-      let numLead := allVars.size - numExt - numHyps
-      let fields := allVars[:numLead].toArray
-      let extVarsInMinor := allVars[numLead : numLead + numExt].toArray
-      let hypVarsInMinor := allVars[numLead + numExt :].toArray
-      let branchLP := insertMonadicExtLocalProofs localProofs monadicExtInfo extVarsInMinor hypVarsInMinor
-      let branchBody := (mkAppN (mkAppN minorExpr fields) extVarsInMinor).headBeta
-      let prf ← proveBranch branchBody isME branchLP
-      mkLambdaFVars allVars prf
-    newMinors := newMinors.push newMinor
-    curType := restTy.instantiate1 newMinor
-  let base := mkAppN (mkAppN headPrefix newMinors) (indices ++ #[major])
-  if extra.isEmpty then return base
-  applyMonadicExtProofs base extra monadicExtInfo proveExt
+    MetaM Expr :=
+  let minorsStart := recVal.numParams + 1
+  let indicesStart := minorsStart + recVal.numMinors
+  let majorIdx := indicesStart + recVal.numIndices
+  mkElimProof tag "rec" c lvls recVal.numParams recVal.numMinors false
+    args[:recVal.numParams].toArray args[recVal.numParams]!
+    args[indicesStart : majorIdx].toArray args[majorIdx]!
+    args[minorsStart : indicesStart].toArray
+    args[majorIdx + 1 :].toArray
+    isME localProofs mkGoal proveBranch proveExt classify
 
 end CheriProofs.SailAuto

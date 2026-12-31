@@ -95,69 +95,6 @@ theorem execute_NOT_C_CAPMODE_unreachable (bv : BitVec 16) (s s' : State) (r : E
 
 /-! ### 2. `NonCapRel` for Decode, Fetch, Interrupts, Waiting, and Trap Handlers -/
 
-theorem stateEq_ext_print_instr {n : Nat} (step_no : Int) (inst : instruction) (op : BitVec n) :
-    StateEq (ext_print_instr step_no inst op) := by
-  unfold ext_print_instr get_config_print_instr
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  exact StateEq.pure ()
-
-theorem noncap_ext_print_instr {n : Nat} (step_no : Int) (inst : instruction) (op : BitVec n) :
-    NonCapRel (ext_print_instr step_no inst op) :=
-  (stateEq_ext_print_instr step_no inst op).toNonCapRel
-
-private theorem noncap_encdec_capmode_backwards (_htag : TagRamContract) (_hplat : PlatformExterns)
-    (bv : BitVec 32) :
-    NonCapRel (encdec_capmode_backwards bv) := by
-  noncap_auto
-
-private theorem noncap_encdec_compressed_capmode_backwards (_htag : TagRamContract) (_hplat : PlatformExterns)
-    (bv : BitVec 16) :
-    NonCapRel (encdec_compressed_capmode_backwards bv) := by
-  noncap_auto
-
-private theorem noncap_encdec_compressed_backwards (_htag : TagRamContract) (_hplat : PlatformExterns)
-    (bv : BitVec 16) :
-    NonCapRel (encdec_compressed_backwards bv) := by
-  noncap_auto
-
-private theorem noncap_encdec_backwards (_htag : TagRamContract) (_hplat : PlatformExterns)
-    (bv : BitVec 32) :
-    NonCapRel (encdec_backwards bv) := by
-  noncap_auto
-
-/-- `ext_decode` never modifies capability registers or tagged RAM. -/
-theorem noncap_ext_decode (htag : TagRamContract) (hplat : PlatformExterns)
-    (bv : BitVec 32) : NonCapRel (ext_decode bv) := by
-  unfold ext_decode
-  refine NonCapRel.bind stateEq_effective_cheri_mode.toNonCapRel fun m => ?_
-  cases m with
-  | IntPtrMode => exact noncap_encdec_backwards htag hplat bv
-  | CapPtrMode =>
-    refine NonCapRel.bind (noncap_encdec_capmode_backwards htag hplat bv) fun inst => ?_
-    cases inst with
-    | Make_instruction_N n =>
-      cases n with
-      | NOT_CAPMODE _ => exact noncap_encdec_backwards htag hplat bv
-      | _ => exact NonCapRel.pure _
-    | _ => exact NonCapRel.pure _
-
-/-- `ext_decode_compressed` never modifies capability registers or tagged RAM. -/
-theorem noncap_ext_decode_compressed (htag : TagRamContract) (hplat : PlatformExterns)
-    (bv : BitVec 16) :
-    NonCapRel (ext_decode_compressed bv) := by
-  unfold ext_decode_compressed
-  refine NonCapRel.bind stateEq_effective_cheri_mode.toNonCapRel fun m => ?_
-  cases m with
-  | IntPtrMode => exact noncap_encdec_compressed_backwards htag hplat bv
-  | CapPtrMode =>
-    refine NonCapRel.bind (noncap_encdec_compressed_capmode_backwards htag hplat bv) fun inst => ?_
-    cases inst with
-    | Make_instruction_N n =>
-      cases n with
-      | NOT_C_CAPMODE _ => exact noncap_encdec_compressed_backwards htag hplat bv
-      | _ => exact NonCapRel.pure _
-    | _ => exact NonCapRel.pure _
-
 /-- `fetch ()` never modifies capability registers or tagged RAM (under both Svade and Svadu). -/
 theorem noncap_fetch (htag : TagRamContract) (hplat : PlatformExterns) :
     NonCapRel (fetch ()) := by
@@ -224,10 +161,6 @@ theorem trap_handler_full_wf (htag : TagRamContract) (hplat : PlatformExterns)
 
 /-! ### 3. `tick_pc`, `trap_handler`, & `execute + tick_pc` Monotonicity -/
 
-theorem interruptType_to_bits_le_13 (i : InterruptType) :
-    (zero_extend (m := 63) (interruptType_to_bits i)).toNat ≤ 13 := by
-  cases i <;> decide
-
 private theorem mcause_is_interrupt_zero (old : BitVec 64) (c : BitVec 8) :
     _get_Mcause_IsInterrupt (Mk_Mcause
       (Sail.BitVec.updateSubrange
@@ -282,15 +215,6 @@ private theorem set_cur_privilege_strict (strictAuth : StrictAuthoritySet) (htag
     PreservesInv (MachineCapStateInv strictAuth.holds) (set_cur_privilege p) :=
   machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.true_cur_privilege
     (by decide) (by decide) (by decide) (by decide) p trivial trivial
-
-private theorem set_cur_privilege_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (p : Privilege) :
-    PreservesInv (FullCapStateInv Auth) (set_cur_privilege p) :=
-  set_cur_privilege_strict Auth.toStrict htag p
-
-theorem writeReg_hart_state_fullCap (Auth : AuthoritySet) (htag : TagRamContract) (hs : HartState) :
-    PreservesInv (FullCapStateInv Auth) (LeanRV64D.writeReg Register.hart_state hs) :=
-  fullCapStateInv_writeReg_nonTvec_nonPcPcc Auth htag Register.hart_state
-    (by decide) (by decide) (by decide) (by decide) hs trivial trivial
 
 theorem tick_pc_fullCap (Auth : AuthoritySet) (htag : TagRamContract) :
     PreservesInv (FullCapStateInv Auth) (tick_pc ()) := by
@@ -370,16 +294,7 @@ private theorem prepare_trap_vector_strict (strictAuth : StrictAuthoritySet) (ht
         rw [← hr.2]; exact ⟨rfl, rfl, rfl, fun _ _ => Iff.rfl⟩
     cases p with
     | User => simp [internal_error, sail_assert, PreSail.sail_assert] at hrun
-    | Machine =>
-      sail_step hrun => tvec, s1, h1; rw [(readReg_ok_elim h1).2] at hrun
-      cases hta : tvec_addr (Mk_Mtvec tvec.address) cause with
-      | none => rw [hta] at hrun; simp [internal_error, sail_assert, PreSail.sail_assert] at hrun
-      | some a =>
-        rw [hta] at hrun
-        sail_step hrun => u, s2, h2; cases u
-        obtain ⟨ha, hs2⟩ := pure_ok_iff.mp hrun
-        subst ha; subst hs2; exact htail tvec h2
-    | Supervisor =>
+    | Machine | Supervisor =>
       sail_step hrun => tvec, s1, h1; rw [(readReg_ok_elim h1).2] at hrun
       cases hta : tvec_addr (Mk_Mtvec tvec.address) cause with
       | none => rw [hta] at hrun; simp [internal_error, sail_assert, PreSail.sail_assert] at hrun
@@ -409,56 +324,52 @@ private theorem handle_trap_extension_strict (strictAuth : StrictAuthoritySet) (
   · simp only [Functions.not, Bool.not_false, ↓reduceIte] at hrun
     sail_step hrun => pcc, s2, h2; rw [(readReg_ok_elim h2).2] at hrun
     sail_step hrun => pair, s3, h3; rw [(pureSail_setCapAddr pcc pc s pair s3 h3).1] at hrun
+    have hfinish : ∀ (r : Register) (hne_m : r ≠ .mtvec_y) (hne_s : r ≠ .stvec_y)
+        (hne_pc : r ≠ .PC) (hne_pcc : r ≠ .PCC) (v : RegisterType r),
+        (writeReg r v).run s = .ok () s' → MachineCapStateInv strictAuth.holds s' := by
+      intro r hne_m hne_s hne_pc hne_pcc v hwr
+      have hs' := writeReg_ok_elim hwr
+      rw [hs'] at hbc' ⊢
+      exact ⟨hbc'.1, hbc'.2, ramCapsPredOn_of_regs_update htag s _ hinv.ramBounded,
+        ⟨fun v hv => hinv.validTvec.mtvec v (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hne_m] using hv),
+         fun v hv => hinv.validTvec.stvec v (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hne_s] using hv)⟩,
+        fun pc' pcc' h1 h2 => hinv.pcPccCoupled pc' pcc'
+          (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hne_pc] using h1)
+          (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hne_pcc] using h2),
+        fun pcc' hpcc' => hinv.pccUnsealed pcc' (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hne_pcc] using hpcc')⟩
     cases p with
     | User => exact absurd hrun internal_error_not_ok
     | Machine =>
       unfold set_mepc_y legalize_epc_y at hrun
       sail_step hrun => v', s4, h4; rw [(pureSail_convertInvalidAddrCap _ s v' s4 h4).1] at hrun
       sail_step hrun => c', s5, h5; rw [(pureSail_setCapAddrChecked v' _ true s c' s5 h5).1] at hrun
-      have hs' := writeReg_ok_elim hrun
-      rw [hs'] at hbc' ⊢
-      exact ⟨hbc'.1, hbc'.2, ramCapsPredOn_of_regs_update htag s _ hinv.ramBounded,
-        ⟨fun v hv => hinv.validTvec.mtvec v (by simpa [Std.ExtDHashMap.get?_insert] using hv),
-         fun v hv => hinv.validTvec.stvec v (by simpa [Std.ExtDHashMap.get?_insert] using hv)⟩,
-        fun pc' pcc' h1 h2 => hinv.pcPccCoupled pc' pcc'
-          (by simpa [Std.ExtDHashMap.get?_insert] using h1)
-          (by simpa [Std.ExtDHashMap.get?_insert] using h2),
-        fun pcc' hpcc' => hinv.pccUnsealed pcc' (by simpa [Std.ExtDHashMap.get?_insert] using hpcc')⟩
+      exact hfinish Register.mepc_y (by decide) (by decide) (by decide) (by decide) _ hrun
     | Supervisor =>
       unfold set_sepc_y legalize_epc_y at hrun
       sail_step hrun => v', s4, h4; rw [(pureSail_convertInvalidAddrCap _ s v' s4 h4).1] at hrun
       sail_step hrun => c', s5, h5; rw [(pureSail_setCapAddrChecked v' _ true s c' s5 h5).1] at hrun
-      have hs' := writeReg_ok_elim hrun
-      rw [hs'] at hbc' ⊢
-      exact ⟨hbc'.1, hbc'.2, ramCapsPredOn_of_regs_update htag s _ hinv.ramBounded,
-        ⟨fun v hv => hinv.validTvec.mtvec v (by simpa [Std.ExtDHashMap.get?_insert] using hv),
-         fun v hv => hinv.validTvec.stvec v (by simpa [Std.ExtDHashMap.get?_insert] using hv)⟩,
-        fun pc' pcc' h1 h2 => hinv.pcPccCoupled pc' pcc'
-          (by simpa [Std.ExtDHashMap.get?_insert] using h1)
-          (by simpa [Std.ExtDHashMap.get?_insert] using h2),
-        fun pcc' hpcc' => hinv.pccUnsealed pcc' (by simpa [Std.ExtDHashMap.get?_insert] using hpcc')⟩
+      exact hfinish Register.sepc_y (by decide) (by decide) (by decide) (by decide) _ hrun
   · simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hrun
     rw [← hrun.2]; exact hinv
 
-private theorem set_mepc_strict (strictAuth : StrictAuthoritySet) (htag : TagRamContract) (val : BitVec 64) :
-    PreservesInv (MachineCapStateInv strictAuth.holds) (set_mepc val) := by
-  unfold set_mepc
-  refine PreservesInv.bind (P := fun c => strictAuth.holds c ∧ CapCanonical c) (fun s c s' hinv hrun => by
-    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
-    exact ⟨hinv, hinv.regsBounded Register.mepc_y c hget, hinv.canonical Register.mepc_y c hget⟩) fun c hc => ?_
-  refine PreservesInv.bind (pureSail_setCapCSRAddr c _).toPreservesInvAny fun c' ⟨_, hle, hcan'⟩ => ?_
-  exact machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.mepc_y
-    (by decide) (by decide) (by decide) (by decide) c' (strictAuth.downward c' c hc.1 (hle (strictAuth.wellFormed c hc.1))) (hcan' hc.2)
-
-private theorem set_sepc_strict (strictAuth : StrictAuthoritySet) (htag : TagRamContract) (val : BitVec 64) :
-    PreservesInv (MachineCapStateInv strictAuth.holds) (set_sepc val) := by
-  unfold set_sepc
-  refine PreservesInv.bind (P := fun c => strictAuth.holds c ∧ CapCanonical c) (fun s c s' hinv hrun => by
-    obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
-    exact ⟨hinv, hinv.regsBounded Register.sepc_y c hget, hinv.canonical Register.sepc_y c hget⟩) fun c hc => ?_
-  refine PreservesInv.bind (pureSail_setCapCSRAddr c _).toPreservesInvAny fun c' ⟨_, hle, hcan'⟩ => ?_
-  exact machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.sepc_y
-    (by decide) (by decide) (by decide) (by decide) c' (strictAuth.downward c' c hc.1 (hle (strictAuth.wellFormed c hc.1))) (hcan' hc.2)
+private theorem set_epc_strict (strictAuth : StrictAuthoritySet) (htag : TagRamContract)
+    (isM : Bool) (val : BitVec 64) :
+    PreservesInv (MachineCapStateInv strictAuth.holds) (if isM then set_mepc val else set_sepc val) := by
+  cases isM
+  · simp only [Bool.false_eq_true, ↓reduceIte, set_sepc]
+    refine PreservesInv.bind (P := fun c => strictAuth.holds c ∧ CapCanonical c) (fun s c s' hinv hrun => by
+      obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+      exact ⟨hinv, hinv.regsBounded .sepc_y c hget, hinv.canonical .sepc_y c hget⟩) fun c hc => ?_
+    refine PreservesInv.bind (pureSail_setCapCSRAddr c _).toPreservesInvAny fun c' ⟨_, hle, hcan'⟩ => ?_
+    exact machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.sepc_y
+      (by decide) (by decide) (by decide) (by decide) c' (strictAuth.downward c' c hc.1 (hle (strictAuth.wellFormed c hc.1))) (hcan' hc.2)
+  · simp only [↓reduceIte, set_mepc]
+    refine PreservesInv.bind (P := fun c => strictAuth.holds c ∧ CapCanonical c) (fun s c s' hinv hrun => by
+      obtain ⟨hget, rfl⟩ := readReg_ok_elim hrun
+      exact ⟨hinv, hinv.regsBounded .mepc_y c hget, hinv.canonical .mepc_y c hget⟩) fun c hc => ?_
+    refine PreservesInv.bind (pureSail_setCapCSRAddr c _).toPreservesInvAny fun c' ⟨_, hle, hcan'⟩ => ?_
+    exact machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.mepc_y
+      (by decide) (by decide) (by decide) (by decide) c' (strictAuth.downward c' c hc.1 (hle (strictAuth.wellFormed c hc.1))) (hcan' hc.2)
 
 private theorem stateEq_track_trap (p : Privilege) : StateEq (track_trap p) := by
   have hcb : ∀ (n : String) (v : BitVec 64), n = "mstatus" ∨ n = "mcause" ∨ n = "mtval" ∨
@@ -539,16 +450,7 @@ theorem trap_handler_strict (strictAuth : StrictAuthoritySet) (htag : TagRamCont
         rw [← ht.2] at hg; exact hg
     cases p with
     | User => simp [internal_error, sail_assert, PreSail.sail_assert] at hr
-    | Machine =>
-      sail_step hr => tv, st1, ht1; rw [(readReg_ok_elim ht1).2] at hr
-      cases hta : tvec_addr (Mk_Mtvec tv.address) cause with
-      | none => rw [hta] at hr; simp [internal_error, sail_assert, PreSail.sail_assert] at hr
-      | some a =>
-        rw [hta] at hr
-        sail_step hr => _, st2, ht2
-        obtain ⟨ha, hsb⟩ := pure_ok_iff.mp hr
-        subst ha; subst hsb; exact htail tv ht2
-    | Supervisor =>
+    | Machine | Supervisor =>
       sail_step hr => tv, st1, ht1; rw [(readReg_ok_elim ht1).2] at hr
       cases hta : tvec_addr (Mk_Mtvec tv.address) cause with
       | none => rw [hta] at hr; simp [internal_error, sail_assert, PreSail.sail_assert] at hr
@@ -559,6 +461,16 @@ theorem trap_handler_strict (strictAuth : StrictAuthoritySet) (htag : TagRamCont
         subst ha; subst hsb; exact htail tv ht2
   have hrd_ms : ∀ sa (b : BitVec 64) sb, (readReg Register.mstatus).run sa = .ok b sb → sb = sa :=
     fun _ _ _ h => (readReg_ok_elim h).2
+  have hset_epc_keep : ∀ (isM : Bool) (rc : Register),
+      rc ≠ (if isM then .mepc_y else .sepc_y) → ∀ sa sb (val : BitVec 64),
+      (if isM then set_mepc val else set_sepc val).run sa = .ok () sb →
+      sb.regs.get? rc = sa.regs.get? rc := by
+    intro isM rc hne sa sb val h
+    cases isM <;> (
+      simp only [Bool.false_eq_true, ↓reduceIte, set_mepc, set_sepc] at h hne
+      sail_step h => ep, se1, he1; rw [(readReg_ok_elim he1).2] at h
+      sail_step h => ep', se2, he2; rw [(pureSail_setCapCSRAddr ep _ sa ep' se2 he2).1] at h
+      rw [writeReg_ok_elim h]; simp [Std.ExtDHashMap.get?_insert, beq_false_of_ne hne.symm])
   unfold trap_handler get_config_print_platform at hrun
   sail_step hrun => npc, s_mid, hmid
   have heq_npc : npc = newPc := by
@@ -598,17 +510,11 @@ theorem trap_handler_strict (strictAuth : StrictAuthoritySet) (htag : TagRamCont
       sail_step hmid => _, s7, h7
       obtain ⟨hi7, hp7, he7⟩ := strictCap_writeReg_ctrl strictAuth htag .mtval (by simp) _ s6 s7 hi6 h7
       sail_step hmid => _, s8, h8
-      have hi8 := (set_mepc_strict strictAuth htag pc s7 () s8 hi7 h8).1
+      have hi8 := (set_epc_strict strictAuth htag true pc s7 () s8 hi7 h8).1
       have hp8 : ∀ pcc, s8.regs.get? Register.PCC = some pcc ↔ s7.regs.get? Register.PCC = some pcc := by
-        intro pcc; unfold set_mepc at h8
-        sail_step h8 => ep, se1, he1; rw [(readReg_ok_elim he1).2] at h8
-        sail_step h8 => ep', se2, he2; rw [(pureSail_setCapCSRAddr ep _ s7 ep' se2 he2).1] at h8
-        rw [writeReg_ok_elim h8]; simp [Std.ExtDHashMap.get?_insert]
-      have hmc8 : s8.regs.get? Register.mcause = s7.regs.get? Register.mcause := by
-        unfold set_mepc at h8
-        sail_step h8 => ep, se1, he1; rw [(readReg_ok_elim he1).2] at h8
-        sail_step h8 => ep', se2, he2; rw [(pureSail_setCapCSRAddr ep _ s7 ep' se2 he2).1] at h8
-        rw [writeReg_ok_elim h8]; simp [Std.ExtDHashMap.get?_insert]
+        intro pcc; rw [hset_epc_keep true .PCC (by decide) s7 s8 pc h8]
+      have hmc8 : s8.regs.get? Register.mcause = s7.regs.get? Register.mcause :=
+        hset_epc_keep true .mcause (by decide) s7 s8 pc h8
       sail_step hmid => _, s9, h9
       have hi9 := (set_cur_privilege_strict strictAuth htag .Machine s8 () s9 hi8 h9).1
       have hp9 : ∀ pcc, s9.regs.get? Register.PCC = some pcc ↔ s8.regs.get? Register.PCC = some pcc := by
@@ -672,17 +578,11 @@ theorem trap_handler_strict (strictAuth : StrictAuthoritySet) (htag : TagRamCont
       sail_step hmid => _, s7, h7
       obtain ⟨hi7, hp7, he7⟩ := strictCap_writeReg_ctrl strictAuth htag .stval (by simp) _ s6 s7 hi6 h7
       sail_step hmid => _, s8, h8
-      have hi8 := (set_sepc_strict strictAuth htag pc s7 () s8 hi7 h8).1
+      have hi8 := (set_epc_strict strictAuth htag false pc s7 () s8 hi7 h8).1
       have hp8 : ∀ pcc, s8.regs.get? Register.PCC = some pcc ↔ s7.regs.get? Register.PCC = some pcc := by
-        intro pcc; unfold set_sepc at h8
-        sail_step h8 => ep, se1, he1; rw [(readReg_ok_elim he1).2] at h8
-        sail_step h8 => ep', se2, he2; rw [(pureSail_setCapCSRAddr ep _ s7 ep' se2 he2).1] at h8
-        rw [writeReg_ok_elim h8]; simp [Std.ExtDHashMap.get?_insert]
-      have hsc8 : s8.regs.get? Register.scause = s7.regs.get? Register.scause := by
-        unfold set_sepc at h8
-        sail_step h8 => ep, se1, he1; rw [(readReg_ok_elim he1).2] at h8
-        sail_step h8 => ep', se2, he2; rw [(pureSail_setCapCSRAddr ep _ s7 ep' se2 he2).1] at h8
-        rw [writeReg_ok_elim h8]; simp [Std.ExtDHashMap.get?_insert]
+        intro pcc; rw [hset_epc_keep false .PCC (by decide) s7 s8 pc h8]
+      have hsc8 : s8.regs.get? Register.scause = s7.regs.get? Register.scause :=
+        hset_epc_keep false .scause (by decide) s7 s8 pc h8
       sail_step hmid => _, s9, h9
       have hi9 := (set_cur_privilege_strict strictAuth htag .Supervisor s8 () s9 hi8 h9).1
       have hp9 : ∀ pcc, s9.regs.get? Register.PCC = some pcc ↔ s8.regs.get? Register.PCC = some pcc := by

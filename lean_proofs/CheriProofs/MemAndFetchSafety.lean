@@ -528,7 +528,7 @@ theorem fetch_rvc_or_base_requires_pcc_bounds (htag : TagRamContract) (hplat : P
         sail_step hrun => _, _, _; obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
       | Ok tr_ok =>
         sail_step hrun => rd1, s6, hrd1
-        rw [stateEq_mem_read _ tr_ok.2.1 tr_ok.1 2 false false false s5 rd1 s6 hrd1] at hrun
+        rw [stateEq_mem_read hplat _ tr_ok.2.1 tr_ok.1 2 false false false s5 rd1 s6 hrd1] at hrun
         cases rd1 with
         | Err _ =>
           sail_step hrun => _, _, _; obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
@@ -571,7 +571,7 @@ theorem fetch_rvc_or_base_requires_pcc_bounds (htag : TagRamContract) (hplat : P
                 obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial
               | Ok tr2_ok =>
                 sail_step hrun => rd2, s11, hrd2
-                rw [stateEq_mem_read _ tr2_ok.2.1 tr2_ok.1 2 false false false s10 rd2 s11 hrd2] at hrun
+                rw [stateEq_mem_read hplat _ tr2_ok.2.1 tr2_ok.1 2 false false false s10 rd2 s11 hrd2] at hrun
                 cases rd2 with
                 | Err _ =>
                   obtain ⟨hres, _⟩ := pure_ok_iff.mp hrun; subst hres; trivial

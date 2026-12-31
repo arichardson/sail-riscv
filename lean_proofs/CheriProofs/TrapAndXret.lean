@@ -810,44 +810,23 @@ private theorem region_eq_of_add_eq (u m o : BitVec 64) (s : Nat)
     (ho_le : o.toNat ≤ m.toNat)
     (heq : (u + m) >>> s = u >>> s) :
     (u + o) >>> s = u >>> s := by
-  have hS_pos : 0 < 2 ^ s := Nat.two_pow_pos s
-  have hW_eq : 2 ^ 64 = 2 ^ s * 2 ^ (64 - s) := by rw [← Nat.pow_add]; congr 1; omega
-  have h2le : 2 ≤ 2 ^ (64 - s) := by
-    have : 2 ^ 1 ≤ 2 ^ (64 - s) := Nat.pow_le_pow_right (by omega) (by omega)
-    simpa using this
-  have hheq_nat : ((u.toNat + m.toNat) % 2 ^ 64) / 2 ^ s = u.toNat / 2 ^ s := by
-    have := congrArg BitVec.toNat heq
-    simpa [BitVec.toNat_ushiftRight, BitVec.toNat_add, Nat.shiftRight_eq_div_pow] using this
-  have hno_wrap : u.toNat + m.toNat < 2 ^ 64 := by
-    rcases Nat.lt_or_ge (u.toNat + m.toNat) (2 ^ 64) with hlt | hge
-    · exact hlt
-    · exfalso
-      have hS_lt_W : 2 ^ s < 2 ^ 64 := by
-        rw [hW_eq]
-        calc 2 ^ s = 2 ^ s * 1 := (Nat.mul_one _).symm
-          _ < 2 ^ s * 2 ^ (64 - s) := Nat.mul_lt_mul_of_pos_left (by omega) hS_pos
-      have hmod : (u.toNat + m.toNat) % 2 ^ 64 = u.toNat + m.toNat - 2 ^ 64 := by
-        rw [Nat.mod_eq_sub_mod hge, Nat.mod_eq_of_lt (by have := u.isLt; omega)]
-      rw [hmod] at hheq_nat
-      have hdiv_lhs : (u.toNat + m.toNat - 2 ^ 64) / 2 ^ s = 0 :=
-        Nat.div_eq_of_lt (by have := u.isLt; omega)
-      have hge1 : 1 * 2 ^ s ≤ u.toNat := by
-        have : 2 ^ s * 2 ≤ 2 ^ 64 := by
-          rw [hW_eq]; exact Nat.mul_le_mul_left _ h2le
-        omega
-      have hdiv_rhs : 1 ≤ u.toNat / 2 ^ s :=
-        (Nat.le_div_iff_mul_le hS_pos).mpr hge1
-      omega
-  rw [Nat.mod_eq_of_lt hno_wrap] at hheq_nat
-  have htarget_nat : ((u.toNat + o.toNat) % 2 ^ 64) / 2 ^ s = u.toNat / 2 ^ s := by
-    rw [Nat.mod_eq_of_lt (by omega)]
-    have hle1 : u.toNat / 2 ^ s ≤ (u.toNat + o.toNat) / 2 ^ s :=
-      Nat.div_le_div_right (by omega)
-    have hle2 : (u.toNat + o.toNat) / 2 ^ s ≤ (u.toNat + m.toNat) / 2 ^ s :=
-      Nat.div_le_div_right (by omega)
-    omega
-  apply BitVec.eq_of_toNat_eq
-  simpa [BitVec.toNat_ushiftRight, BitVec.toNat_add, Nat.shiftRight_eq_div_pow] using htarget_nat
+  have hs_bv : (BitVec.ofNat 64 s).toNat = s := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  have hs_le : BitVec.ofNat 64 s ≤ 63#64 := by change (BitVec.ofNat 64 s).toNat ≤ 63; omega
+  have hm_lt' : m < (1#64 <<< BitVec.ofNat 64 s) := by
+    change m.toNat < (1#64 <<< (BitVec.ofNat 64 s).toNat).toNat
+    rw [BitVec.toNat_shiftLeft, hs_bv, Nat.shiftLeft_eq, show (1#64).toNat = 1 from rfl, Nat.one_mul,
+        Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by omega) (by omega))]
+    exact hm_lt
+  have ho_le' : o ≤ m := ho_le
+  have heq' : (u + m) >>> BitVec.ofNat 64 s = u >>> BitVec.ofNat 64 s := by
+    change (u + m) >>> (BitVec.ofNat 64 s).toNat = u >>> (BitVec.ofNat 64 s).toNat
+    simpa [hs_bv] using heq
+  suffices h : (u + o) >>> BitVec.ofNat 64 s = u >>> BitVec.ofNat 64 s by
+    change (u + o) >>> (BitVec.ofNat 64 s).toNat = u >>> (BitVec.ofNat 64 s).toNat at h
+    simpa [hs_bv] using h
+  generalize BitVec.ofNat 64 s = sb at hs_le hm_lt' heq' ⊢
+  bv_decide
 
 private theorem top1_eq_of_low64 (b0 t0 t0' : BitVec 65)
     (ht : t0.setWidth 64 = t0'.setWidth 64) :
@@ -866,152 +845,38 @@ private theorem top1_eq_of_low64 (b0 t0 t0' : BitVec 65)
 private theorem a_top_sub_aHi_eq (a : BitVec 64) (R : BitVec 14) (e : Nat) (he : e ≤ 49) :
     (BitVec.addInt (a >>> (e + 14)) (-(if (a >>> e).setWidth 14 < R then (1 : Int) else 0))).setWidth (64 - (e + 14)) =
       ((a - (R.setWidth 64 <<< e)) >>> (e + 14)).setWidth (64 - (e + 14)) := by
-  have hpow_s : 2 ^ (e + 14) = 2 ^ e * 2 ^ 14 := Nat.pow_add 2 e 14
-  have hpow_W : 2 ^ 64 = 2 ^ (e + 14) * 2 ^ (64 - (e + 14)) := by rw [← Nat.pow_add]; congr 1; omega
-  have hE_pos : 0 < 2 ^ e := Nat.two_pow_pos e
-  have hS_pos : 0 < 2 ^ (e + 14) := Nat.two_pow_pos (e + 14)
-  have hK_pos : 0 < 2 ^ (64 - (e + 14)) := Nat.two_pow_pos (64 - (e + 14))
-  have hR_lt : R.toNat < 2 ^ 14 := R.isLt
-  have hRs_lt_S : R.toNat * 2 ^ e < 2 ^ (e + 14) := by
-    rw [hpow_s, Nat.mul_comm (2 ^ e)]; exact Nat.mul_lt_mul_of_pos_right hR_lt hE_pos
-  have hS_lt_W : 2 ^ (e + 14) < 2 ^ 64 := by
-    have h2 : 2 ≤ 2 ^ (64 - (e + 14)) := by
-      have : 2 ^ 1 ≤ 2 ^ (64 - (e + 14)) := Nat.pow_le_pow_right (by omega) (by omega)
-      simpa using this
-    rw [hpow_W]
-    calc 2 ^ (e + 14) = 2 ^ (e + 14) * 1 := (Nat.mul_one _).symm
-      _ < 2 ^ (e + 14) * 2 ^ (64 - (e + 14)) := Nat.mul_lt_mul_of_pos_left (by omega) hS_pos
-  have hRs_val : (R.setWidth 64 <<< e).toNat = R.toNat * 2 ^ e := by
-    rw [BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, Nat.shiftLeft_eq]
-    rw [Nat.mod_eq_of_lt (by omega : R.toNat < 2 ^ 64)]
-    rw [Nat.mod_eq_of_lt (by omega)]
-  have ha_decomp : a.toNat = (a.toNat / 2 ^ (e + 14)) * 2 ^ (e + 14) + a.toNat % 2 ^ (e + 14) := by
-    have := Nat.div_add_mod a.toNat (2 ^ (e + 14))
-    rw [Nat.mul_comm] at this; omega
-  have hremS_decomp : a.toNat % 2 ^ (e + 14) =
-      ((a.toNat % 2 ^ (e + 14)) / 2 ^ e) * 2 ^ e + (a.toNat % 2 ^ (e + 14)) % 2 ^ e := by
-    have := Nat.div_add_mod (a.toNat % 2 ^ (e + 14)) (2 ^ e)
-    rw [Nat.mul_comm] at this; omega
-  have hremS_lt : a.toNat % 2 ^ (e + 14) < 2 ^ (e + 14) := Nat.mod_lt _ hS_pos
-  have hL_lt : (a.toNat % 2 ^ (e + 14)) % 2 ^ e < 2 ^ e := Nat.mod_lt _ hE_pos
-  have hM_lt : (a.toNat % 2 ^ (e + 14)) / 2 ^ e < 2 ^ 14 := by
-    apply Nat.div_lt_of_lt_mul; rw [← hpow_s]; exact hremS_lt
-  have hQ_lt : a.toNat / 2 ^ (e + 14) < 2 ^ (64 - (e + 14)) := by
-    apply Nat.div_lt_of_lt_mul; rw [← hpow_W]; exact a.isLt
-  have hamid_eq : ((a >>> e).setWidth 14).toNat = (a.toNat % 2 ^ (e + 14)) / 2 ^ e := by
-    rw [BitVec.toNat_setWidth, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-    have hae : a.toNat / 2 ^ e = (a.toNat / 2 ^ (e + 14)) * 2 ^ 14 + (a.toNat % 2 ^ (e + 14)) / 2 ^ e := by
-      have hmul_eq : (a.toNat / 2 ^ (e + 14)) * 2 ^ (e + 14) =
-          ((a.toNat / 2 ^ (e + 14)) * 2 ^ 14) * 2 ^ e := by
-        rw [hpow_s, Nat.mul_comm (2 ^ e) (2 ^ 14), Nat.mul_assoc]
-      have : a.toNat = ((a.toNat / 2 ^ (e + 14)) * 2 ^ 14 + (a.toNat % 2 ^ (e + 14)) / 2 ^ e) * 2 ^ e +
-          (a.toNat % 2 ^ (e + 14)) % 2 ^ e := by
-        rw [Nat.add_mul, ← hmul_eq, Nat.add_assoc, ← hremS_decomp, ← ha_decomp]
-      calc a.toNat / 2 ^ e
-          = (((a.toNat / 2 ^ (e + 14)) * 2 ^ 14 + (a.toNat % 2 ^ (e + 14)) / 2 ^ e) * 2 ^ e +
-              (a.toNat % 2 ^ (e + 14)) % 2 ^ e) / 2 ^ e := by rw [← this]
-        _ = (a.toNat / 2 ^ (e + 14)) * 2 ^ 14 + (a.toNat % 2 ^ (e + 14)) / 2 ^ e := by
-              rw [Nat.mul_comm _ (2 ^ e), Nat.mul_add_div hE_pos, Nat.div_eq_of_lt hL_lt, Nat.add_zero]
-    rw [hae, Nat.mul_comm _ (2 ^ 14), Nat.mul_add_mod, Nat.mod_eq_of_lt hM_lt]
-  have htop_val : (a >>> (e + 14)).toNat = a.toNat / 2 ^ (e + 14) := by
-    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-  have hsub_val : (a - (R.setWidth 64 <<< e)).toNat =
-      (2 ^ 64 - R.toNat * 2 ^ e + a.toNat) % 2 ^ 64 := by
-    rw [BitVec.toNat_sub, hRs_val]
-  apply BitVec.eq_of_toNat_eq
-  rw [BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_ushiftRight,
-      Nat.shiftRight_eq_div_pow, hsub_val]
-  by_cases hlt : (a >>> e).setWidth 14 < R
-  · rw [ite_eq_left hlt]
-    have hlt_nat : (a.toNat % 2 ^ (e + 14)) / 2 ^ e < R.toNat := by
-      rw [← hamid_eq]; exact BitVec.lt_def.mp hlt
-    have hrem_lt_Rs : a.toNat % 2 ^ (e + 14) < R.toNat * 2 ^ e := by
-      have : ((a.toNat % 2 ^ (e + 14)) / 2 ^ e + 1) * 2 ^ e ≤ R.toNat * 2 ^ e :=
-        Nat.mul_le_mul_right _ hlt_nat
-      rw [Nat.add_mul, Nat.one_mul] at this
-      omega
-    have hneg1 : BitVec.addInt (a >>> (e + 14)) (-1) = (a >>> (e + 14)) - 1#64 := by
-      change (a >>> (e + 14)) + BitVec.ofInt 64 (-1) = (a >>> (e + 14)) - 1#64
-      rw [BitVec.sub_eq_add_neg]; rfl
-    rw [hneg1, BitVec.toNat_sub, htop_val]
-    have h1 : (1#64).toNat = 1 := rfl
-    rw [h1]
-    have hK_dvd : 2 ^ (64 - (e + 14)) ∣ 2 ^ 64 := by rw [hpow_W]; exact Nat.dvd_mul_left _ _
-    rw [Nat.mod_mod_of_dvd _ hK_dvd]
-    rcases Nat.eq_zero_or_pos (a.toNat / 2 ^ (e + 14)) with hQ0 | hQpos
-    · rw [hQ0, Nat.add_zero]
-      have hlhs : (2 ^ 64 - 1) % 2 ^ (64 - (e + 14)) = 2 ^ (64 - (e + 14)) - 1 := by
-        have hK_pos' : 0 < 2 ^ (64 - (e + 14)) := hK_pos
-        have : 2 ^ 64 = 2 ^ (64 - (e + 14)) * 2 ^ (e + 14) := by rw [hpow_W]; exact Nat.mul_comm _ _
-        have hmul : 2 ^ (64 - (e + 14)) * (2 ^ (e + 14) - 1) + 2 ^ (64 - (e + 14)) = 2 ^ 64 := by
-          rw [this, Nat.mul_sub_left_distrib, Nat.mul_one]
-          exact Nat.sub_add_cancel (by
-            calc 2 ^ (64 - (e + 14)) = 2 ^ (64 - (e + 14)) * 1 := (Nat.mul_one _).symm
-              _ ≤ 2 ^ (64 - (e + 14)) * 2 ^ (e + 14) := Nat.mul_le_mul_left _ hS_pos)
-        have hdecomp : 2 ^ 64 - 1 = 2 ^ (64 - (e + 14)) * (2 ^ (e + 14) - 1) + (2 ^ (64 - (e + 14)) - 1) := by
-          omega
-        rw [hdecomp, Nat.mul_add_mod, Nat.mod_eq_of_lt (by omega)]
-      have hrem_eq : a.toNat = a.toNat % 2 ^ (e + 14) := by rw [ha_decomp, hQ0]; simp
-      have hrhs_mod : (2 ^ 64 - R.toNat * 2 ^ e + a.toNat) % 2 ^ 64 =
-          (2 ^ (64 - (e + 14)) - 1) * 2 ^ (e + 14) + (2 ^ (e + 14) - (R.toNat * 2 ^ e - a.toNat)) := by
-        have hlt_W : 2 ^ 64 - R.toNat * 2 ^ e + a.toNat < 2 ^ 64 := by omega
-        rw [Nat.mod_eq_of_lt hlt_W]
-        have : (2 ^ (64 - (e + 14)) - 1) * 2 ^ (e + 14) + 2 ^ (e + 14) = 2 ^ 64 := by
-          rw [hpow_W, Nat.sub_mul, Nat.one_mul, Nat.mul_comm (2 ^ (e + 14)) (2 ^ (64 - (e + 14)))]
-          exact Nat.sub_add_cancel (by
-            calc 2 ^ (e + 14) = 1 * 2 ^ (e + 14) := (Nat.one_mul _).symm
-              _ ≤ 2 ^ (64 - (e + 14)) * 2 ^ (e + 14) := Nat.mul_le_mul_right _ hK_pos)
-        omega
-      rw [hrhs_mod, Nat.mul_comm (2 ^ (64 - (e + 14)) - 1), Nat.mul_add_div hS_pos,
-          Nat.div_eq_of_lt (by omega), Nat.add_zero, hlhs, Nat.mod_eq_of_lt (by omega)]
-      rfl
-    · have hlhs : (2 ^ 64 - 1 + a.toNat / 2 ^ (e + 14)) % 2 ^ (64 - (e + 14)) =
-          a.toNat / 2 ^ (e + 14) - 1 := by
-        have hsub_eq : 2 ^ 64 - 1 + a.toNat / 2 ^ (e + 14) =
-            2 ^ 64 + (a.toNat / 2 ^ (e + 14) - 1) := by omega
-        rw [hsub_eq, hpow_W, Nat.mul_comm (2 ^ (e + 14)), Nat.mul_add_mod, Nat.mod_eq_of_lt (by omega)]
-      have hmul_sub : (a.toNat / 2 ^ (e + 14) - 1) * 2 ^ (e + 14) + 2 ^ (e + 14) =
-          (a.toNat / 2 ^ (e + 14)) * 2 ^ (e + 14) := by
-        rw [Nat.sub_mul, Nat.one_mul]
-        exact Nat.sub_add_cancel (by
-          calc 2 ^ (e + 14) = 1 * 2 ^ (e + 14) := (Nat.one_mul _).symm
-            _ ≤ (a.toNat / 2 ^ (e + 14)) * 2 ^ (e + 14) := Nat.mul_le_mul_right _ hQpos)
-      have hrhs_mod : (2 ^ 64 - R.toNat * 2 ^ e + a.toNat) % 2 ^ 64 =
-          (a.toNat / 2 ^ (e + 14) - 1) * 2 ^ (e + 14) +
-          (2 ^ (e + 14) - (R.toNat * 2 ^ e - a.toNat % 2 ^ (e + 14))) := by
-        have hsub : 2 ^ 64 - R.toNat * 2 ^ e + a.toNat =
-            2 ^ 64 + ((a.toNat / 2 ^ (e + 14) - 1) * 2 ^ (e + 14) +
-                      (2 ^ (e + 14) - (R.toNat * 2 ^ e - a.toNat % 2 ^ (e + 14)))) := by omega
-        rw [hsub, Nat.add_mod_left]
-        exact Nat.mod_eq_of_lt (by have := a.isLt; omega)
-      have hdiv0 : (2 ^ (e + 14) - (R.toNat * 2 ^ e - a.toNat % 2 ^ (e + 14))) / 2 ^ (e + 14) = 0 :=
-        Nat.div_eq_of_lt (by omega)
-      rw [hrhs_mod, Nat.mul_comm (a.toNat / 2 ^ (e + 14) - 1), Nat.mul_add_div hS_pos, hdiv0]
-      simp only [Nat.add_zero]
-      have hQ1_lt : a.toNat / 2 ^ (e + 14) - 1 < 2 ^ (64 - (e + 14)) := by omega
-      rw [Nat.mod_eq_of_lt hQ1_lt]
-      exact hlhs
-  · rw [ite_eq_right hlt]
-    have hge_nat : R.toNat ≤ (a.toNat % 2 ^ (e + 14)) / 2 ^ e := by
-      rw [← hamid_eq]; exact Nat.le_of_not_lt (fun h => hlt (BitVec.lt_def.mpr h))
-    have hlhs : (BitVec.addInt (a >>> (e + 14)) (-0)).toNat = a.toNat / 2 ^ (e + 14) := by
-      simp [BitVec.addInt, htop_val]
-    rw [hlhs]
-    have hge_Rs : R.toNat * 2 ^ e ≤ a.toNat % 2 ^ (e + 14) := by
-      have : R.toNat * 2 ^ e ≤ ((a.toNat % 2 ^ (e + 14)) / 2 ^ e) * 2 ^ e :=
-        Nat.mul_le_mul_right _ hge_nat
-      omega
-    have hrhs_mod : (2 ^ 64 - R.toNat * 2 ^ e + a.toNat) % 2 ^ 64 =
-        (a.toNat / 2 ^ (e + 14)) * 2 ^ (e + 14) + (a.toNat % 2 ^ (e + 14) - R.toNat * 2 ^ e) := by
-      have : 2 ^ 64 - R.toNat * 2 ^ e + a.toNat =
-          2 ^ 64 + ((a.toNat / 2 ^ (e + 14)) * 2 ^ (e + 14) + (a.toNat % 2 ^ (e + 14) - R.toNat * 2 ^ e)) := by
-        omega
-      rw [this, Nat.add_mod_left]
-      exact Nat.mod_eq_of_lt (by have := a.isLt; omega)
-    have hdiv0 : (a.toNat % 2 ^ (e + 14) - R.toNat * 2 ^ e) / 2 ^ (e + 14) = 0 :=
-      Nat.div_eq_of_lt (by omega)
-    rw [hrhs_mod, Nat.mul_comm (a.toNat / 2 ^ (e + 14)), Nat.mul_add_div hS_pos, hdiv0]
-    simp only [Nat.add_zero]
+  have he_bv : (BitVec.ofNat 64 e).toNat = e := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  have he14_bv : (BitVec.ofNat 64 (e + 14)).toNat = e + 14 := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  have hadd_eq : ∀ x : BitVec 64,
+      BitVec.addInt x (-(if (a >>> e).setWidth 14 < R then (1 : Int) else 0)) =
+      if (a >>> e).setWidth 14 < R then x - 1#64 else x := by
+    intro x
+    by_cases h : (a >>> e).setWidth 14 < R
+    · simp only [h, ↓reduceIte]; change x + BitVec.ofInt 64 (-1) = x - 1#64; rw [BitVec.sub_eq_add_neg]; rfl
+    · simp [h, BitVec.addInt]
+  rw [hadd_eq]
+  suffices h :
+      ((if (a >>> BitVec.ofNat 64 e).setWidth 14 < R then (a >>> BitVec.ofNat 64 (e + 14)) - 1#64
+        else a >>> BitVec.ofNat 64 (e + 14)) <<< BitVec.ofNat 64 (e + 14)) =
+      (((a - (R.setWidth 64 <<< BitVec.ofNat 64 e)) >>> BitVec.ofNat 64 (e + 14)) <<< BitVec.ofNat 64 (e + 14)) by
+    ext i hi
+    have hidx : i + (e + 14) < 64 := by omega
+    have hb := congrArg (fun z : BitVec 64 => z.getLsbD (i + (e + 14))) h
+    change ((if (a >>> (BitVec.ofNat 64 e).toNat).setWidth 14 < R then (a >>> (BitVec.ofNat 64 (e + 14)).toNat) - 1#64
+             else a >>> (BitVec.ofNat 64 (e + 14)).toNat) <<< (BitVec.ofNat 64 (e + 14)).toNat).getLsbD (i + (e + 14)) =
+           (((a - (R.setWidth 64 <<< (BitVec.ofNat 64 e).toNat)) >>> (BitVec.ofNat 64 (e + 14)).toNat) <<< (BitVec.ofNat 64 (e + 14)).toNat).getLsbD (i + (e + 14)) at hb
+    rw [he_bv, he14_bv, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_shiftLeft] at hb
+    simp only [show ¬(i + (e + 14) < e + 14) by omega,
+               Nat.add_sub_cancel, show i + (e + 14) < 64 by omega, decide_true, Bool.true_and] at hb
+    simpa [BitVec.getElem_setWidth, BitVec.getLsbD_eq_getElem, show i < 64 by omega] using hb
+  have hle49 : BitVec.ofNat 64 e ≤ 49#64 := by change (BitVec.ofNat 64 e).toNat ≤ 49; omega
+  have hrel : BitVec.ofNat 64 (e + 14) = BitVec.ofNat 64 e + 14#64 := by
+    apply BitVec.eq_of_toNat_eq; rw [he14_bv, BitVec.toNat_add, he_bv]; exact (Nat.mod_eq_of_lt (by omega)).symm
+  rw [hrel]
+  generalize BitVec.ofNat 64 e = eb at hle49 ⊢
+  bv_decide
 
 private theorem sw_sw {w m k : Nat} (x : BitVec w) (h : k ≤ m) :
     (x.setWidth m).setWidth k = x.setWidth k := by
@@ -1382,22 +1247,12 @@ private theorem capBoundsEqual_true_eq {c1 c2 : Capability} {s : State}
 
 private theorem trapVectorMode_cases (m : BitVec 2) :
     m = 0b00#2 ∨ m = 0b01#2 ∨ trapVectorMode_bits_forwards m = TrapVectorMode.TV_Reserved := by
-  have : ∀ x : BitVec 2, x = 0b00#2 ∨ x = 0b01#2 ∨ trapVectorMode_bits_forwards x = TrapVectorMode.TV_Reserved := by
-    intro x
-    have hx : x.toNat < 4 := x.isLt
-    have hcases : x = 0#2 ∨ x = 1#2 ∨ x = 2#2 ∨ x = 3#2 := by
-      have : x.toNat = 0 ∨ x.toNat = 1 ∨ x.toNat = 2 ∨ x.toNat = 3 := by omega
-      rcases this with h | h | h | h
-      · exact Or.inl (BitVec.eq_of_toNat_eq h)
-      · exact Or.inr (Or.inl (BitVec.eq_of_toNat_eq h))
-      · exact Or.inr (Or.inr (Or.inl (BitVec.eq_of_toNat_eq h)))
-      · exact Or.inr (Or.inr (Or.inr (BitVec.eq_of_toNat_eq h)))
-    rcases hcases with rfl | rfl | rfl | rfl
-    · exact Or.inl rfl
-    · exact Or.inr (Or.inl rfl)
-    · exact Or.inr (Or.inr rfl)
-    · exact Or.inr (Or.inr rfl)
-  exact this m
+  have hc : m = 0#2 ∨ m = 1#2 ∨ m = 2#2 ∨ m = 3#2 := by bv_decide
+  rcases hc with rfl | rfl | rfl | rfl
+  · exact Or.inl rfl
+  · exact Or.inr (Or.inl rfl)
+  · exact Or.inr (Or.inr rfl)
+  · exact Or.inr (Or.inr rfl)
 
 /-- Any successful `tvec_y_vector_range_check c` on a capability whose tag implies
     unsealed and non-malformed yields a capability satisfying `ValidTvecCap`. -/
@@ -1477,22 +1332,6 @@ theorem tvec_y_vector_range_check_validTvecCap (c t' : Capability) (s s' : State
       exact (capBoundsEqual_true_eq hrep2).symm
     exact ⟨hb1, fun _ => hb2⟩
 
-private theorem E_nonneg_of_wf_canon {c : Capability}
-    (ht : c.tag = true) (hwf : capWellFormed c) (hcan : CapCanonical c) : c.E ≥ 0 := by
-  have hm : capIsMalformed c = false := hwf ht
-  have ⟨hbm, _, _⟩ := capIsMalformed_false_parts' hm
-  cases hie : c.internal_exponent with
-  | false =>
-    have h0 : c.E = 0 := by unfold CapCanonical at hcan; rw [hie] at hcan; exact hcan.1
-    rw [h0]; decide
-  | true =>
-    unfold boundsMalformed at hbm
-    rw [hie] at hbm
-    simp only [Bool.true_and, Bool.or_eq_false_iff] at hbm
-    have hge : (c.E <b 0) = false := hbm.2.1
-    change decide (c.E < 0) = false at hge
-    exact Int.not_lt.mp (of_decide_eq_false hge)
-
 private theorem E_nonneg_of_bounds_canon {c : Capability}
     (hbm : boundsMalformed c = false) (hcan : CapCanonical c) : c.E ≥ 0 := by
   cases hie : c.internal_exponent with
@@ -1532,113 +1371,124 @@ private theorem setCapCSRAddr_props (old : Capability) (addr : BitVec 64) (s : S
   · intro ht; exact hbm1 (clearTagIf_tag_eq_true ht).1
   · intro ht; exact hseal1 rfl (clearTagIf_tag_eq_true ht).1
 
+private theorem write_tvec_preserves_validTvec (isM : Bool)
+    (t' : Capability) (s : State) (hvt : ValidTvec s) (hvt' : ValidTvecCap t') :
+    ValidTvec (if isM then { s with regs := s.regs.insert Register.mtvec_y t' }
+               else { s with regs := s.regs.insert Register.stvec_y t' }) := by
+  cases isM with
+  | true =>
+    simp only [↓reduceIte]
+    refine ⟨fun v hv => ?_, fun v hv => ?_⟩
+    · simp only [Std.ExtDHashMap.get?_insert_self, Option.some.injEq] at hv; exact hv ▸ hvt'
+    · rw [Std.ExtDHashMap.get?_insert] at hv
+      simp only [show (Register.mtvec_y == Register.stvec_y) = false from rfl, Bool.false_eq_true, ↓reduceDIte] at hv
+      exact hvt.stvec v hv
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    refine ⟨fun v hv => ?_, fun v hv => ?_⟩
+    · rw [Std.ExtDHashMap.get?_insert] at hv
+      simp only [show (Register.stvec_y == Register.mtvec_y) = false from rfl, Bool.false_eq_true, ↓reduceDIte] at hv
+      exact hvt.mtvec v hv
+    · simp only [Std.ExtDHashMap.get?_insert_self, Option.some.injEq] at hv; exact hv ▸ hvt'
+
+private theorem set_xtvec_y_preserves_validTvec (isM : Bool)
+    (value : Capability) (s s' : State) (hcan : CapCanonical value) (hvt : ValidTvec s)
+    (hrun : (do
+      let old ← if isM then readReg Register.mtvec_y else readReg Register.stvec_y
+      let v' ← convertInvalidAddrCap value
+      let t' ← legalize_tvec_y old v'
+      if isM then writeReg Register.mtvec_y t' else writeReg Register.stvec_y t').run s = .ok () s') :
+    ValidTvec s' := by
+  have hbody : ∀ (old : Capability) (r : State),
+      (do
+        let v' ← convertInvalidAddrCap value
+        let cm ← legalize_tvec_y old v'
+        if isM then writeReg Register.mtvec_y cm else writeReg Register.stvec_y cm).run r = .ok () s' →
+      ValidTvec r → ValidTvec s' := by
+    intro old r hr hvtr
+    unfold legalize_tvec_y at hr
+    simp only [bind_assoc] at hr
+    sail_step hr => v', s2, h2
+    obtain ⟨hs2, ⟨_, _, _, _, _, hcan_v', _⟩, _⟩ := pureSail_convertInvalidAddrCap value r v' s2 h2
+    rw [hs2] at hr
+    sail_step hr => cm, s3, h3
+    have hbm_cm := (pureSail_setCapAddrChecked_bounds_ok v' (legalize_tvec (Mk_Mtvec old.address) v'.address) false r cm s3 h3).2.1
+    obtain ⟨hs3, ⟨_, _, _, hseal_cm, hcan_cm⟩, _⟩ :=
+      pureSail_setCapAddrChecked v' (legalize_tvec (Mk_Mtvec old.address) v'.address) false r cm s3 h3
+    rw [hs3] at hr
+    sail_step hr => t', s4, h4
+    have hvt' := tvec_y_vector_range_check_validTvecCap cm t' r s4 (hseal_cm rfl)
+      (fun ht => E_nonneg_of_bounds_canon (hbm_cm ht) (hcan_cm (hcan_v' hcan))) h4
+    rw [stateEq_tvec_y_vector_range_check cm r t' s4 h4] at hr
+    have hres := write_tvec_preserves_validTvec isM t' r hvtr hvt'
+    cases isM <;> (simp only [↓reduceIte, Bool.false_eq_true] at hr hres; rw [writeReg_ok_elim hr]; exact hres)
+  cases isM <;> (
+    simp only [↓reduceIte, Bool.false_eq_true] at hrun
+    sail_step hrun => old, s1, h1
+    rw [(readReg_ok_elim h1).2] at hrun
+    exact hbody old s (by simpa only [↓reduceIte, Bool.false_eq_true] using hrun) hvt)
+
+private theorem set_xtvec_preserves_validTvec (isM : Bool)
+    (value : BitVec 64) (s s' : State) (hcan : StateCanonical s) (hvt : ValidTvec s)
+    (hrun : (do
+      let old1 ← if isM then readReg Register.mtvec_y else readReg Register.stvec_y
+      let v := legalize_tvec (Mk_Mtvec old1.address) (convertInvalidAddrBits value)
+      let old2 ← if isM then readReg Register.mtvec_y else readReg Register.stvec_y
+      let cm ← setCapCSRAddr old2 v
+      let t' ← tvec_y_vector_range_check cm
+      if isM then writeReg Register.mtvec_y t' else writeReg Register.stvec_y t').run s = .ok () s') :
+    ValidTvec s' := by
+  have hbody : ∀ (old2 : Capability) (v : BitVec 64), CapCanonical old2 →
+      (do
+        let cm ← setCapCSRAddr old2 v
+        let t' ← tvec_y_vector_range_check cm
+        if isM then writeReg Register.mtvec_y t' else writeReg Register.stvec_y t').run s = .ok () s' →
+      ValidTvec s' := by
+    intro old2 v hcan2 hr
+    sail_step hr => cm, s3, h3
+    obtain ⟨hs3, hbm_cm, hcan_cm, hseal_cm⟩ := setCapCSRAddr_props old2 _ s cm s3 hcan2 h3
+    rw [hs3] at hr
+    sail_step hr => t', s4, h4
+    have hvt' := tvec_y_vector_range_check_validTvecCap cm t' s s4 hseal_cm
+      (fun ht => E_nonneg_of_bounds_canon (hbm_cm ht) hcan_cm) h4
+    rw [stateEq_tvec_y_vector_range_check cm s t' s4 h4] at hr
+    have hres := write_tvec_preserves_validTvec isM t' s hvt hvt'
+    cases isM <;> (simp only [↓reduceIte, Bool.false_eq_true] at hr hres; rw [writeReg_ok_elim hr]; exact hres)
+  cases isM with
+  | true =>
+    simp only [↓reduceIte] at hrun
+    sail_step hrun => old1, s1, h1; rw [(readReg_ok_elim h1).2] at hrun
+    sail_step hrun => old2, s2, h2; obtain ⟨hg2, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
+    exact hbody old2 _ (hcan Register.mtvec_y old2 hg2) (by simpa only [↓reduceIte] using hrun)
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at hrun
+    sail_step hrun => old1, s1, h1; rw [(readReg_ok_elim h1).2] at hrun
+    sail_step hrun => old2, s2, h2; obtain ⟨hg2, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
+    exact hbody old2 _ (hcan Register.stvec_y old2 hg2) (by simpa only [Bool.false_eq_true, ↓reduceIte] using hrun)
+
 theorem set_mtvec_y_preserves_validTvec (value : Capability) (s s' : State)
     (hcan : CapCanonical value) (hvt : ValidTvec s) (hrun : (set_mtvec_y value).run s = .ok () s') :
     ValidTvec s' := by
-  unfold set_mtvec_y legalize_tvec_y at hrun
-  simp only [bind_assoc] at hrun
-  sail_step hrun => old, s1, h1; obtain ⟨_, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-  sail_step hrun => v', s2, h2
-  obtain ⟨hs2, ⟨_, _, _, _, _, hcan_v', _⟩, _⟩ := pureSail_convertInvalidAddrCap value s v' s2 h2
-  rw [hs2] at hrun
-  sail_step hrun => cm, s3, h3
-  have hbm_cm := (pureSail_setCapAddrChecked_bounds_ok v' (legalize_tvec (Mk_Mtvec old.address) v'.address) false s cm s3 h3).2.1
-  obtain ⟨hs3, ⟨_, _, _, hseal_cm, hcan_cm⟩, _⟩ :=
-    pureSail_setCapAddrChecked v' (legalize_tvec (Mk_Mtvec old.address) v'.address) false s cm s3 h3
-  rw [hs3] at hrun
-  sail_step hrun => t', s4, h4
-  have hvt' : ValidTvecCap t' :=
-    tvec_y_vector_range_check_validTvecCap cm t' s s4 (hseal_cm rfl)
-      (fun ht => E_nonneg_of_bounds_canon (hbm_cm ht) (hcan_cm (hcan_v' hcan))) h4
-  have hs4 : s4 = s := stateEq_tvec_y_vector_range_check cm s t' s4 h4
-  rw [hs4] at hrun
-  rw [writeReg_ok_elim hrun]
-  refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-  · simp only [Std.ExtDHashMap.get?_insert_self, Option.some.injEq] at hv
-    exact hv ▸ hvt'
-  · have hne : (Register.mtvec_y == Register.stvec_y) = false := rfl
-    rw [Std.ExtDHashMap.get?_insert] at hv
-    simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hv
-    exact hvt.stvec v hv
+  unfold set_mtvec_y at hrun
+  exact set_xtvec_y_preserves_validTvec true value s s' hcan hvt (by simpa only [↓reduceIte] using hrun)
 
 theorem set_stvec_y_preserves_validTvec (value : Capability) (s s' : State)
     (hcan : CapCanonical value) (hvt : ValidTvec s) (hrun : (set_stvec_y value).run s = .ok () s') :
     ValidTvec s' := by
-  unfold set_stvec_y legalize_tvec_y at hrun
-  simp only [bind_assoc] at hrun
-  sail_step hrun => old, s1, h1; obtain ⟨_, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-  sail_step hrun => v', s2, h2
-  obtain ⟨hs2, ⟨_, _, _, _, _, hcan_v', _⟩, _⟩ := pureSail_convertInvalidAddrCap value s v' s2 h2
-  rw [hs2] at hrun
-  sail_step hrun => cm, s3, h3
-  have hbm_cm := (pureSail_setCapAddrChecked_bounds_ok v' (legalize_tvec (Mk_Mtvec old.address) v'.address) false s cm s3 h3).2.1
-  obtain ⟨hs3, ⟨_, _, _, hseal_cm, hcan_cm⟩, _⟩ :=
-    pureSail_setCapAddrChecked v' (legalize_tvec (Mk_Mtvec old.address) v'.address) false s cm s3 h3
-  rw [hs3] at hrun
-  sail_step hrun => t', s4, h4
-  have hvt' : ValidTvecCap t' :=
-    tvec_y_vector_range_check_validTvecCap cm t' s s4 (hseal_cm rfl)
-      (fun ht => E_nonneg_of_bounds_canon (hbm_cm ht) (hcan_cm (hcan_v' hcan))) h4
-  have hs4 : s4 = s := stateEq_tvec_y_vector_range_check cm s t' s4 h4
-  rw [hs4] at hrun
-  rw [writeReg_ok_elim hrun]
-  refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-  · have hne : (Register.stvec_y == Register.mtvec_y) = false := rfl
-    rw [Std.ExtDHashMap.get?_insert] at hv
-    simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hv
-    exact hvt.mtvec v hv
-  · simp only [Std.ExtDHashMap.get?_insert_self, Option.some.injEq] at hv
-    exact hv ▸ hvt'
+  unfold set_stvec_y at hrun
+  exact set_xtvec_y_preserves_validTvec false value s s' hcan hvt (by simpa only [Bool.false_eq_true, ↓reduceIte] using hrun)
 
 theorem set_mtvec_preserves_validTvec (value : BitVec 64) (s s' : State)
     (hcan : StateCanonical s) (hvt : ValidTvec s) (hrun : (set_mtvec value).run s = .ok () s') :
     ValidTvec s' := by
   unfold set_mtvec at hrun
-  sail_step hrun => old1, s1, h1; obtain ⟨_, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-  simp only [pure_bind] at hrun
-  sail_step hrun => old2, s2, h2; obtain ⟨hget2, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => cm, s3, h3
-  obtain ⟨hs3, hbm_cm, hcan_cm, hseal_cm⟩ := setCapCSRAddr_props old2 _ s cm s3 (hcan Register.mtvec_y old2 hget2) h3
-  rw [hs3] at hrun
-  sail_step hrun => t', s4, h4
-  have hvt' : ValidTvecCap t' :=
-    tvec_y_vector_range_check_validTvecCap cm t' s s4 hseal_cm
-      (fun ht => E_nonneg_of_bounds_canon (hbm_cm ht) hcan_cm) h4
-  have hs4 : s4 = s := stateEq_tvec_y_vector_range_check cm s t' s4 h4
-  rw [hs4] at hrun
-  rw [writeReg_ok_elim hrun]
-  refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-  · simp only [Std.ExtDHashMap.get?_insert_self, Option.some.injEq] at hv
-    exact hv ▸ hvt'
-  · have hne : (Register.mtvec_y == Register.stvec_y) = false := rfl
-    rw [Std.ExtDHashMap.get?_insert] at hv
-    simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hv
-    exact hvt.stvec v hv
+  exact set_xtvec_preserves_validTvec true value s s' hcan hvt (by simpa only [↓reduceIte, pure_bind] using hrun)
 
 theorem set_stvec_preserves_validTvec (value : BitVec 64) (s s' : State)
     (hcan : StateCanonical s) (hvt : ValidTvec s) (hrun : (set_stvec value).run s = .ok () s') :
     ValidTvec s' := by
   unfold set_stvec at hrun
-  sail_step hrun => old1, s1, h1; obtain ⟨_, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-  simp only [pure_bind] at hrun
-  sail_step hrun => old2, s2, h2; obtain ⟨hget2, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => cm, s3, h3
-  obtain ⟨hs3, hbm_cm, hcan_cm, hseal_cm⟩ := setCapCSRAddr_props old2 _ s cm s3 (hcan Register.stvec_y old2 hget2) h3
-  rw [hs3] at hrun
-  sail_step hrun => t', s4, h4
-  have hvt' : ValidTvecCap t' :=
-    tvec_y_vector_range_check_validTvecCap cm t' s s4 hseal_cm
-      (fun ht => E_nonneg_of_bounds_canon (hbm_cm ht) hcan_cm) h4
-  have hs4 : s4 = s := stateEq_tvec_y_vector_range_check cm s t' s4 h4
-  rw [hs4] at hrun
-  rw [writeReg_ok_elim hrun]
-  refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-  · have hne : (Register.stvec_y == Register.mtvec_y) = false := rfl
-    rw [Std.ExtDHashMap.get?_insert] at hv
-    simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hv
-    exact hvt.mtvec v hv
-  · simp only [Std.ExtDHashMap.get?_insert_self, Option.some.injEq] at hv
-    exact hv ▸ hvt'
+  exact set_xtvec_preserves_validTvec false value s s' hcan hvt (by simpa only [Bool.false_eq_true, ↓reduceIte, pure_bind] using hrun)
 
 /-- **`prepare_trap_vector` Authority Monotonicity from `ValidTvec`**:
     For ANY privilege `p` and ANY valid `cause` (any exception, or any interrupt with
@@ -1729,7 +1579,7 @@ theorem prepare_trap_vector_bounded_of_validTvec_strict (strictAuth : StrictAuth
         intro _
         obtain ⟨b, t, hb⟩ : ∃ b t, capBounds tvec = some (b, t) := by
           have hm : capIsMalformed tvec = false := hwf_t ht
-          have hE := E_nonneg_of_wf_canon ht hwf_t hcan_tvec
+          have hE := E_nonneg_of_bounds_canon (capIsMalformed_false_parts' hm).1 hcan_tvec
           have hge0_b : (tvec.E ≥b 0) = true := decide_eq_true hE
           unfold capBounds getCapBounds getCapBoundsBits
           simp only [capBoundsCheckMalformed_eq_false_of_capIsMalformed_false hm, Bool.false_eq_true, ↓reduceIte, hge0_b, sail_assert, PreSail.sail_assert,
@@ -1774,5 +1624,36 @@ theorem prepare_trap_vector_bounded_of_validTvec (Auth : AuthoritySet)
     (hrun : (prepare_trap_vector p cause).run s = .ok addr s') :
     AllCapsBoundedCanon Auth s' ∧ ValidTvec s' :=
   prepare_trap_vector_bounded_of_validTvec_strict Auth.toStrict p cause hcause s addr s' hinv hvt hrun
+
+/-- Relational characterization of a succeeding `tick_pc ()` step. -/
+theorem tick_pc_ok_elim {s s' : State} {u : Unit}
+    (hrun : (tick_pc ()).run s = .ok u s') :
+    ∃ npcc npc pcc',
+      s.regs.get? Register.nextPCC = some npcc ∧
+      s.regs.get? Register.nextPC = some npc ∧
+      (setCapAddrChecked npcc npc false).run s = .ok pcc' s ∧
+      s' = { s with regs := (s.regs.insert Register.PCC pcc').insert Register.PC npc } := by
+  unfold tick_pc at hrun
+  sail_step hrun => npcc, s1, h1
+  obtain ⟨hget_npcc, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
+  sail_step hrun => npc, s2, h2
+  obtain ⟨hget_npc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
+  sail_step hrun => pcc', s3, h3
+  have ⟨hs3, _, _⟩ := pureSail_setCapAddrChecked npcc npc false s pcc' s3 h3
+  rw [hs3] at hrun h3
+  sail_step hrun => _, s4, h4
+  rw [writeReg_ok_elim h4] at hrun
+  sail_step hrun => npc2, s5, h5
+  obtain ⟨hget_npc2, hs5⟩ := readReg_ok_elim h5; rw [hs5] at hrun
+  have hnpc_eq : npc2 = npc := by
+    have hne : (Register.PCC == Register.nextPC) = false := rfl
+    simp only [Std.ExtDHashMap.get?_insert, hne, Bool.false_eq_true, ↓reduceDIte] at hget_npc2
+    rw [hget_npc] at hget_npc2; cases hget_npc2; rfl
+  rw [hnpc_eq] at hrun
+  sail_step hrun => _, s6, h6
+  rw [writeReg_ok_elim h6] at hrun
+  sail_step hrun => _, s7, h7
+  obtain ⟨_, hs7⟩ := readReg_ok_elim h7; rw [hs7] at hrun
+  exact ⟨npcc, npc, pcc', hget_npcc, hget_npc, h3, (pure_ok_iff.mp hrun).2.symm⟩
 
 end CheriProofs

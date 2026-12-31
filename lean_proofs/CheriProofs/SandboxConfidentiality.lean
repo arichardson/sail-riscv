@@ -591,6 +591,34 @@ private theorem load_tail_replay (rd : regidx) (v auth_val res_cap : Capability)
   rw [esm_bind_ok ((pureSail_legalizeLoadedPermissions _ auth_val).transfer hleg s2)]
   rw [esm_bind_ok hwy2]; rfl
 
+private theorem load_cap_mem_read_ni {R : VmemRegions} {vc : VmemContract R}
+    {SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
+    (ctx : ConfCtx vc SecretPAddr Auth) (rs1 : regidx) {off : BitVec 64}
+    (aq rl resv : Bool) (auth_val : Capability) (va : BitVec 64)
+    {acc acc_mem : AccessType ext_access_type}
+    (pa : physaddr) (pbmt : PBMT) (ptw : ext_ptw)
+    (s1 s_tr s_tr2 : State)
+    (mr : Result Capability ExceptionType) (s_mr : State)
+    (hinv : CoreSandboxInv Auth vc s0 s1)
+    (hga : (get_cheri_mode_cap_addr rs1 off).run s1 = .ok (auth_val, Virtaddr va) s1)
+    (hauth_m : CapMemAuthorised auth_val va Cap_Read)
+    (halign : is_aligned_vaddr (Virtaddr va) Functions.cap_size.toNat = true)
+    (htr : (translateAddr (Virtaddr va) acc).run s1 = .ok (.Ok (pa, pbmt, ptw)) s_tr)
+    (hlow_tr : LowEq SecretPAddr s_tr s_tr2)
+    (hmr : (mem_read_cap acc_mem pa pbmt aq rl resv).run s_tr = .ok mr s_mr) :
+    s_mr = s_tr ∧ (mem_read_cap acc_mem pa pbmt aq rl resv).run s_tr2 = .ok mr s_tr2 := by
+  have hauth_s1 := ((UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s1 ctx.sandbox.tagRam).get_cheri_mode_cap_addr
+    rs1 _ s1 (auth_val, Virtaddr va) s1 hinv.toFullUnprivSelf hga).2.1
+  have hva_in : ∀ k < 16, R.sandboxVAddr (BitVec.ofNat 64 (va.toNat + k)) :=
+    fun k hk => ctx.readFetchBound.1 auth_val _ hauth_s1
+      (capMemAuthorised_read_bytes auth_val va Cap_Read (Or.inl rfl) hauth_m k (by simpa [show Functions.cap_size.toNat = 16 by decide] using hk))
+  obtain ⟨hnowrap, hin⟩ := vc.translate_subpage va 16 _ (bits_of_physaddr pa) pbmt ptw s1 s_tr
+    hinv.vmem (by decide) (subpage_of_aligned_16 halign) hva_in (by cases pa; exact htr)
+  have hout : ∀ k < Functions.cap_size.toNat, ¬ SecretPAddr (BitVec.ofNat 64 ((bits_of_physaddr pa).toNat + k)) :=
+    fun k hk => ctx.disjoint _ (hin k (by simpa [show Functions.cap_size.toNat = 16 by decide] using hk))
+  exact ctx.nonCheriNi.mem_read_cap_ni acc_mem pa pbmt aq rl resv
+    (by simpa [show Functions.cap_size.toNat = 16 by decide] using hnowrap) hout s_tr s_tr2 mr s_mr hlow_tr hmr
+
 private theorem execute_LoadCapImm_nonInterf {R : VmemRegions} {vc : VmemContract R}
     {SecretPAddr : BitVec 64 → Prop} {Auth : AuthoritySet} {s0 : State}
     (ctx : ConfCtx vc SecretPAddr Auth) (rd rs1 : regidx) (imm : BitVec 12) :
@@ -617,18 +645,9 @@ private theorem execute_LoadCapImm_nonInterf {R : VmemRegions} {vc : VmemContrac
     | Ok t =>
       rcases t with ⟨pa, pbmt, ptw⟩
       rcases vaddr with ⟨va⟩
-      have hauth_s1 := ((UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s1 htag).get_cheri_mode_cap_addr
-        rs1 _ s1 (auth_val, Virtaddr va) s1 hinv.toFullUnprivSelf hga).2.1
-      have hva_in : ∀ k < 16, R.sandboxVAddr (BitVec.ofNat 64 (va.toNat + k)) :=
-        fun k hk => ctx.readFetchBound.1 auth_val _ hauth_s1
-          (capMemAuthorised_read_bytes auth_val va Cap_Read (Or.inl rfl) hauth_m k (by simpa [show Functions.cap_size.toNat = 16 by decide] using hk))
-      obtain ⟨hnowrap, hin⟩ := vc.translate_subpage va 16 _ (bits_of_physaddr pa) pbmt ptw s1 s_tr
-        hinv.vmem (by decide) (subpage_of_aligned_16 halign) hva_in (by cases pa; exact htr)
-      have hout : ∀ k < Functions.cap_size.toNat, ¬ SecretPAddr (BitVec.ofNat 64 ((bits_of_physaddr pa).toNat + k)) :=
-        fun k hk => ctx.disjoint _ (hin k (by simpa [show Functions.cap_size.toNat = 16 by decide] using hk))
       obtain ⟨mr, s_mr, hmr, hmr_rest⟩ := hrest
-      obtain ⟨hs_mr, hmr2⟩ := ctx.nonCheriNi.mem_read_cap_ni _ pa pbmt false false false
-        (by simpa [show Functions.cap_size.toNat = 16 by decide] using hnowrap) hout s_tr s_tr2 mr s_mr hlow_tr hmr
+      obtain ⟨hs_mr, hmr2⟩ := load_cap_mem_read_ni ctx rs1 false false false auth_val va pa pbmt ptw
+        s1 s_tr s_tr2 mr s_mr hinv hga hauth_m halign htr hlow_tr hmr
       subst s_mr
       rw [esm_bind_ok (by simpa using hmr2)]
       cases mr with
@@ -666,18 +685,9 @@ private theorem execute_LoadResCap_nonInterf {R : VmemRegions} {vc : VmemContrac
     | Ok t =>
       rcases t with ⟨pa, pbmt, ptw⟩
       rcases vaddr with ⟨va⟩
-      have hauth_s1 := ((UnprivCapInv.fullUnprivOn R.sandboxPAddr Auth s1 htag).get_cheri_mode_cap_addr
-        rs1 _ s1 (auth_val, Virtaddr va) s1 hinv.toFullUnprivSelf hga).2.1
-      have hva_in : ∀ k < 16, R.sandboxVAddr (BitVec.ofNat 64 (va.toNat + k)) :=
-        fun k hk => ctx.readFetchBound.1 auth_val _ hauth_s1
-          (capMemAuthorised_read_bytes auth_val va Cap_Read (Or.inl rfl) hauth_m k (by simpa [show Functions.cap_size.toNat = 16 by decide] using hk))
-      obtain ⟨hnowrap, hin⟩ := vc.translate_subpage va 16 _ (bits_of_physaddr pa) pbmt ptw s1 s_tr
-        hinv.vmem (by decide) (subpage_of_aligned_16 halign) hva_in (by cases pa; exact htr)
-      have hout : ∀ k < Functions.cap_size.toNat, ¬ SecretPAddr (BitVec.ofNat 64 ((bits_of_physaddr pa).toNat + k)) :=
-        fun k hk => ctx.disjoint _ (hin k (by simpa [show Functions.cap_size.toNat = 16 by decide] using hk))
       obtain ⟨mr, s_mr, hmr, hmr_rest⟩ := hrest
-      obtain ⟨hs_mr, hmr2⟩ := ctx.nonCheriNi.mem_read_cap_ni _ pa pbmt aq (aq && rl) true
-        (by simpa [show Functions.cap_size.toNat = 16 by decide] using hnowrap) hout s_tr s_tr2 mr s_mr hlow_tr hmr
+      obtain ⟨hs_mr, hmr2⟩ := load_cap_mem_read_ni ctx rs1 aq (aq && rl) true auth_val va pa pbmt ptw
+        s1 s_tr s_tr2 mr s_mr hinv hga hauth_m halign htr hlow_tr hmr
       subst s_mr; rw [esm_bind_ok hmr2]
       cases mr with
       | Err e => rcases hmr_rest with ⟨rfl, rfl⟩; exact ⟨s_tr2, rfl, hlow_tr⟩

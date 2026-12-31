@@ -132,11 +132,11 @@ private def UnprivCapInv.ramGlobalOn (SharedPAddr : BitVec 64 → Prop)
   writeNextPCC {c} _ := writeReg_preserves_ramGlobalOn SharedPAddr htag Register.nextPCC c
 
 private theorem mem_read_cap_preserves_ramGlobalOn (SharedPAddr : BitVec 64 → Prop)
-    (htag : TagRamContract) (typ : AccessType ext_access_type)
+    (htag : TagRamContract) (hplat : PlatformExterns) (typ : AccessType ext_access_type)
     (paddr : physaddr) (pbmt : PBMT) (aq rl res : Bool) :
     PreservesInv (RamGlobalOn SharedPAddr) (mem_read_cap typ paddr pbmt aq rl res) := by
   have hpred := mem_read_cap_pred (R := RamGlobalOn SharedPAddr) (P := fun _ => True)
-    (fun _ _ => trivial) htag typ paddr pbmt aq rl res
+    (fun _ _ => trivial) htag hplat typ paddr pbmt aq rl res
   intro s r s' hram hrun
   exact ⟨(hpred s r s' ⟨hram, fun _ _ _ _ _ _ _ => trivial⟩ hrun).1.1, trivial⟩
 
@@ -174,7 +174,7 @@ private theorem execute_LoadCapImm_ramGlobalOn (SharedPAddr : BitVec 64 → Prop
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok t =>
-      refine PreservesInv.bind (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag _ t.1 t.2.1 false false false) fun mr _ => ?_
+      refine PreservesInv.bind (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag hplat _ t.1 t.2.1 false false false) fun mr _ => ?_
       dsimp only
       cases mr with
       | Err _ => exact PreservesInv.pure trivial
@@ -218,7 +218,7 @@ private theorem execute_LoadResCap_ramGlobalOn (SharedPAddr : BitVec 64 → Prop
     cases tr with
     | Err _ => exact PreservesInv.pure trivial
     | Ok t =>
-      refine PreservesInv.bind (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag _ t.1 t.2.1 aq (aq && rl) true) fun mr _ => ?_
+      refine PreservesInv.bind (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag hplat _ t.1 t.2.1 aq (aq && rl) true) fun mr _ => ?_
       dsimp only
       cases mr with
       | Err _ => exact PreservesInv.pure trivial
@@ -356,7 +356,7 @@ private theorem execute_AMOSwapCap_local_non_leakage
       rcases t with ⟨pa, pbmt, ext_ptw⟩
       rcases hrest with ⟨_, _, _, hs'⟩ | ⟨_, mr, s_mr, hmr, hmr_rest⟩
       · exact hs' ▸ hram_tr
-      · have hram_mr := (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag acc pa pbmt aq (aq && rl) false s_tr mr s_mr hram_tr hmr).1
+      · have hram_mr := (mem_read_cap_preserves_ramGlobalOn SharedPAddr htag hplat acc pa pbmt aq (aq && rl) false s_tr mr s_mr hram_tr hmr).1
         cases mr with
         | Err _ => exact hmr_rest.2 ▸ hram_mr
         | Ok v =>
@@ -375,107 +375,10 @@ private theorem execute_AMOSwapCap_local_non_leakage
 
 /-! ### 4. O(1) Dispatcher for All 377 Non-Store, Non-Privileged Instructions -/
 
-section RamGlobalDispatch
-
-open Lean Meta Elab Tactic
-
-private inductive RamGlobalArgKind
-  | capOnly
-  | clearG
-  | bounds
-  | unseal
-  | ramGlobal
-  deriving BEq
-
-private def cheriRegOnlyTable : Std.HashMap Name (Name × RamGlobalArgKind) :=
-  Std.HashMap.ofList [
-    (``LeanRV64D.Functions.execute_YHIW, (``execute_YHIW_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YMV, (``execute_YMV_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_C_YMV, (``execute_C_YMV_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YADDRW, (``execute_YADDRW_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YADDI, (``execute_YADDI_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_C_ADDI4SPN_capmode, (``execute_C_ADDI4SPN_capmode_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_C_ADDI16SP_capmode, (``execute_C_ADDI16SP_capmode_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YADD, (``execute_YADD_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_ZBA_Y_RTYPE, (``execute_ZBA_Y_RTYPE_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_ZBA_Y_RTYPEUW, (``execute_ZBA_Y_RTYPEUW_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YSEALE, (``execute_YSEALE_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YBLD, (``execute_YBLD_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YUNSEALS, (``execute_YUNSEALS_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YMODEW, (``execute_YMODEW_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YMODESW, (``execute_YMODESW_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_YPERMC, (``execute_YPERMC_inv, .clearG)),
-    (``LeanRV64D.Functions.execute_YBNDSWI, (``execute_YBNDSWI_inv, .bounds)),
-    (``LeanRV64D.Functions.execute_YBNDSW, (``execute_YBNDSW_inv, .bounds)),
-    (``LeanRV64D.Functions.execute_YBNDSRW, (``execute_YBNDSRW_inv, .bounds)),
-    (``LeanRV64D.Functions.execute_AUIPC_capmode, (``execute_AUIPC_capmode_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_JAL_capmode, (``execute_JAL_capmode_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_C_JAL_capmode, (``execute_C_JAL_capmode_inv, .capOnly)),
-    (``LeanRV64D.Functions.execute_JALR_capmode, (``execute_JALR_capmode_inv, .unseal)),
-    (``LeanRV64D.Functions.execute_C_JR_capmode, (``execute_C_JR_capmode_inv, .unseal)),
-    (``LeanRV64D.Functions.execute_C_JALR_capmode, (``execute_C_JALR_capmode_inv, .unseal)),
-    (``LeanRV64D.Functions.execute_LoadCapImm, (``execute_LoadCapImm_ramGlobalOn, .ramGlobal)),
-    (``LeanRV64D.Functions.execute_LoadResCap, (``execute_LoadResCap_ramGlobalOn, .ramGlobal)),
-    (``LeanRV64D.Functions.execute_C_LYSP, (``execute_C_LYSP_ramGlobalOn, .ramGlobal)),
-    (``LeanRV64D.Functions.execute_C_LY, (``execute_C_LY_ramGlobalOn, .ramGlobal))
-  ]
-
-private theorem ramGlobalOn_bounds_closed (SharedPAddr : BitVec 64 → Prop) (htag : TagRamContract) :
-    BoundsNarrowingClosed (UnprivCapInv.ramGlobalOn SharedPAddr htag) :=
-  fun _ _ _ _ _ _ _ _ _ _ _ => trivial
-
-private theorem ramGlobalOn_unseal_closed (SharedPAddr : BitVec 64 → Prop) (htag : TagRamContract) :
-    ∀ c, (UnprivCapInv.ramGlobalOn SharedPAddr htag).cap c →
-      (UnprivCapInv.ramGlobalOn SharedPAddr htag).cap (unsealCap c) :=
-  fun _ _ => trivial
-
-private theorem ramGlobalOn_clearG (SharedPAddr : BitVec 64 → Prop) (htag : TagRamContract) :
-    ClosedUnderClearGlobal (UnprivCapInv.ramGlobalOn SharedPAddr htag) :=
-  fun _ _ _ _ => trivial
-
-elab "dispatch_ram_global_o1 " uTerm:term ", " shTerm:term : tactic => do
-  let goal ← getMainGoal
-  goal.withContext do
-    let target ← instantiateMVars (← goal.getType)
-    let target := target.consumeMData
-    let tFn := target.getAppFn
-    let tArgs := target.getAppArgs
-    if !tFn.isConstOf ``PreservesInv || tArgs.size < 4 then return
-    let invExpr := tArgs[0]!.consumeMData
-    let retTy := tArgs[1]!
-    let mExpr := tArgs[2]!.consumeMData
-    let postExpr := tArgs[3]!
-    let mFn := mExpr.getAppFn
-    let mArgs := mExpr.getAppArgs
-    if mFn.isConstOf ``Pure.pure || mFn.isConstOf ``EStateM.pure then
-      let valExpr := mArgs[mArgs.size - 1]!
-      let prf ← mkAppOptM ``PreservesInv.pure #[some invExpr, some retTy, some valExpr, some postExpr, some (mkConst ``True.intro)]
-      goal.assign prf
-      return
-    let env ← getEnv
-    let some c := mFn.constName? | return
-    if let some thmName := (NonCapAuto.nonCapExt.getState env)[c]? then
-      let (htag, hplat) ← NonCapAuto.findContextHypotheses
-      let ncPrf ← mkAppM thmName (#[htag, hplat] ++ mArgs)
-      let shExpr ← Term.elabTerm shTerm none
-      let prf ← mkAppM ``NonCapRel.toPreservesRamGlobalOn #[shExpr, ncPrf]
-      goal.assign prf
-      return
-    if let some (thmName, kind) := cheriRegOnlyTable[c]? then
-      let uExpr ← Term.elabTerm uTerm none
-      let (htag, hplat) ← NonCapAuto.findContextHypotheses
-      let shExpr ← Term.elabTerm shTerm none
-      let leadArgs ← match kind with
-        | .capOnly => pure #[uExpr]
-        | .bounds => pure #[uExpr, ← mkAppM ``ramGlobalOn_bounds_closed #[shExpr, htag]]
-        | .clearG => pure #[uExpr, ← mkAppM ``ramGlobalOn_clearG #[shExpr, htag]]
-        | .ramGlobal => pure #[shExpr, htag, hplat]
-        | .unseal => pure #[uExpr, ← mkAppM ``ramGlobalOn_unseal_closed #[shExpr, htag]]
-      let prf ← mkAppM thmName (leadArgs ++ mArgs)
-      goal.assign prf
-      return
-
-end RamGlobalDispatch
+theorem nonCapRel_toPreservesRamGlobalOn_rev {α : Type} {m : SailM α}
+    (h : NonCapRel m) (SharedPAddr : BitVec 64 → Prop) :
+    PreservesInv (RamGlobalOn SharedPAddr) m :=
+  h.toPreservesRamCapsPredOn
 
 /-- Capability-store instruction predicate (the 5 instructions that call `mem_write_cap`). -/
 def isCapStoreInstr : instruction → Bool
@@ -496,12 +399,19 @@ theorem execute_all_non_capstore_ramGlobalOn
     (hNotPriv : isPrivInstr instr = false)
     (hNotCapStore : isCapStoreInstr instr = false) :
     PreservesInv (RamGlobalOn SharedPAddr) (execute instr) := by
+  let ctx : UnprivNoStoreCtx (UnprivCapInv.ramGlobalOn SharedPAddr htag) :=
+    ⟨fun _ _ _ _ => trivial, fun _ _ _ _ _ _ _ _ _ _ _ => trivial, fun _ _ => trivial⟩
   cases instr <;> (rename_i sub; cases sub)
   all_goals dsimp only [LeanRV64D.Functions.execute]
-  all_goals dispatch_ram_global_o1 (UnprivCapInv.ramGlobalOn SharedPAddr htag), SharedPAddr
+  all_goals dispatch_execute_no_capstore_o1_with
+    (UnprivCapInv.ramGlobalOn SharedPAddr htag), ctx, CheriProofs.nonCapRel_toPreservesRamGlobalOn_rev
   all_goals first
     | exact Bool.noConfusion hNotPriv
     | exact Bool.noConfusion hNotCapStore
+    | with_reducible exact execute_LoadCapImm_ramGlobalOn SharedPAddr htag hplat _ _ _
+    | with_reducible exact execute_LoadResCap_ramGlobalOn SharedPAddr htag hplat _ _ _ _
+    | with_reducible exact execute_C_LYSP_ramGlobalOn SharedPAddr htag hplat _ _
+    | with_reducible exact execute_C_LY_ramGlobalOn SharedPAddr htag hplat _ _ _
 
 /-! ### 5. Privileged Instructions (`MRET`, `SRET`, `CSRReg`, `CSRImm`) Preserve `RamGlobalOn` -/
 
@@ -805,29 +715,34 @@ theorem execute_all_preserves_ramGlobalOn
       | _ => simp [isCapStoreInstr] at hcs
 
 /-- **Full-ISA Single-Step Local-Capability Non-Leakage (ALL 386 Instructions)**:
-    Starting from a compartment state satisfying `FullUnprivInv Auth s0 s`, `TransInv s`,
+    Starting from a machine state satisfying `FullCapStateInv Auth s`, `TransInv s`,
     and `RamGlobalOn SharedPAddr s` (every tagged slot in `SharedPAddr` is global) with
-    `AuthHasNoASR Auth`, `AuthHasNoSLOn Auth SharedVAddr`, and
+    `AuthHasNoSLOn Auth SharedVAddr` and
     `SharedAddrTranslation TransInv SharedVAddr SharedPAddr`,
-    EVERY instruction `instr : LeanRV64D.instruction` preserves BOTH `FullUnprivInv Auth s0`
+    EVERY instruction `instr : LeanRV64D.instruction` preserves BOTH `FullCapStateInv Auth`
     and `RamGlobalOn SharedPAddr` — no local capability (`g = 0#1`) can ever be stored
     with its tag set into `SharedPAddr`. -/
 theorem execute_all_local_cap_non_leakage
-    (Auth : AuthoritySet) (s0 : State) (TransInv : State → Prop)
+    (Auth : AuthoritySet) (TransInv : State → Prop)
     (SharedVAddr SharedPAddr : BitVec 64 → Prop)
     (htag : TagRamContract) (hplat : PlatformExterns)
-    (hno_asr : AuthHasNoASR Auth)
     (hUnsealClosed : ∀ c, Auth.holds c → Auth.holds (unsealCap c))
     (hnoSL : AuthHasNoSLOn Auth SharedVAddr)
     (htrans : SharedAddrTranslation TransInv SharedVAddr SharedPAddr)
     (instr : instruction) (s : State) (res : ExecutionResult) (s' : State)
-    (htidc : ReadableTidcBounded Auth s)
-    (hfull : FullUnprivInv Auth s0 s) (hpcc_tag : PccTagged s)
+    (hfull : FullCapStateInv Auth s)
     (htrans_s : TransInv s)
     (hram : RamGlobalOn SharedPAddr s)
     (hrun : (execute instr).run s = .ok res s') :
-    FullUnprivInv Auth s0 s' ∧ RamGlobalOn SharedPAddr s' :=
-  ⟨execute_all_unpriv_monotonicity Auth s0 htag hplat hno_asr hUnsealClosed instr s res s' htidc hfull hpcc_tag hrun,
-   execute_all_preserves_ramGlobalOn Auth s0 TransInv SharedVAddr SharedPAddr htag hplat hnoSL htrans instr s res s' hfull.unpriv htrans_s hram hrun⟩
+    FullCapStateInv Auth s' ∧ RamGlobalOn SharedPAddr s' := by
+  have hunpriv : UnprivInv Auth s s :=
+    ⟨fun r v hget => by
+       have h := hfull.regsBounded r v hget
+       cases r <;> first | exact ⟨h, hfull.pccUnsealed v hget⟩ | exact Auth.wellFormed _ h | exact h,
+     hfull.canonical,
+     fun _ _ => rfl,
+     ⟨rfl, rfl, rfl⟩⟩
+  exact ⟨(execute_all_monotonicity Auth htag hplat hUnsealClosed instr s res s' hfull hrun).1,
+         execute_all_preserves_ramGlobalOn Auth s TransInv SharedVAddr SharedPAddr htag hplat hnoSL htrans instr s res s' hunpriv htrans_s hram hrun⟩
 
 end CheriProofs

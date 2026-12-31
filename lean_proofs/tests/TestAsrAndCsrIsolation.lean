@@ -134,7 +134,7 @@ theorem real_prepare_trap_vector_requires_mtvec_range_check :
   · obtain ⟨_, _, _, _, hb1, hb2, _, _⟩ := (hle rfl).2.2.2.1
     rw [hcb_c] at hb1; rw [hcb_m] at hb2; cases hb1; cases hb2; omega
 
-/-! ### 4. Tightness Witness — Dropping `PccTagged` Breaks `execute_all_unpriv_monotonicity` -/
+/-! ### 4. Tightness Witness — Dropping `PccTagged` Breaks Unprivileged `FullUnprivInv` Preservation -/
 
 private def untaggedPccState : State :=
   let regs : Std.ExtDHashMap Register RegisterType :=
@@ -152,7 +152,7 @@ private def untaggedPccState : State :=
     `PCC.tag`, relying on `ext_fetch_check_pc` rejecting untagged `PCC` during
     instruction fetch. This regression test proves BOTH halves on the same
     concrete state `s0 = untaggedPccState` (where `PCC = { root_cap with tag := false }`):
-    1. **Without `PccTagged s`, `execute_all_unpriv_monotonicity` is FALSE**:
+    1. **Without `PccTagged s`, unprivileged `FullUnprivInv` preservation is FALSE**:
        `pcc_access_system_regs ()` returns `true` even though `AuthHasNoASR Auth`
        holds (with empty `Auth`), so executing `CSRRW x0, mscratch, x0` directly
        through Sail's `execute` succeeds and overwrites `mscratch_y`, violating

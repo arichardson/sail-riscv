@@ -34,3 +34,4 @@ import CheriProofs.SealedCaps
 import CheriProofs.IntPtrSandboxing
 import CheriProofs.SandboxConfidentiality
 import CheriProofs.MutualDistrust
+import CheriProofs.CapEncodingRoundtrip

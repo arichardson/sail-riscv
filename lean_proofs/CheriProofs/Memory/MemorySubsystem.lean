@@ -88,7 +88,7 @@ theorem PreservesCapState.toPreservesInvOn {Region : BitVec 64 → Prop} {R : St
     {P : Capability → Prop} {α : Type} {m : SailM α}
     (hR : CapModeRegOnlyInv R) (hm : PreservesCapState m) :
     PreservesInv (fun s => R s ∧ RamCapsPredOn Region P s) m := fun s a s' ⟨hRs, hram⟩ hrun => by
-  obtain ⟨hcap, _, hmode, _, hmem, htags⟩ := hm s a s' hrun
+  obtain ⟨hcap, _, hmode, _, _, hmem, htags⟩ := hm s a s' hrun
   refine ⟨⟨hR s s' hcap hmode hRs, fun addr v o hreg halign hrt' hrb' => ?_⟩, trivial⟩
   have hrt := (htags _ true).mp hrt'
   have hrb := (readBytes_congr 16 addr.toNat s' s (fun i _ => by rw [hmem]) (v, o)).mp hrb'
@@ -477,7 +477,7 @@ private theorem phys_mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : Stat
       | _ => exact PreservesInv.pure trivial
 
 private theorem checked_mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : State → Prop} {P : Capability → Prop}
-    (hP_untagged : ∀ c, c.tag = false → P c) (htag : TagRamContract)
+    (hP_untagged : ∀ c, c.tag = false → P c) (htag : TagRamContract) (hplat : PlatformExterns)
     (typ : AccessType ext_access_type) (ep : Privilege) (pbmt : PBMT)
     (paddr : physaddr) (aq rl res : Bool)
     (hreg : Region (bits_of_physaddr paddr)) :
@@ -499,15 +499,15 @@ private theorem checked_mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : S
                 | .Ext_PhysAddr_OK () => phys_mem_read typ paddr 16 aq rl res true
                 | .Ext_PhysAddr_Error e => pure (Err e))
           (fun r => match r with | .Ok (v, tag) => P (bitsToCap tag v) | .Err _ => True) := by
-      refine PreservesInv.bind (stateEq_phys_access_check typ ep pbmt paddr 16 res).toPreservesInv fun pac _ => ?_
+      refine PreservesInv.bind (hplat.phys_access_check_stateEq typ ep pbmt paddr 16 res).toPreservesInv fun pac _ => ?_
       cases pac with
       | some _ => exact PreservesInv.pure trivial
       | none =>
-        refine PreservesInv.bind (stateEq_within_mmio_readable paddr 16).toPreservesInv fun mmio _ => ?_
+        refine PreservesInv.bind (hplat.within_mmio_readable_stateEq paddr 16).toPreservesInv fun mmio _ => ?_
         cases mmio with
         | true =>
           simp only [↓reduceIte]
-          refine PreservesInv.bind (stateEq_mmio_read typ paddr 16).toPreservesInv fun mr _ =>
+          refine PreservesInv.bind (hplat.mmio_read_stateEq typ paddr 16).toPreservesInv fun mr _ =>
             PreservesInv.pure ?_
           cases mr with
           | Err _ => trivial
@@ -524,7 +524,7 @@ private theorem checked_mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : S
     `mem_read_cap` at an address in `Region` preserves `R ∧ RamCapsPredOn Region P`
     and every `.Ok c` it returns is `bitsToCap tag v` satisfying `P c`. -/
 theorem mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : State → Prop} {P : Capability → Prop}
-    (hP_untagged : ∀ c, c.tag = false → P c) (htag : TagRamContract)
+    (hP_untagged : ∀ c, c.tag = false → P c) (htag : TagRamContract) (hplat : PlatformExterns)
     (typ : AccessType ext_access_type) (paddr : physaddr) (pbmt : PBMT) (aq rl res : Bool)
     (hreg : Region (bits_of_physaddr paddr)) :
     PreservesInv (fun s => R s ∧ RamCapsPredOn Region P s) (mem_read_cap typ paddr pbmt aq rl res)
@@ -541,7 +541,7 @@ theorem mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : State → Prop} {
     split
     · exact PreservesInv.pure trivial
     · cases aq <;> cases rl <;> cases res <;>
-        first | (intro _ _ _ _ h; cases h) | exact checked_mem_read_cap_predOn hP_untagged htag typ ep pbmt paddr _ _ _ hreg
+        first | (intro _ _ _ _ h; cases h) | exact checked_mem_read_cap_predOn hP_untagged htag hplat typ ep pbmt paddr _ _ _ hreg
   · cases r with
     | Err _ => exact PreservesInv.pure trivial
     | Ok p => exact PreservesInv.pure ⟨hr, p.2, p.1, rfl⟩
@@ -550,11 +550,11 @@ theorem mem_read_cap_predOn {Region : BitVec 64 → Prop} {R : State → Prop} {
     checks are proved `StateEq`), `mem_read_cap` preserves `R ∧ RamCapsPred P` and
     every `.Ok c` it returns is `bitsToCap tag v` satisfying `P c`. -/
 theorem mem_read_cap_pred {R : State → Prop} {P : Capability → Prop}
-    (hP_untagged : ∀ c, c.tag = false → P c) (htag : TagRamContract)
+    (hP_untagged : ∀ c, c.tag = false → P c) (htag : TagRamContract) (hplat : PlatformExterns)
     (typ : AccessType ext_access_type) (paddr : physaddr) (pbmt : PBMT) (aq rl res : Bool) :
     PreservesInv (fun s => R s ∧ RamCapsPred P s) (mem_read_cap typ paddr pbmt aq rl res)
       (fun r => match r with | .Ok c => P c ∧ ∃ t b, c = bitsToCap t b | .Err _ => True) :=
-  mem_read_cap_predOn (Region := fun _ => True) hP_untagged htag typ paddr pbmt aq rl res trivial
+  mem_read_cap_predOn (Region := fun _ => True) hP_untagged htag hplat typ paddr pbmt aq rl res trivial
 
 private theorem checked_mem_write_cap_predOn {Region : BitVec 64 → Prop} {R : State → Prop} {P : Capability → Prop}
     (hR_cap : CapModeRegOnlyInv R) (htag : TagRamContract) (hplat : PlatformExterns)
@@ -568,15 +568,15 @@ private theorem checked_mem_write_cap_predOn {Region : BitVec 64 → Prop} {R : 
   unfold checked_mem_write
   split
   · exact PreservesInv.pure trivial
-  · refine PreservesInv.bind (stateEq_phys_access_check typ ep pbmt paddr 16 con).toPreservesInv fun pac _ => ?_
+  · refine PreservesInv.bind (hplat.phys_access_check_stateEq typ ep pbmt paddr 16 con).toPreservesInv fun pac _ => ?_
     cases pac with
     | some _ => exact PreservesInv.pure trivial
     | none =>
-      refine PreservesInv.bind (stateEq_within_mmio_writable paddr 16).toPreservesInv fun mmio _ => ?_
+      refine PreservesInv.bind (hplat.within_mmio_writable_stateEq paddr 16).toPreservesInv fun mmio _ => ?_
       cases mmio with
       | true =>
         simp only [↓reduceIte]
-        exact (capState_mmio_write htag hplat paddr 16 data).toPreservesInvOn hR_cap
+        exact (hplat.mmio_write_capState paddr 16 data).toPreservesInvOn hR_cap
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         refine PreservesInv.bind (stateEq_write_kind_of_flags aq rl con).toPreservesInv fun wk _ => ?_
@@ -624,13 +624,13 @@ theorem mem_write_cap_pred {R : State → Prop} {P : Capability → Prop}
     PreservesInv (fun s => R s ∧ RamCapsPred P s) (mem_write_cap paddr pbmt cap aq rl con) :=
   mem_write_cap_predOn hR_cap htag hplat paddr pbmt cap aq rl con (fun _ _ => hcap_P)
 
-theorem mem_read_cap_fullWF (htag : TagRamContract)
+theorem mem_read_cap_fullWF (htag : TagRamContract) (hplat : PlatformExterns)
     (typ : AccessType ext_access_type) (paddr : physaddr) (pbmt : PBMT) (aq rl res : Bool) :
     PreservesInv FullWellFormed (mem_read_cap typ paddr pbmt aq rl res)
       (fun r => match r with | .Ok c => capWellFormed c | .Err _ => True) :=
   fun s r s' hwf hrun =>
     let ⟨⟨hs', hr'⟩, hq⟩ := mem_read_cap_pred (R := StateWellFormed) (fun _ => capWellFormed_of_tag_false)
-      htag typ paddr pbmt aq rl res s r s' ⟨hwf.state, hwf.ram⟩ hrun
+      htag hplat typ paddr pbmt aq rl res s r s' ⟨hwf.state, hwf.ram⟩ hrun
     ⟨⟨hs', hr'⟩, by cases r with | Ok _ => exact hq.1 | Err _ => exact trivial⟩
 
 theorem mem_write_cap_fullWF (htag : TagRamContract) (hplat : PlatformExterns)
@@ -681,7 +681,7 @@ def PreservesCapRegsAndRam {α : Type} (m : SailM α) : Prop :=
 
 theorem PreservesCapState.toPreservesCapRegsAndRam {α : Type} {m : SailM α}
     (h : PreservesCapState m) : PreservesCapRegsAndRam m := fun s a s' hrun => by
-  obtain ⟨hcap, hpc, hmode, _, hmem, htags⟩ := h s a s' hrun
+  obtain ⟨hcap, hpc, hmode, _, _, hmem, htags⟩ := h s a s' hrun
   refine ⟨hcap, hpc, hmode, fun addr v o _ hrt' hrb' => ?_⟩
   exact ⟨(htags _ true).mp hrt', (readBytes_congr 16 addr.toNat s' s (fun _ _ => by rw [hmem]) (v, o)).mp hrb'⟩
 
@@ -779,15 +779,15 @@ private theorem preservesCapRegsAndRam_write_pte
   refine PreservesCapRegsAndRam.bind ?_ fun _ => PreservesCapRegsAndRam.pure _
   unfold checked_mem_write
   refine PreservesCapRegsAndRam.ite (PreservesCapRegsAndRam.pure _) ?_
-  refine PreservesCapRegsAndRam.bind (stateEq_phys_access_check _ _ _ _ _ _).toPreservesCapRegsAndRam fun pac => ?_
+  refine PreservesCapRegsAndRam.bind (hplat.phys_access_check_stateEq _ _ _ _ _ _).toPreservesCapRegsAndRam fun pac => ?_
   cases pac with
   | some _ => exact PreservesCapRegsAndRam.pure _
   | none =>
-    refine PreservesCapRegsAndRam.bind (stateEq_within_mmio_writable paddr pte_size).toPreservesCapRegsAndRam fun mmio => ?_
+    refine PreservesCapRegsAndRam.bind (hplat.within_mmio_writable_stateEq paddr pte_size).toPreservesCapRegsAndRam fun mmio => ?_
     cases mmio with
     | true =>
       simp only [↓reduceIte]
-      exact (capState_mmio_write htag hplat paddr pte_size _).toPreservesCapRegsAndRam
+      exact (hplat.mmio_write_capState paddr pte_size _).toPreservesCapRegsAndRam
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte]
       refine PreservesCapRegsAndRam.bind (stateEq_write_kind_of_flags false false false).toPreservesCapRegsAndRam fun wk => ?_
@@ -797,21 +797,32 @@ private theorem preservesCapRegsAndRam_write_pte
       refine PreservesCapRegsAndRam.bind ?_ fun _ => PreservesCapRegsAndRam.pure _
       exact preservesCapRegsAndRam_write_ram_false htag wk paddr pte_size hw_bound _
 
-private theorem capState_write_TLB (htag : TagRamContract) (idx : Nat) (ent : TLB_Entry) :
-    PreservesCapState (write_TLB idx ent) := by
-  unfold write_TLB
-  exact PreservesCapState.bind (StateEq.readReg Register.tlb).toPreservesCapState fun _ =>
-    PreservesCapState.writeNonCapReg htag Register.tlb rfl _
+private theorem preservesCapRegsAndRam_writeReg_tlb (htag : TagRamContract) (v : RegisterType Register.tlb) :
+    PreservesCapRegsAndRam (LeanRV64D.writeReg Register.tlb v) := fun s _ s' hrun => by
+  rw [writeReg_ok_elim hrun]
+  refine ⟨fun r hr => ?_, by simp [Std.ExtDHashMap.get?_insert], ?_, ?_⟩
+  · have hne : (Register.tlb == r) = false := beq_false_of_ne fun h => by subst h; simp [isCapReg] at hr
+    dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp [hne]
+  · refine ⟨by simp [Std.ExtDHashMap.get?_insert], by simp [Std.ExtDHashMap.get?_insert], by simp [Std.ExtDHashMap.get?_insert]⟩
+  · intro addr val o _ hrt hrb
+    exact ⟨(htag.read_indep_regs_mem _ s _ s.mem true).mp hrt,
+      (readBytes_congr 16 addr.toNat { s with regs := s.regs.insert Register.tlb v } s (fun _ _ => rfl) (val, o)).mp hrb⟩
 
-private theorem capState_add_to_TLB (htag : TagRamContract) (sv_width : Nat)
+private theorem preservesCapRegsAndRam_write_TLB (htag : TagRamContract) (idx : Nat) (ent : TLB_Entry) :
+    PreservesCapRegsAndRam (write_TLB idx ent) := by
+  unfold write_TLB
+  exact PreservesCapRegsAndRam.bind (StateEq.readReg Register.tlb).toPreservesCapRegsAndRam fun _ =>
+    preservesCapRegsAndRam_writeReg_tlb htag _
+
+private theorem preservesCapRegsAndRam_add_to_TLB (htag : TagRamContract) (sv_width : Nat)
     (asid : BitVec 16) (vpn : BitVec (sv_width - 12))
     (ppn : BitVec (if (sv_width = 32 : Bool) then 22 else 44))
     (pte : BitVec (if (sv_width = 32 : Bool) then 32 else 64))
     (pteAddr : physaddr) (level : Nat) (global : Bool) :
-    PreservesCapState (add_to_TLB sv_width asid vpn ppn pte pteAddr level global) := by
+    PreservesCapRegsAndRam (add_to_TLB sv_width asid vpn ppn pte pteAddr level global) := by
   unfold add_to_TLB
-  exact PreservesCapState.bind (StateEq.readReg Register.tlb).toPreservesCapState fun _ =>
-    PreservesCapState.writeNonCapReg htag Register.tlb rfl _
+  exact PreservesCapRegsAndRam.bind (StateEq.readReg Register.tlb).toPreservesCapRegsAndRam fun _ =>
+    preservesCapRegsAndRam_writeReg_tlb htag _
 
 /-- **`update_pte` Preserves Capability Registers and Tagged RAM (BOTH Svade AND Svadu)**:
     Splits directly on `Functions.not plat_enable_dirty_update` WITHOUT unfolding
@@ -867,7 +878,7 @@ private theorem preservesCapRegsAndRam_translate_TLB_hit
       | none => exact PreservesCapRegsAndRam.pure _
       | some pte' =>
         exact PreservesCapRegsAndRam.bind
-          (capState_write_TLB htag idx (tlb_set_pte ent pte')).toPreservesCapRegsAndRam fun _ =>
+          (preservesCapRegsAndRam_write_TLB htag idx (tlb_set_pte ent pte')) fun _ =>
           PreservesCapRegsAndRam.pure _
 
 private theorem preservesCapRegsAndRam_translate_TLB_miss
@@ -878,7 +889,7 @@ private theorem preservesCapRegsAndRam_translate_TLB_miss
     PreservesCapRegsAndRam (translate_TLB_miss sv_width asid base_ppn vpn ac priv mxr do_sum ep) := by
   unfold translate_TLB_miss
   have hpw : (if (sv_width == 32) = true then 4 else 8) ≤ 2 ^ 64 - 16 := by split <;> omega
-  refine PreservesCapRegsAndRam.bind (stateEq_pt_walk sv_width vpn ac priv mxr do_sum base_ppn _ false ep).toPreservesCapRegsAndRam fun r => ?_
+  refine PreservesCapRegsAndRam.bind (stateEq_pt_walk hplat sv_width vpn ac priv mxr do_sum base_ppn _ false ep).toPreservesCapRegsAndRam fun r => ?_
   cases r with
   | Err _ => exact PreservesCapRegsAndRam.pure _
   | Ok p =>
@@ -894,7 +905,7 @@ private theorem preservesCapRegsAndRam_translate_TLB_miss
       | none => exact PreservesCapRegsAndRam.pure _
       | some pte' =>
         exact PreservesCapRegsAndRam.bind
-          (capState_add_to_TLB htag sv_width asid vpn ppn pte' pteAddr level global).toPreservesCapRegsAndRam fun _ =>
+          (preservesCapRegsAndRam_add_to_TLB htag sv_width asid vpn ppn pte' pteAddr level global) fun _ =>
           PreservesCapRegsAndRam.pure _
 
 /-- **`translateAddr` Preserves Capability Registers, Fetch State, and Tagged RAM
@@ -936,131 +947,6 @@ theorem translateAddr_preserves_fullWF (htag : TagRamContract) (hplat : Platform
     let ⟨⟨hs', hr'⟩, hq⟩ := (preservesCapRegsAndRam_translateAddr htag hplat vAddr ac).toPreservesInv
       capRegOnly_stateWellFormed.toCapMode s a s' ⟨hwf.state, hwf.ram⟩ hrun
     ⟨⟨hs', hr'⟩, hq⟩
-
-/-! ### 9. `TlbEq` for `mmio_write` -/
-
-private def TlbEqRel {α : Type} (m : SailM α) : Prop :=
-  ∀ s a s', m.run s = .ok a s' → TlbEq s s'
-
-private theorem TlbEqRel.ofStateEq {α : Type} {m : SailM α} (h : StateEq m) : TlbEqRel m :=
-  fun s a s' hr => by rw [h s a s' hr]; exact TlbEq.refl s
-
-private theorem TlbEqRel.pure {α : Type} (a : α) : TlbEqRel (Pure.pure a : SailM α) :=
-  TlbEqRel.ofStateEq (StateEq.pure a)
-
-private theorem TlbEqRel.bind {α β : Type} {m : SailM α} {f : α → SailM β}
-    (hm : TlbEqRel m) (hf : ∀ a, TlbEqRel (f a)) : TlbEqRel (m >>= f) :=
-  fun s b s' h => by
-    sail_step h => a, s1, h1
-    exact (hm s a s1 h1).trans (hf a s1 b s' h)
-
-private theorem TlbEqRel.ite {α : Type} {c : Bool} {t e : SailM α}
-    (ht : TlbEqRel t) (he : TlbEqRel e) : TlbEqRel (if c then t else e) := by
-  cases c; exact he; exact ht
-
-private theorem TlbEqRel.writeReg (r : Register) (hne : (r == Register.tlb) = false) (v : RegisterType r) :
-    TlbEqRel (LeanRV64D.writeReg r v) :=
-  fun s _ s' h => by
-    rw [writeReg_ok_elim h]; unfold TlbEq; dsimp only
-    rw [Std.ExtDHashMap.get?_insert]; simp [hne]
-
-private theorem tlbEq_clint_dispatch : TlbEqRel (clint_dispatch ()) := by
-  unfold clint_dispatch
-  refine TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mip)) fun _ =>
-    TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mtimecmp)) fun _ =>
-    TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mtime)) fun _ =>
-    TlbEqRel.bind (TlbEqRel.writeReg Register.mip rfl _) fun _ =>
-    TlbEqRel.bind ?_ fun _ => ?_
-  · refine TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.andM (stateEq_currentlyEnabled .Ext_Sstc)
-      (StateEq.bind (StateEq.readReg Register.menvcfg) fun _ => StateEq.pure _))) fun b => ?_
-    cases b with
-    | false => exact TlbEqRel.pure ()
-    | true =>
-      exact TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mip)) fun _ =>
-        TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.stimecmp)) fun _ =>
-        TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mtime)) fun _ =>
-        TlbEqRel.writeReg Register.mip rfl _
-  · refine TlbEqRel.ite ?_ (TlbEqRel.pure ())
-    exact TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mtime)) fun _ =>
-      TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.mip)) fun _ =>
-      TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.bind (stateEq_currentlyEnabled .Ext_Sstc) fun _ =>
-        StateEq.ite (StateEq.bind (StateEq.readReg Register.mip) fun _ => StateEq.pure _) (StateEq.pure _)))
-        fun _ => TlbEqRel.pure ()
-
-private theorem tlbEq_clint_store (paddr : physaddr) (width : Nat) (data : BitVec (8 * width)) :
-    TlbEqRel (clint_store paddr width data) := by
-  cases paddr; unfold clint_store; simp only [pure_bind]
-  refine TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.plat_clint_base)) fun _ => ?_
-  repeat
-    first
-    | exact TlbEqRel.pure _
-    | (apply TlbEqRel.ite)
-    | (apply TlbEqRel.bind;
-       first
-       | exact TlbEqRel.ofStateEq (StateEq.readReg _)
-       | exact TlbEqRel.writeReg _ rfl _
-       | exact tlbEq_clint_dispatch;
-       intro _)
-
-private theorem tlbEq_reset_htif : TlbEqRel (reset_htif ()) := by
-  unfold reset_htif
-  exact TlbEqRel.bind (TlbEqRel.writeReg Register.htif_cmd_write rfl _) fun _ =>
-    TlbEqRel.bind (TlbEqRel.writeReg Register.htif_payload_writes rfl _) fun _ =>
-      TlbEqRel.writeReg Register.htif_tohost rfl _
-
-private theorem tlbEq_htif_store (hplat : PlatformExterns) (paddr : physaddr)
-    (width : Nat) (data : BitVec (8 * width)) :
-    TlbEqRel (htif_store paddr width data) := by
-  cases paddr; unfold htif_store; dsimp only
-  refine TlbEqRel.bind ?_ fun _ => TlbEqRel.bind ?_ fun _ => TlbEqRel.pure _
-  · repeat
-      first
-      | exact TlbEqRel.pure _
-      | exact TlbEqRel.writeReg _ rfl _
-      | (apply TlbEqRel.ite)
-      | (apply TlbEqRel.bind;
-         first
-         | exact TlbEqRel.ofStateEq (StateEq.readReg _)
-         | exact TlbEqRel.writeReg _ rfl _
-         | (apply TlbEqRel.bind; exact TlbEqRel.ofStateEq (StateEq.readReg _); intro _
-            apply TlbEqRel.ite
-            · apply TlbEqRel.bind; exact TlbEqRel.ofStateEq (StateEq.readReg _); intro _
-              exact TlbEqRel.writeReg _ rfl _
-            · exact TlbEqRel.writeReg _ rfl _);
-         intro _)
-  · refine TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.htif_cmd_write)) fun _ =>
-      TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.orM
-        (StateEq.andM (StateEq.pure _) (StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _))
-        (StateEq.bind (StateEq.readReg _) fun _ => StateEq.pure _))) fun fire => ?_
-    cases fire with
-    | false => exact TlbEqRel.pure ()
-    | true =>
-      simp only [pure_bind]
-      refine TlbEqRel.bind (TlbEqRel.ofStateEq (StateEq.readReg Register.htif_tohost)) fun _ => ?_
-      split
-      · refine TlbEqRel.ite ?_ (TlbEqRel.pure ())
-        exact TlbEqRel.bind (TlbEqRel.writeReg Register.htif_done rfl _) fun _ =>
-          TlbEqRel.writeReg Register.htif_exit_code rfl _
-      · refine TlbEqRel.bind ?_ fun _ => tlbEq_reset_htif
-        split
-        · exact TlbEqRel.pure ()
-        · exact hplat.plat_term_write_tlbEq _
-        · exact TlbEqRel.pure ()
-      · exact TlbEqRel.pure ()
-
-/-- `mmio_write` leaves the hardware TLB register unchanged. -/
-theorem tlbEq_mmio_write (hplat : PlatformExterns)
-    (paddr : physaddr) (width : Nat) (data : BitVec (8 * width)) :
-    ∀ s a s', (mmio_write paddr width data).run s = .ok a s' → TlbEq s s' := by
-  have h : TlbEqRel (mmio_write paddr width data) := by
-    unfold mmio_write
-    refine TlbEqRel.bind (TlbEqRel.ofStateEq (stateEq_within_clint paddr width)) fun inC => ?_
-    cases inC with
-    | true => simp only [↓reduceIte]; exact tlbEq_clint_store paddr width data
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      exact TlbEqRel.ite (tlbEq_htif_store hplat paddr width data) (TlbEqRel.pure _)
-  exact h
 
 /-! ### 10. Region-Safe Byte & Capability-Tag RAM Writes -/
 
@@ -1302,20 +1188,19 @@ private theorem checked_mem_write_region_safe {SandboxPAddr : BitVec 64 → Prop
   · rw [← (pure_ok_iff.mp hrun).2]
     exact ⟨CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEqOutside.refl SandboxPAddr s⟩
   · sail_step hrun => pac, s1, hpac
-    rw [stateEq_phys_access_check typ priv pbmt paddr width con s pac s1 hpac] at hrun
+    rw [hplat.phys_access_check_stateEq typ priv pbmt paddr width con s pac s1 hpac] at hrun
     cases pac with
     | some _ =>
       rw [← (pure_ok_iff.mp hrun).2]
       exact ⟨CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEqOutside.refl SandboxPAddr s⟩
     | none =>
       sail_step hrun => mmio, s2, hmmio
-      rw [stateEq_within_mmio_writable paddr width s mmio s2 hmmio] at hrun
+      rw [hplat.within_mmio_writable_stateEq paddr width s mmio s2 hmmio] at hrun
       cases mmio with
       | true =>
         simp only [↓reduceIte] at hrun
-        obtain ⟨_, _, _, hctrl, hmem, htags⟩ := capState_mmio_write htag hplat paddr width data s res s' hrun
-        exact ⟨hctrl, tlbEq_mmio_write hplat paddr width data s res s' hrun,
-               MemTagsEq.toOutside SandboxPAddr ⟨hmem, htags⟩⟩
+        obtain ⟨_, _, _, hctrl, htlb, hmem, htags⟩ := hplat.mmio_write_capState paddr width data s res s' hrun
+        exact ⟨hctrl, htlb, MemTagsEq.toOutside SandboxPAddr ⟨hmem, htags⟩⟩
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at hrun
         sail_step hrun => wk, s3, hwk
@@ -1357,33 +1242,6 @@ private theorem mem_write_value_meta_region_safe {SandboxPAddr : BitVec 64 → P
   sail_step hrun => p, s2, hp; rw [stateEq_cur_privilege s p s2 hp] at hrun
   sail_step hrun => ep, s3, hep; rw [stateEq_effectivePrivilege _ m p s ep s3 hep] at hrun
   exact mem_write_value_priv_meta_region_safe htag hplat hgran pbmt paddr width data _ ep meta' aq rl con
-    hw_pos hnowrap hin s res s' hrun
-
-theorem mem_write_value_region_safe {SandboxPAddr : BitVec 64 → Prop}
-    (htag : TagRamContract) (hplat : PlatformExterns) (hgran : GranuleClosed SandboxPAddr)
-    (pbmt : PBMT) (paddr : physaddr) (width : Nat) (data : BitVec (8 * width))
-    (aq rl con : Bool)
-    (hw_pos : 0 < width) (hnowrap : (bits_of_physaddr paddr).toNat + width ≤ 2 ^ 64)
-    (hin : ∀ i < width, SandboxPAddr (BitVec.ofNat 64 ((bits_of_physaddr paddr).toNat + i)))
-    (s : State) (res : Result Bool ExceptionType) (s' : State)
-    (hrun : (mem_write_value pbmt paddr width data aq rl con).run s = .ok res s') :
-    CtrlRegsEq s s' ∧ TlbEq s s' ∧ MemTagsEqOutside SandboxPAddr s s' :=
-  mem_write_value_meta_region_safe htag hplat hgran pbmt paddr width data _ _ aq rl con hw_pos hnowrap hin s res s' hrun
-
-theorem mem_write_value_amo_region_safe {SandboxPAddr : BitVec 64 → Prop}
-    (htag : TagRamContract) (hplat : PlatformExterns) (hgran : GranuleClosed SandboxPAddr)
-    (pbmt : PBMT) (paddr : physaddr) (width : Nat) (data : BitVec (8 * width))
-    (aq rl con : Bool)
-    (hw_pos : 0 < width) (hnowrap : (bits_of_physaddr paddr).toNat + width ≤ 2 ^ 64)
-    (hin : ∀ i < width, SandboxPAddr (BitVec.ofNat 64 ((bits_of_physaddr paddr).toNat + i)))
-    (s : State) (res : Result Bool ExceptionType) (s' : State)
-    (hrun : (mem_write_value_amo pbmt paddr width data aq rl con).run s = .ok res s') :
-    CtrlRegsEq s s' ∧ TlbEq s s' ∧ MemTagsEqOutside SandboxPAddr s s' := by
-  unfold mem_write_value_amo at hrun
-  sail_step hrun => m, s1, hm; rw [(readReg_ok_elim hm).2] at hrun
-  sail_step hrun => p, s2, hp; rw [stateEq_cur_privilege s p s2 hp] at hrun
-  sail_step hrun => ep, s3, hep; rw [stateEq_effectivePrivilege _ m p s ep s3 hep] at hrun
-  exact mem_write_value_priv_meta_region_safe htag hplat hgran pbmt paddr width data _ ep _ aq rl con
     hw_pos hnowrap hin s res s' hrun
 
 theorem mem_write_cap_region_safe {SandboxPAddr : BitVec 64 → Prop}

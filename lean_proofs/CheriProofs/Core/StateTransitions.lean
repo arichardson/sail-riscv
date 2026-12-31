@@ -113,6 +113,124 @@ theorem stateEq_effective_cheri_mode : StateEq (effective_cheri_mode ()) :=
     · exact StateEq.pure _
     · exact StateEq.bind (StateEq.readReg _) fun pcc => (pureSail_getCapMode pcc).toStateEq
 
+theorem currentlyEnabled_congr_misa {s1 s2 : State} {ext : extension} {e : Bool}
+    (hmisa : s2.regs.get? Register.misa = s1.regs.get? Register.misa)
+    (hext : ext = .Ext_Y ∨ ext = .Ext_S)
+    (hrun : (currentlyEnabled ext).run s1 = .ok e s1) :
+    (currentlyEnabled ext).run s2 = .ok e s2 := by
+  rcases hext with rfl | rfl <;> unfold currentlyEnabled at hrun ⊢
+  · cases hy : hartSupports .Ext_Y with
+    | false =>
+      rw [hy, andM_run_false (rfl : (pure false : SailM Bool).run s1 = .ok false s1)] at hrun
+      obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun; exact andM_run_false rfl
+    | true =>
+      rw [hy, andM_run_true (rfl : (pure true : SailM Bool).run s1 = .ok true s1)] at hrun
+      rw [andM_run_true (rfl : (pure true : SailM Bool).run s2 = .ok true s2)]
+      change (readReg Register.misa >>= fun a => pure (_get_Misa_Y a == 1#1)).run s1 = _ at hrun
+      change (readReg Register.misa >>= fun a => pure (_get_Misa_Y a == 1#1)).run s2 = _
+      sail_step hrun => mv, sm, hm
+      obtain ⟨hgm, hsm⟩ := readReg_ok_elim hm; rw [hsm] at hrun
+      rw [esm_bind_ok (readReg_eval (hmisa.trans hgm))]
+      obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun; rfl
+  · cases hs : hartSupports .Ext_S with
+    | false =>
+      rw [hs, andM_run_false (rfl : (pure false : SailM Bool).run s1 = .ok false s1)] at hrun
+      obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun; exact andM_run_false rfl
+    | true =>
+      rw [hs, andM_run_true (rfl : (pure true : SailM Bool).run s1 = .ok true s1)] at hrun
+      rw [andM_run_true (rfl : (pure true : SailM Bool).run s2 = .ok true s2)]
+      sail_step hrun => mv, sm, hm
+      obtain ⟨hgm, hsm⟩ := readReg_ok_elim hm; rw [hsm] at hrun
+      rw [esm_bind_ok (readReg_eval (hmisa.trans hgm))]
+      cases hms : _get_Misa_S mv == 1#1 with
+      | false =>
+        rw [hms, andM_run_false (rfl : (pure false : SailM Bool).run s1 = .ok false s1)] at hrun
+        obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun; exact andM_run_false rfl
+      | true =>
+        rw [hms, andM_run_true (rfl : (pure true : SailM Bool).run s1 = .ok true s1)] at hrun
+        rw [andM_run_true (rfl : (pure true : SailM Bool).run s2 = .ok true s2)]
+        unfold currentlyEnabled at hrun ⊢
+        obtain ⟨rfl, _⟩ := pure_ok_iff.mp hrun; rfl
+
+theorem cheri_registers_enabled_congr_regs {s1 s2 : State} {b : Bool}
+    (hdbg : s2.regs.get? Register.debug_mode_active = s1.regs.get? Register.debug_mode_active)
+    (hpriv : s2.regs.get? Register.true_cur_privilege = s1.regs.get? Register.true_cur_privilege)
+    (hmisa : s2.regs.get? Register.misa = s1.regs.get? Register.misa)
+    (hmenv : s2.regs.get? Register.menvcfg = s1.regs.get? Register.menvcfg)
+    (hsenv : s2.regs.get? Register.senvcfg = s1.regs.get? Register.senvcfg)
+    (hrun : (cheri_registers_enabled ()).run s1 = .ok b s1) :
+    (cheri_registers_enabled ()).run s2 = .ok b s2 := by
+  unfold cheri_registers_enabled at hrun ⊢
+  sail_step hrun => dbg, sa, hda
+  obtain ⟨hgd, hsa⟩ := readReg_ok_elim hda; rw [hsa] at hrun
+  rw [esm_bind_ok (readReg_eval (hdbg.trans hgd))]
+  cases dbg with
+  | true =>
+    simp only [↓reduceIte, pure_ok_iff] at hrun ⊢; exact ⟨hrun.1, trivial⟩
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at hrun ⊢
+    rcases andM_ok_elim hrun with ⟨hyf, hb⟩ | ⟨s1', hy1, hrest⟩
+    · subst hb
+      have hys := stateEq_currentlyEnabled .Ext_Y s1 false _ hyf
+      exact andM_run_false (currentlyEnabled_congr_misa hmisa (Or.inl rfl) (hys ▸ hyf))
+    · have hys := stateEq_currentlyEnabled .Ext_Y s1 true s1' hy1
+      rw [hys] at hy1 hrest
+      rw [andM_run_true (currentlyEnabled_congr_misa hmisa (Or.inl rfl) hy1)]
+      sail_step hrest => p, sp, hp
+      have hcp_eq := stateEq_cur_privilege s1 p sp hp; rw [hcp_eq] at hrest
+      have hgp : s1.regs.get? Register.true_cur_privilege = some p := by
+        unfold cur_privilege at hp; rw [esm_bind_ok (readReg_eval hgd)] at hp
+        exact (readReg_ok_elim hp).1
+      have hcur2 : (cur_privilege ()).run s2 = .ok p s2 := by
+        unfold cur_privilege
+        rw [esm_bind_ok (readReg_eval (hdbg.trans hgd))]
+        exact readReg_eval (hpriv.trans hgp)
+      rw [esm_bind_ok hcur2]
+      sail_step hrest => menv, sme, hme
+      obtain ⟨hgme, hsme⟩ := readReg_ok_elim hme; rw [hsme] at hrest
+      rw [esm_bind_ok (readReg_eval (hmenv.trans hgme))]
+      sail_step hrest => senv, sse, hse
+      obtain ⟨hgse, hsse⟩ := readReg_ok_elim hse; rw [hsse] at hrest
+      rw [esm_bind_ok (readReg_eval (hsenv.trans hgse))]
+      unfold feature_enabled_for_priv at hrest ⊢
+      cases p with
+      | Machine => obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]; rfl
+      | Supervisor => obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]; rfl
+      | User =>
+        cases hcond : BitVec.access (_get_MEnvcfg_Y menv) 0 == 1#1 with
+        | false =>
+          simp only [hcond, andM_pure_false] at hrest ⊢
+          obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]
+        | true =>
+          simp only [hcond, andM_pure_true] at hrest ⊢
+          sail_step hrest => se, sse2, hse2
+          have hse_eq := stateEq_currentlyEnabled .Ext_S s1 se sse2 hse2
+          rw [hse_eq] at hrest
+          rw [esm_bind_ok (currentlyEnabled_congr_misa hmisa (Or.inr rfl) (hse_eq ▸ hse2))]
+          obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]; rfl
+
+theorem effective_cheri_mode_congr_regs {s1 s2 : State} {m : PointerMode}
+    (hdbg : s2.regs.get? Register.debug_mode_active = s1.regs.get? Register.debug_mode_active)
+    (hpriv : s2.regs.get? Register.true_cur_privilege = s1.regs.get? Register.true_cur_privilege)
+    (hmisa : s2.regs.get? Register.misa = s1.regs.get? Register.misa)
+    (hmenv : s2.regs.get? Register.menvcfg = s1.regs.get? Register.menvcfg)
+    (hsenv : s2.regs.get? Register.senvcfg = s1.regs.get? Register.senvcfg)
+    (hpcc : s2.regs.get? Register.PCC = s1.regs.get? Register.PCC)
+    (hrun : (effective_cheri_mode ()).run s1 = .ok m s1) :
+    (effective_cheri_mode ()).run s2 = .ok m s2 := by
+  unfold effective_cheri_mode at hrun ⊢
+  sail_step hrun => cre, sc, hcre
+  have hsc := stateEq_cheri_registers_enabled s1 cre sc hcre; rw [hsc] at hrun
+  rw [esm_bind_ok (cheri_registers_enabled_congr_regs hdbg hpriv hmisa hmenv hsenv (hsc ▸ hcre))]
+  cases cre with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hrun ⊢; exact ⟨hrun.1, trivial⟩
+  | true =>
+    simp only [↓reduceIte] at hrun ⊢
+    sail_step hrun => p, sp, hp
+    obtain ⟨hgp, hsp⟩ := readReg_ok_elim hp; rw [hsp] at hrun
+    rw [esm_bind_ok (readReg_eval (hpcc.trans hgp))]; exact (pureSail_getCapMode p).transfer hrun s2
+
 theorem stateEq_rX_full (r : regno) : StateEq (rX_full r) := by
   cases r; unfold rX_full; dsimp only; split
   · exact StateEq.pure _
@@ -230,8 +348,6 @@ def wf : UnprivCapInv where
   writeNextPC v := PreservesWellFormed.writeReg Register.nextPC v trivial
   writeNextPCC {_} hv := PreservesWellFormed.writeReg Register.nextPCC _ hv
 
-theorem wf_clearG : ClosedUnderClearGlobal UnprivCapInv.wf := fun _ _ hc2 hm => hm.preservesWellFormed hc2
-
 def unpriv (Auth : AuthoritySet) (s0 : State) : UnprivCapInv where
   inv := UnprivInv Auth s0
   cap c := Auth.holds c ∧ CapCanonical c
@@ -258,12 +374,6 @@ def unpriv (Auth : AuthoritySet) (s0 : State) : UnprivCapInv where
   readDDC := PreservesInv.readReg_unpriv Auth s0 Register.ddc
   writeNextPC v := PreservesInv.writeReg_unpriv Auth s0 Register.nextPC (by decide) v trivial trivial
   writeNextPCC {_} hv := PreservesInv.writeReg_unpriv Auth s0 Register.nextPCC (by decide) _ hv.1 hv.2
-
-theorem unpriv_clearG (Auth : AuthoritySet) (s0 : State) : ClosedUnderClearGlobal (UnprivCapInv.unpriv Auth s0) :=
-  fun derived source hsource hm =>
-    ⟨Auth.downward derived source hsource.1
-      (hm.authorityLe (Auth.wellFormed source hsource.1) (Auth.hasBounds source hsource.1)),
-     hm.preservesCanonical hsource.2⟩
 
 theorem liftStateEq (U : UnprivCapInv) {α : Type} {m : SailM α}
     (h : StateEq m) : PreservesInv U.inv m := h.toPreservesInv

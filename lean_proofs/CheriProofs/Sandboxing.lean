@@ -132,18 +132,6 @@ theorem SupervisorSandboxInv.ofStep {Auth : AuthoritySet} {R : VmemRegions}
 def AuthBoundedToVAddr (Auth : AuthoritySet) (SandboxVAddr : BitVec 64 → Prop) : Prop :=
   ∀ c va acc, Auth.holds c → CapMemAuthorised c va acc → SandboxVAddr va
 
-theorem authBoundedToVAddr_univ (Auth : AuthoritySet) :
-    AuthBoundedToVAddr Auth (fun _ => True) :=
-  fun _ _ _ _ _ => trivial
-
-/-- Non-circular predicate asserting that a transition kept `PCC`, `nextPCC`,
-    `true_cur_privilege`, and the control bits of `mstatus` inside the sandbox. -/
-structure StayedInSandbox (Auth : AuthoritySet) (s s' : State) : Prop where
-  pcc : ∀ v, s'.regs.get? Register.PCC = some v → Auth.holds v
-  nextPcc : ∀ v, s'.regs.get? Register.nextPCC = some v → Auth.holds v
-  privEq : s'.regs.get? Register.true_cur_privilege = s.regs.get? Register.true_cur_privilege
-  mstatusCtrl : MstatusCtrlEq s s'
-
 /-- TLB-flush instructions handled separately from unprivileged execution. -/
 def isTlbFlushInstr : instruction → Bool
   | .Make_instruction_S (.SFENCE_VMA _) => true
@@ -237,14 +225,6 @@ structure SharedSandboxCtx (R : VmemRegions) (vc : VmemContract R)
   sharedVmem : SharedVmemContract vc SharedVAddr SharedPAddr
   noSL : AuthHasNoSLOn Auth SharedVAddr
 
-theorem SandboxCtx.toShared {R : VmemRegions} {vc : VmemContract R}
-    {SharedVAddr SharedPAddr : BitVec 64 → Prop} {Auth : AuthoritySet}
-    (ctx : SandboxCtx R vc Auth)
-    (hshared : SharedVmemContract vc SharedVAddr SharedPAddr)
-    (hnoSL : AuthHasNoSLOn Auth SharedVAddr) :
-    SharedSandboxCtx R vc SharedVAddr SharedPAddr Auth :=
-  ⟨ctx.tagRam, ctx.plat, hshared, hnoSL⟩
-
 /-- Unconditional Bare-mode constructor for `SandboxCtx` (no paged-vmem assumptions). -/
 theorem SandboxCtx.ofBare {P : BitVec 64 → Prop} {Auth : AuthoritySet}
     (htag : TagRamContract) (hplat : PlatformExterns)
@@ -315,57 +295,6 @@ structure SentryEntryStateOn {R : VmemRegions} (vc : VmemContract R)
   hostMem : MemTagsEqOn R.hostPAddr s0 s
   utidc : s.regs.get? Register.utidc = s0.regs.get? Register.utidc
 
-/-- Re-entering the sandbox from a `SentryEntryStateOn` whose `PCC` and `nextPCC`
-    are inside `Auth` directly recovers `UserSandboxInv`. -/
-theorem SentryEntryStateOn.toUserSandboxInv_of_inAuth {R : VmemRegions} {vc : VmemContract R}
-    {Auth : AuthoritySet} {s0 s_base s_ent : State}
-    (hbase : UserSandboxInv Auth vc s0 s_base)
-    (hent : SentryEntryStateOn vc Auth s_base s_ent)
-    (hpcc : ∀ v, s_ent.regs.get? Register.PCC = some v → Auth.holds v)
-    (hnpcc : ∀ v, s_ent.regs.get? Register.nextPCC = some v → Auth.holds v) :
-    UserSandboxInv Auth vc s0 s_ent := by
-  refine ⟨⟨fun r v hget => ?_, hent.canonical,
-           fun r hr => (hent.privCsrs r (by cases r <;> simp [isPersistentPrivCapCsr, isPrivCapCsr] at hr ⊢)).trans (hbase.core.privCsrs r hr),
-           hent.ram,
-           hent.mode.debugModeEq.symm.trans hbase.core.noDebug,
-           hbase.core.noDebug0,
-           hent.mode.privilegeEq.symm.trans hbase.core.privEq,
-           hbase.core.ctrl.trans hent.ctrl,
-           hent.vmem,
-           hbase.core.hostMem.trans hent.hostMem⟩,
-          hent.mode.privilegeEq.symm.trans hbase.privUser⟩
-  have hr := hent.regs r v hget
-  cases r with
-  | PCC => exact ⟨hpcc v hget, hr.2⟩
-  | nextPCC => exact hnpcc v hget
-  | _ => exact hr
-
-/-- Re-entering the S-mode sandbox from a `SentryEntryStateOn` whose `PCC` and `nextPCC`
-    are inside `Auth` directly recovers `SupervisorSandboxInv`. -/
-theorem SentryEntryStateOn.toSupervisorSandboxInv_of_inAuth {R : VmemRegions} {vc : VmemContract R}
-    {Auth : AuthoritySet} {s0 s_base s_ent : State}
-    (hbase : SupervisorSandboxInv Auth vc s0 s_base)
-    (hent : SentryEntryStateOn vc Auth s_base s_ent)
-    (hpcc : ∀ v, s_ent.regs.get? Register.PCC = some v → Auth.holds v)
-    (hnpcc : ∀ v, s_ent.regs.get? Register.nextPCC = some v → Auth.holds v) :
-    SupervisorSandboxInv Auth vc s0 s_ent := by
-  refine ⟨⟨fun r v hget => ?_, hent.canonical,
-           fun r hr => (hent.privCsrs r (by cases r <;> simp [isPersistentPrivCapCsr, isPrivCapCsr] at hr ⊢)).trans (hbase.core.privCsrs r hr),
-           hent.ram,
-           hent.mode.debugModeEq.symm.trans hbase.core.noDebug,
-           hbase.core.noDebug0,
-           hent.mode.privilegeEq.symm.trans hbase.core.privEq,
-           hbase.core.ctrl.trans hent.ctrl,
-           hent.vmem,
-           hbase.core.hostMem.trans hent.hostMem⟩,
-          hent.mode.privilegeEq.symm.trans hbase.privSup,
-          hent.utidc.trans hbase.utidcEq⟩
-  have hr := hent.regs r v hget
-  cases r with
-  | PCC => exact ⟨hpcc v hget, hr.2⟩
-  | nextPCC => exact hnpcc v hget
-  | _ => exact hr
-
 /-- State immediately upon entering a trap handler (after a fault, exception, or `ECALL`):
     the untrusted sandbox's registers, RAM, control CSRs, `vc.inv`, and host RAM remain intact. -/
 structure TrapEntryStateOn {R : VmemRegions} (vc : VmemContract R)
@@ -389,10 +318,6 @@ theorem TrapEntryStateOn.ofCore {R : VmemRegions} {vc : VmemContract R}
    h.ctrl, h.vmem, h.hostMem, hutidc⟩
 
 /-! ### 3. CHERI Cap-Memory, Sentry-Jump, CSR/ASR, & `tick_pc` Proofs -/
-
-private theorem pureSail_canC_tagged_sb (auth_val : Capability) :
-    PureSail (do if (← canC auth_val) then pure ext_access_type.Tagged else pure ext_access_type.Data) :=
-  PureSail.bind (pureSail_canC auth_val) fun b _ => by cases b <;> exact PureSail.pure trivial
 
 private theorem capCanonical_with_tag_sb (c : Capability) (t : Bool) (h : CapCanonical c) :
     CapCanonical { c with tag := t } := h
@@ -473,12 +398,12 @@ private theorem ctrlTlbMem_write_utidc (htag : TagRamContract) (s_base : State) 
   have hfalse : (Register.utidc == r') = false := by cases r' <;> simp [isCtrlReg] at hr' ⊢
   dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp [hfalse]
 
-private theorem stateEq_mem_read_cap (htag : TagRamContract)
+private theorem stateEq_mem_read_cap (htag : TagRamContract) (hplat : PlatformExterns)
     (typ : AccessType ext_access_type) (addr : physaddr) (pbmt : PBMT) (aq rl res : Bool) :
     StateEq (mem_read_cap typ addr pbmt aq rl res) := by
   intro s r s' hrun
   exact (mem_read_cap_predOn (Region := fun _ => True) (R := fun st => st = s) (P := fun _ => True)
-    (fun _ _ => trivial) htag typ addr pbmt aq rl res trivial s r s'
+    (fun _ _ => trivial) htag hplat typ addr pbmt aq rl res trivial s r s'
     ⟨rfl, fun _ _ _ _ _ _ _ => trivial⟩ hrun).1.1
 
 private theorem mem_write_cap_preserves_utidc (htag : TagRamContract) (hplat : PlatformExterns)
@@ -493,52 +418,14 @@ private theorem mem_write_cap_preserves_utidc (htag : TagRamContract) (hplat : P
     htag hplat addr pbmt cap aq rl con (fun _ _ => trivial)
     s res s' ⟨rfl, fun _ _ _ _ _ _ _ => trivial⟩ hrun).1.1
 
-private theorem load_tail_fullUnprivOn (Region : BitVec 64 → Prop) (Auth : AuthoritySet)
-    (s0 : State) (htag : TagRamContract)
-    (rd : regidx) (v auth_val : Capability) (hv : Auth.holds v ∧ CapCanonical v)
-    (ptw : ext_ptw) :
-    PreservesInv (FullUnprivInvOn Region Auth s0)
-      (do
-        let c ← legalizeLoadedPermissions
-          (clearTagIf v (← ((pure (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) : SailM Bool) <||>
-            (do pure (Functions.not (← canC auth_val)))))) auth_val
-        wY_bits rd c
-        pure RETIRE_SUCCESS) := by
-  let U := UnprivCapInv.fullUnprivOn Region Auth s0 htag
-  exact PreservesInv.bind
-    (U.liftPure (PureSail.orM (PureSail.pure trivial)
-      (PureSail.bind (pureSail_canC auth_val) fun _ _ => PureSail.pure trivial))) fun clear_tag _ =>
-    PreservesInv.bind
-      (U.liftPure ((pureSail_legalizeLoadedPermissions _ auth_val).weaken fun _ h =>
-        let hc := U.clearTagIf_cap hv clear_tag
-        ⟨Auth.downward _ _ hc.1 (h.authorityLe (Auth.wellFormed _ hc.1) (Auth.hasBounds _ hc.1)), h.preservesCanonical hc.2⟩)) fun _ hfinal =>
-      PreservesInv.bind (U.wY_bits rd hfinal) fun _ _ => PreservesInv.pure trivial
-
-private theorem load_tail_ctrlTlbMem (htag : TagRamContract) (s_base : State)
-    (rd : regidx) (v auth_val : Capability) (ptw : ext_ptw) :
-    PreservesInv (UnprivCapInv.ctrlTlbMem htag s_base).inv
-      (do
-        let c ← legalizeLoadedPermissions
-          (clearTagIf v (← ((pure (ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) : SailM Bool) <||>
-            (do pure (Functions.not (← canC auth_val)))))) auth_val
-        wY_bits rd c
-        pure RETIRE_SUCCESS) := by
-  let U := UnprivCapInv.ctrlTlbMem htag s_base
-  exact PreservesInv.bind
-    (U.liftPure (PureSail.orM (PureSail.pure trivial)
-      (PureSail.bind (pureSail_canC auth_val) fun _ _ => PureSail.pure trivial))) fun clear_tag _ =>
-    PreservesInv.bind
-      (U.liftPure (pureSail_legalizeLoadedPermissions _ auth_val)) fun _ hfinal =>
-      PreservesInv.bind (U.wY_bits rd trivial) fun _ _ => PreservesInv.pure trivial
-
 private theorem mem_read_cap_fullUnprivOn (Region : BitVec 64 → Prop) (Auth : AuthoritySet)
-    (s0 : State) (htag : TagRamContract)
+    (s0 : State) (htag : TagRamContract) (hplat : PlatformExterns)
     (typ : AccessType ext_access_type) (addr : physaddr) (pbmt : PBMT) (aq rl res : Bool)
     (hreg : Region (bits_of_physaddr addr)) :
     PreservesInv (FullUnprivInvOn Region Auth s0) (mem_read_cap typ addr pbmt aq rl res)
       (fun r => match r with | .Ok c => Auth.holds c ∧ CapCanonical c | .Err _ => True) :=
   PreservesInv.ofEquiv (fullUnprivInvOn_iff Region Auth s0)
-    ((mem_read_cap_predOn (Region := Region) (R := UnprivInv Auth s0) Auth.untagged htag typ addr pbmt aq rl res hreg).weaken
+    ((mem_read_cap_predOn (Region := Region) (R := UnprivInv Auth s0) Auth.untagged htag hplat typ addr pbmt aq rl res hreg).weaken
       fun r hr => by
         cases r with
         | Err _ => exact trivial
@@ -595,8 +482,8 @@ private theorem load_outcome_preserves
         cases pa with | Physaddr p =>
         exact vc.translate_pointwise hv hva htr
       obtain ⟨mr, s_mr, hmr, hmr_rest⟩ := hrest
-      have hs_mr : s_mr = s_tr := stateEq_mem_read_cap ctx.tagRam _ pa pbmt aq (aq && rl) isRes s_tr mr s_mr hmr
-      have ⟨hfull_mr, hmr_cap⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam _ pa pbmt aq (aq && rl) isRes hpa s_tr mr s_mr hfull_tr hmr
+      have hs_mr : s_mr = s_tr := stateEq_mem_read_cap ctx.tagRam ctx.plat _ pa pbmt aq (aq && rl) isRes s_tr mr s_mr hmr
+      have ⟨hfull_mr, hmr_cap⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat _ pa pbmt aq (aq && rl) isRes hpa s_tr mr s_mr hfull_tr hmr
       cases mr with
       | Err _ => exact hmr_rest.2 ▸ ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ hv_tr, hs_mr ▸ hhost_tr, hs_mr ▸ hut_tr⟩
       | Ok v =>
@@ -610,13 +497,12 @@ private theorem load_outcome_preserves
               subst hlr
               exact ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ TlbSubset.refl s_tr, hs_mr ▸ MemTagsEq.refl s_tr, hs_mr ▸ hut_tr⟩
             | true =>
-              have hcs := ctx.plat.load_reservation_capState _ s_mr () s_lr hlr
-              have htlb := ctx.plat.load_reservation_tlbEq _ s_mr () s_lr hlr
+              obtain ⟨hcap, _, _, hctrl, htlb, hmem, htags⟩ := ctx.plat.load_reservation_capState _ s_mr () s_lr hlr
               have hflr := (PreservesInv.ofEquiv (fullUnprivInvOn_iff R.sandboxPAddr Auth s)
                 ((ctx.plat.load_reservation_capState _).toPreservesInvOn (capModeRegOnly_unprivInv Auth s)) s_mr () s_lr hfull_mr hlr).1
-              exact ⟨hflr, (hs_mr ▸ hctrl_tr).trans hcs.2.2.2.1,
-                (hs_mr ▸ htlb).toSubset, (hs_mr ▸ ⟨hcs.2.2.2.2.1, hcs.2.2.2.2.2⟩),
-                (hcs.1 .utidc rfl).symm.trans (hs_mr ▸ hut_tr)⟩
+              exact ⟨hflr, (hs_mr ▸ hctrl_tr).trans hctrl,
+                (hs_mr ▸ htlb).toSubset, (hs_mr ▸ ⟨hmem, htags⟩),
+                (hcap .utidc rfl).symm.trans (hs_mr ▸ hut_tr)⟩
           have hc_clr := U.clearTagIf_cap hmr_cap ((ext_ptw.cap_load_behaviour == CapLoadBehaviour.CapLoadClear) || Functions.not bC)
           have hleg_d := (pureSail_legalizeLoadedPermissions _ auth_val s_lr res_cap s_lr hleg).2.1
           have hres_cap : Auth.holds res_cap ∧ CapCanonical res_cap :=
@@ -683,20 +569,19 @@ private theorem store_cond_tail_pres
   have hfa1 := (U.wX_bits rd v sa () s1 hpa.unpriv hwx).1
   have hcm1 := ((UnprivCapInv.ctrlTlbMem ctx.tagRam sa).wX_bits rd v sa () s1
     ⟨CtrlRegsEq.refl sa, TlbEq.refl sa, MemTagsEq.refl sa, rfl⟩ hwx).1
-  have hcs2 := ctx.plat.cancel_reservation_capState s1 () sb hcr
-  have htlb2 := ctx.plat.cancel_reservation_tlbEq s1 () sb hcr
+  obtain ⟨hcap2, _, _, hctrl2, htlb2, hmem2, htags2⟩ := ctx.plat.cancel_reservation_capState s1 () sb hcr
   have hfa2 := (PreservesInv.ofEquiv (fullUnprivInvOn_iff R.sandboxPAddr Auth s)
     (ctx.plat.cancel_reservation_capState.toPreservesInvOn (capModeRegOnly_unprivInv Auth s)) s1 () sb hfa1 hcr).1
-  have hctrl12 : CtrlRegsEq sa sb := hcm1.1.trans hcs2.2.2.2.1
+  have hctrl12 : CtrlRegsEq sa sb := hcm1.1.trans hctrl2
   have htlb12 : TlbSubset sa sb := (hcm1.2.1.trans htlb2).toSubset
-  have hmem12 : MemTagsEq sa sb := hcm1.2.2.1.trans ⟨hcs2.2.2.2.2.1, hcs2.2.2.2.2.2⟩
+  have hmem12 : MemTagsEq sa sb := hcm1.2.2.1.trans ⟨hmem2, htags2⟩
   have hv2 := vc.preserves_mem_write sa sb
     (hfa2.unpriv.mode.debugModeEq.symm.trans hpa.unpriv.unpriv.mode.debugModeEq)
     (hfa2.unpriv.mode.privilegeEq.symm.trans hpa.unpriv.unpriv.mode.privilegeEq)
     hctrl12 htlb12 (hmem12.toOutside R.sandboxPAddr) hpa.vmem
   exact ⟨hfa2, hpa.ctrl.trans hctrl12, hv2,
     hpa.hostMem.trans hmem12.toMemTagsEqOn,
-    (hcs2.1 .utidc rfl).symm.trans (hcm1.2.2.2.trans hpa.utidcEq)⟩
+    (hcap2 .utidc rfl).symm.trans (hcm1.2.2.2.trans hpa.utidcEq)⟩
 
 private theorem execute_StoreCapImm_preserves
     {R : VmemRegions} (vc : VmemContract R) (Auth : AuthoritySet)
@@ -823,8 +708,8 @@ private theorem execute_AMOSwapCap_preserves
         exact vc.translate_subpage va 16 acc p pbmt ext_ptw s s_tr hv (by decide) (subpage_of_aligned_16 halign) hvin htr
       rcases hrest with ⟨_, _, _, hs'⟩ | ⟨_, mr, s_mr, hmr, hmr_rest⟩
       · exact hs' ▸ ⟨hfull_tr, hctrl_tr, hv_tr, hhost_tr, hut_tr⟩
-      · have hs_mr : s_mr = s_tr := stateEq_mem_read_cap ctx.tagRam acc pa pbmt aq (aq && rl) false s_tr mr s_mr hmr
-        have ⟨hfull_mr, hmr_cap⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam acc pa pbmt aq (aq && rl) false hpa s_tr mr s_mr hfull_tr hmr
+      · have hs_mr : s_mr = s_tr := stateEq_mem_read_cap ctx.tagRam ctx.plat acc pa pbmt aq (aq && rl) false s_tr mr s_mr hmr
+        have ⟨hfull_mr, hmr_cap⟩ := mem_read_cap_fullUnprivOn R.sandboxPAddr Auth s ctx.tagRam ctx.plat acc pa pbmt aq (aq && rl) false hpa s_tr mr s_mr hfull_tr hmr
         cases mr with
         | Err _ => exact hmr_rest.2 ▸ ⟨hfull_mr, hs_mr ▸ hctrl_tr, hs_mr ▸ hv_tr, hs_mr ▸ hhost_tr, hs_mr ▸ hut_tr⟩
         | Ok v =>
@@ -1135,87 +1020,46 @@ theorem execute_SFENCE_VMA_user_illegal (rs1 rs2 : regidx) (s : State) (res : Ex
   obtain ⟨hres, hs'⟩ := pure_ok_iff.mp hinner
   exact ⟨hres.symm, hs'.symm⟩
 
-private theorem writeReg_tlb_erase_preserves (htag : TagRamContract)
-    (s0 s s' : State) (t : Vector (Option TLB_Entry) 64) (i : Nat) (hi : i < 64)
-    (ht : s.regs.get? Register.tlb = some t)
-    (htlb : TlbSubset s0 s)
-    (hrun : (writeReg Register.tlb (vectorUpdate t i none)).run s = .ok () s') :
-    NonCapStep s s' ∧ CtrlRegsEq s s' ∧ TlbSubset s0 s' ∧ MemTagsEq s s' := by
-  have hnc := NonCapRel.writeReg_nonCap htag Register.tlb rfl (vectorUpdate t i none) s () s' hrun
-  have hs' := writeReg_ok_elim hrun
-  rw [hs'] at hnc ⊢
-  refine ⟨hnc, ⟨fun r hr => ?_, ?_⟩, ?_, ⟨rfl, fun ta b => htag.read_indep_regs_mem ta s _ s.mem b⟩⟩
-  · have hne : (Register.tlb == r) = false :=
-      beq_eq_false_iff_ne.mpr fun h => by subst h; simp [isCtrlReg] at hr
-    dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp [hne]
-  · unfold MstatusCtrlEq; dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp
-  · intro j hj ent ⟨t', ht', hent⟩
-    dsimp only at ht'
-    rw [Std.ExtDHashMap.get?_insert] at ht'
-    simp only [beq_self_eq_true, ↓reduceDIte, cast_eq, Option.some.injEq] at ht'
-    subst ht'
-    by_cases hji : j = i
-    · subst hji
-      simp only [vectorUpdate, Vector.getElem_set!_self hj] at hent
-      cases hent
-    · have hget : t[j]'hj = some ent := by
-        simpa [vectorUpdate, Vector.getElem_set!_ne hj (Ne.symm hji)] using hent
-      exact htlb j hj ent ⟨t, ht, hget⟩
-
-/-- `flush_TLB` preserves `NonCapStep`, `CtrlRegsEq`, `MemTagsEq`, and monotonically shrinks `tlb`
-    (`TlbSubset s0 s'`). -/
-theorem flush_TLB_preserves_ctrl_mem_tlbSubset (htag : TagRamContract)
+/-- `flush_TLB` preserves `NonCapStep`, `CtrlRegsEq`, and `MemTagsEq`. -/
+theorem flush_TLB_preserves_nonCap_ctrl_mem (htag : TagRamContract)
     (asid : Option (BitVec 16)) (addr : Option (BitVec 64))
-    (s0 s s' : State)
-    (htlb : TlbSubset s0 s)
+    (s s' : State)
     (hrun : (flush_TLB asid addr).run s = .ok () s') :
-    NonCapStep s s' ∧ CtrlRegsEq s s' ∧ TlbSubset s0 s' ∧ MemTagsEq s s' := by
-  let P (sa sb : State) : Prop :=
-    NonCapStep sa sb ∧ CtrlRegsEq sa sb ∧ TlbSubset s0 sb ∧ MemTagsEq sa sb
-  have hP_refl : ∀ sa, TlbSubset s0 sa → P sa sa :=
-    fun sa h => ⟨NonCapStep.refl sa, CtrlRegsEq.refl sa, h, MemTagsEq.refl sa⟩
+    NonCapStep s s' ∧ CtrlRegsEq s s' ∧ MemTagsEq s s' := by
+  let P (sa sb : State) : Prop := NonCapStep sa sb ∧ CtrlRegsEq sa sb ∧ MemTagsEq sa sb
+  have hP_refl : ∀ sa, P sa sa := fun sa => ⟨NonCapStep.refl sa, CtrlRegsEq.refl sa, MemTagsEq.refl sa⟩
   have hP_trans : ∀ sa sb sc, P sa sb → P sb sc → P sa sc :=
-    fun _ _ _ h1 h2 => ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h2.2.2.1, h1.2.2.2.trans h2.2.2.2⟩
+    fun _ _ _ h1 h2 => ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.trans h2.2.2⟩
   unfold flush_TLB at hrun
   sail_step hrun => t0, s1, ht0; rw [(readReg_ok_elim ht0).2] at hrun
   sail_step hrun => u, s2, hu; rw [(pure_ok_iff.mp hu).2.symm] at hrun
   sail_step hrun => lv, s3, hloop
   rw [← (pure_ok_iff.mp hrun).2]
-  have hlen : (Vector.length t0 : Int) - 1 = 63 := by simp [Vector.length]
-  refine intRange_forIn'_preserves (P := P s) _ () (fun i _ acc => _) ?_ (hP_refl s htlb) hloop
-  intro i hmem _ sa step sb hPsa hstep
-  have hbounds : 0 ≤ i ∧ i ≤ 63 := by
-    have hm : 0 ≤ i ∧ i ≤ u := by simpa [Membership.mem] using hmem.1
-    have hu_eq : u = (Vector.length t0 : Int) - 1 := (pure_ok_iff.mp hu).1.symm
-    omega
-  have hsub := hPsa.2.2.1
+  refine intRange_forIn'_preserves (P := P s) _ () (fun i _ acc => _) ?_ (hP_refl s) hloop
+  intro i _ _ sa _ sb hPsa hstep
   have hstep_rel : P sa sb := by
-    sail_step hstep => t, st, ht
-    obtain ⟨hget, hst⟩ := readReg_ok_elim ht; rw [hst] at hstep
+    sail_step hstep => t, st, ht; rw [(readReg_ok_elim ht).2] at hstep
     cases hopt : GetElem?.getElem! t i with
     | none =>
       simp only [hopt] at hstep
-      sail_step hstep => _, s_if, hif
-      rw [(pure_ok_iff.mp hif).2.symm] at hstep
-      simp only [pure_bind] at hstep
-      rw [← (pure_ok_iff.mp hstep).2]; exact hP_refl sa hsub
+      sail_step hstep => _, s_if, hif; rw [(pure_ok_iff.mp hif).2.symm] at hstep
+      simp only [pure_bind] at hstep; rw [← (pure_ok_iff.mp hstep).2]; exact hP_refl sa
     | some entry =>
       simp only [hopt] at hstep
-      sail_step hstep => _, s_if, hif
-      simp only [pure_bind] at hstep
+      sail_step hstep => _, s_if, hif; simp only [pure_bind] at hstep
       rw [← (pure_ok_iff.mp hstep).2]
       by_cases hf : flush_TLB_Entry entry asid addr = true
       · simp only [hf, ↓reduceIte] at hif
-        sail_step hif => t2, st2, ht2
-        obtain ⟨hget2, hst2⟩ := readReg_ok_elim ht2; rw [hst2] at hif
-        have hlt : i.toNat < 64 := by omega
-        have hi_eq : (i.toNat : Int) = i := by omega
-        have heq_t : t2 = t := by rw [hget] at hget2; exact Option.some.inj hget2.symm
-        subst t2
-        exact writeReg_tlb_erase_preserves htag s0 sa s_if t i.toNat hlt hget hsub
-          (by simpa [hi_eq] using hif)
+        sail_step hif => t2, st2, ht2; rw [(readReg_ok_elim ht2).2] at hif
+        have hnc := NonCapRel.writeReg_nonCap htag Register.tlb rfl _ sa () s_if hif
+        have hs := writeReg_ok_elim hif
+        refine ⟨hnc, ⟨fun r hr => ?_, ?_⟩, ⟨by rw [hs], fun ta b => by rw [hs]; exact htag.read_indep_regs_mem ta sa _ sa.mem b⟩⟩
+        · have hne : (Register.tlb == r) = false :=
+            beq_eq_false_iff_ne.mpr fun h => by subst h; simp [isCtrlReg] at hr
+          rw [hs]; dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp [hne]
+        · unfold MstatusCtrlEq; rw [hs]; dsimp only; rw [Std.ExtDHashMap.get?_insert]; simp
       · simp only [hf, Bool.false_eq_true, ↓reduceIte] at hif
-        rw [← (pure_ok_iff.mp hif).2]; exact hP_refl sa hsub
+        rw [← (pure_ok_iff.mp hif).2]; exact hP_refl sa
   exact hP_trans s sa sb hPsa hstep_rel
 
 theorem execute_SFENCE_VMA_supervisor_preserves {R : VmemRegions} (vc : VmemContract R) (htag : TagRamContract)
@@ -1236,11 +1080,8 @@ theorem execute_SFENCE_VMA_supervisor_preserves {R : VmemRegions} (vc : VmemCont
     exact ⟨NonCapStep.refl s, CtrlRegsEq.refl s, hvmem, MemTagsEq.refl s⟩
   · sail_step hinner => _, s_fl, hfl
     rw [← (pure_ok_iff.mp hinner).2]
-    obtain ⟨hnc, hc, htlb_sub, hmem⟩ :=
-      flush_TLB_preserves_ctrl_mem_tlbSubset htag asid addr s s s_fl (TlbSubset.refl s) hfl
-    exact ⟨hnc, hc,
-      vc.preserves_mem_write s s_fl hnc.2.1.debugModeEq.symm hnc.2.1.privilegeEq.symm hc htlb_sub (hmem.toOutside R.sandboxPAddr) hvmem,
-      hmem⟩
+    obtain ⟨hnc, hc, hmem⟩ := flush_TLB_preserves_nonCap_ctrl_mem htag asid addr s s_fl hfl
+    exact ⟨hnc, hc, vc.flush_tlb_preserves asid addr s s_fl hvmem hfl, hmem⟩
 
 theorem is_ylen_csr_user_cases (csr : BitVec 12) (hyl : is_ylen_csr csr = true)
     (huser : check_CSR_priv csr .User = true) :
@@ -1638,37 +1479,6 @@ theorem doCSR_supervisor_no_asr_preserves {R : VmemRegions} {vc : VmemContract R
           · exact (handle_csr_op_ddc_preserves ctx.tagRam s rs1 rd isImm op isW _ s res s'
               ⟨hfull, CtrlRegsEq.refl s, TlbEq.refl s, MemTagsEq.refl s, rfl⟩ hrun).1
           · simp [isZstidCsrAddr] at hz
-
-/-- Relational characterization of a succeeding `tick_pc ()` step. -/
-theorem tick_pc_ok_elim {s s' : State} {u : Unit}
-    (hrun : (tick_pc ()).run s = .ok u s') :
-    ∃ npcc npc pcc',
-      s.regs.get? Register.nextPCC = some npcc ∧
-      s.regs.get? Register.nextPC = some npc ∧
-      (setCapAddrChecked npcc npc false).run s = .ok pcc' s ∧
-      s' = { s with regs := (s.regs.insert Register.PCC pcc').insert Register.PC npc } := by
-  unfold tick_pc at hrun
-  sail_step hrun => npcc, s1, h1
-  obtain ⟨hget_npcc, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-  sail_step hrun => npc, s2, h2
-  obtain ⟨hget_npc, hs2⟩ := readReg_ok_elim h2; rw [hs2] at hrun
-  sail_step hrun => pcc', s3, h3
-  have ⟨hs3, _, _⟩ := pureSail_setCapAddrChecked npcc npc false s pcc' s3 h3
-  rw [hs3] at hrun h3
-  sail_step hrun => _, s4, h4
-  rw [writeReg_ok_elim h4] at hrun
-  sail_step hrun => npc2, s5, h5
-  obtain ⟨hget_npc2, hs5⟩ := readReg_ok_elim h5; rw [hs5] at hrun
-  have hnpc_eq : npc2 = npc := by
-    have hne : (Register.PCC == Register.nextPC) = false := rfl
-    simp only [Std.ExtDHashMap.get?_insert, hne, Bool.false_eq_true, ↓reduceDIte] at hget_npc2
-    rw [hget_npc] at hget_npc2; cases hget_npc2; rfl
-  rw [hnpc_eq] at hrun
-  sail_step hrun => _, s6, h6
-  rw [writeReg_ok_elim h6] at hrun
-  sail_step hrun => _, s7, h7
-  obtain ⟨_, hs7⟩ := readReg_ok_elim h7; rw [hs7] at hrun
-  exact ⟨npcc, npc, pcc', hget_npcc, hget_npc, h3, (pure_ok_iff.mp hrun).2.symm⟩
 
 theorem tick_pc_ctrlTlbMem (htag : TagRamContract) (s_base : State) :
     PreservesInv (UnprivCapInv.ctrlTlbMem htag s_base).inv (tick_pc ()) :=

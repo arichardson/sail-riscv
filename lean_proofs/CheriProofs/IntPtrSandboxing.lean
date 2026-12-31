@@ -81,167 +81,85 @@ def CapBoundsIn (R : BitVec 64 → Prop) (c : Capability) : Prop :=
 def intPtrSandboxAuth (pcc0 ddc0 : Capability) (Sentries : Capability → Prop) : AuthoritySet :=
   derivableFrom (fun c => c = pcc0 ∨ c = ddc0 ∨ Sentries c)
 
-private theorem packPerms_bit_asr (p : ArchPerms) (g : BitVec 1) (sd : BitVec 4) :
-    _get_BitPerms_ASR (packPerms p g sd) = bool_bits_forwards p.ASR := by
-  have hbf : ∀ b : Bool, bool_bits_forwards b = BitVec.ofBool b := by intro b; cases b <;> rfl
-  rw [packPerms_eq_bv, hbf]
-  unfold _get_BitPerms_ASR Sail.BitVec.extractLsb
-  rcases p with ⟨r, w, c, x, lm, sl, lg, asr⟩
-  cases sys_cheri_zylg <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> bv_decide
-
-private theorem packPerms_bit_w (p : ArchPerms) (g : BitVec 1) (sd : BitVec 4) :
-    _get_BitPerms_W (packPerms p g sd) = bool_bits_forwards p.W := by
-  have hbf : ∀ b : Bool, bool_bits_forwards b = BitVec.ofBool b := by intro b; cases b <;> rfl
-  rw [packPerms_eq_bv, hbf]
-  unfold _get_BitPerms_W Sail.BitVec.extractLsb
-  rcases p with ⟨r, w, c, x, lm, sl, lg, asr⟩
-  cases sys_cheri_zylg <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> bv_decide
-
-private theorem packPerms_bit_r (p : ArchPerms) (g : BitVec 1) (sd : BitVec 4) :
-    _get_BitPerms_R (packPerms p g sd) = bool_bits_forwards p.R := by
-  have hbf : ∀ b : Bool, bool_bits_forwards b = BitVec.ofBool b := by intro b; cases b <;> rfl
-  rw [packPerms_eq_bv, hbf]
-  unfold _get_BitPerms_R Sail.BitVec.extractLsb
-  rcases p with ⟨r, w, c, x, lm, sl, lg, asr⟩
-  cases sys_cheri_zylg <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> bv_decide
+private theorem permsLeq_archPermsSubset {c1 c2 : Capability} {p1 p2 : BitVec 64}
+    (hp1 : capPackedPerms c1 = some p1) (hp2 : capPackedPerms c2 = some p2)
+    (hle : permsLeq p1 p2) :
+    ∃ ap1 ap2,
+      (∀ s, (getArchPerms c1).run s = .ok (some ap1) s) ∧
+      (∀ s, (getArchPerms c2).run s = .ok (some ap2) s) ∧
+      archPermsSubset ap1 ap2 := by
+  unfold capPackedPerms at hp1 hp2
+  cases hga1 : (getArchPerms c1).run default with
+  | error _ _ => rw [hga1] at hp1; cases hp1
+  | ok opt1 s1 =>
+    rw [hga1] at hp1
+    cases opt1 with
+    | none => cases hp1
+    | some ap1 =>
+      cases hp1
+      cases hga2 : (getArchPerms c2).run default with
+      | error _ _ => rw [hga2] at hp2; cases hp2
+      | ok opt2 s2 =>
+        rw [hga2] at hp2
+        cases opt2 with
+        | none => cases hp2
+        | some ap2 =>
+          cases hp2
+          obtain ⟨_, _, htr1⟩ := pureSail_getArchPerms c1 default (some ap1) s1 hga1
+          obtain ⟨_, _, htr2⟩ := pureSail_getArchPerms c2 default (some ap2) s2 hga2
+          exact ⟨ap1, ap2, htr1, htr2, (packPerms_subset_iff ap1 ap2 c1.g c2.g c1.sd_perms c2.sd_perms).mp hle |>.1⟩
 
 private theorem permsLeq_asr_false {c1 c2 : Capability} {p1 p2 : BitVec 64}
     (hp1 : capPackedPerms c1 = some p1) (hp2 : capPackedPerms c2 = some p2)
-    (hle : permsLeq p1 p2)
-    (h2 : ∀ s b s', (canASR c2).run s = .ok b s' → b = false) :
+    (hle : permsLeq p1 p2) (h2 : ∀ s b s', (canASR c2).run s = .ok b s' → b = false) :
     ∀ s b s', (canASR c1).run s = .ok b s' → b = false := by
-  unfold capPackedPerms at hp1 hp2
-  cases hga1 : (getArchPerms c1).run default with
-  | error e s' => rw [hga1] at hp1; cases hp1
-  | ok opt1 s1 =>
-    rw [hga1] at hp1
-    cases opt1 with
-    | none => cases hp1
-    | some ap1 =>
-      cases hp1
-      cases hga2 : (getArchPerms c2).run default with
-      | error e s' => rw [hga2] at hp2; cases hp2
-      | ok opt2 s2 =>
-        rw [hga2] at hp2
-        cases opt2 with
-        | none => cases hp2
-        | some ap2 =>
-          cases hp2
-          obtain ⟨_, _, htr1⟩ := pureSail_getArchPerms c1 default (some ap1) s1 hga1
-          obtain ⟨_, _, htr2⟩ := pureSail_getArchPerms c2 default (some ap2) s2 hga2
-          have h2_ap : ap2.ASR = false := by
-            have hrun2 : (canASR c2).run default = .ok ap2.ASR default := by
-              unfold canASR getArchPermsLegalized
-              simp only [bind_assoc, pure_bind, esm_bind_ok (htr2 default)]; rfl
-            exact h2 default ap2.ASR default hrun2
-          have h1_ap : ap1.ASR = false := by
-            have hbit : _get_BitPerms_ASR (packPerms ap1 c1.g c1.sd_perms) &&&
-                        _get_BitPerms_ASR (packPerms ap2 c2.g c2.sd_perms) =
-                        _get_BitPerms_ASR (packPerms ap1 c1.g c1.sd_perms) := by
-              unfold permsLeq at hle
-              have := congrArg _get_BitPerms_ASR hle
-              have hand : ∀ x y : BitVec 64,
-                  _get_BitPerms_ASR (x &&& y) = _get_BitPerms_ASR x &&& _get_BitPerms_ASR y := by
-                intro x y; unfold _get_BitPerms_ASR Sail.BitVec.extractLsb; bv_decide
-              rw [hand] at this; exact this
-            rw [packPerms_bit_asr, packPerms_bit_asr, h2_ap] at hbit
-            cases h : ap1.ASR <;> simp [h, bool_bits_forwards] at hbit ⊢
-          intro s b s' hrun1
-          unfold canASR getArchPermsLegalized at hrun1
-          simp only [bind_assoc, pure_bind, esm_bind_ok (htr1 s), pure_ok_iff] at hrun1
-          exact hrun1.1.symm.trans h1_ap
+  obtain ⟨ap1, ap2, htr1, htr2, hsub⟩ := permsLeq_archPermsSubset hp1 hp2 hle
+  have h2_ap : ap2.ASR = false := h2 default ap2.ASR default (by
+    unfold canASR getArchPermsLegalized; simp only [bind_assoc, pure_bind, esm_bind_ok (htr2 default)]; rfl)
+  have h1_ap : ap1.ASR = false := by
+    cases h : ap1.ASR
+    · rfl
+    · exact absurd (hsub.2.2.2.2.2.2.2 h) (by simp [h2_ap])
+  intro s b s' hrun1
+  unfold canASR getArchPermsLegalized at hrun1
+  simp only [bind_assoc, pure_bind, esm_bind_ok (htr1 s), pure_ok_iff] at hrun1
+  exact hrun1.1.symm.trans h1_ap
 
 private theorem permsLeq_w_false {c1 c2 : Capability} {p1 p2 : BitVec 64}
     (hp1 : capPackedPerms c1 = some p1) (hp2 : capPackedPerms c2 = some p2)
-    (hle : permsLeq p1 p2)
-    (h2 : (canW c2).run default = .ok false default) :
+    (hle : permsLeq p1 p2) (h2 : (canW c2).run default = .ok false default) :
     ∀ s b s', (canW c1).run s = .ok b s' → b = false := by
-  unfold capPackedPerms at hp1 hp2
-  cases hga1 : (getArchPerms c1).run default with
-  | error e s' => rw [hga1] at hp1; cases hp1
-  | ok opt1 s1 =>
-    rw [hga1] at hp1
-    cases opt1 with
-    | none => cases hp1
-    | some ap1 =>
-      cases hp1
-      cases hga2 : (getArchPerms c2).run default with
-      | error e s' => rw [hga2] at hp2; cases hp2
-      | ok opt2 s2 =>
-        rw [hga2] at hp2
-        cases opt2 with
-        | none => cases hp2
-        | some ap2 =>
-          cases hp2
-          obtain ⟨_, _, htr1⟩ := pureSail_getArchPerms c1 default (some ap1) s1 hga1
-          obtain ⟨_, _, htr2⟩ := pureSail_getArchPerms c2 default (some ap2) s2 hga2
-          have h2_ap : ap2.W = false := by
-            have hrun2 : (canW c2).run default = .ok ap2.W default := by
-              unfold canW getArchPermsLegalized
-              simp only [bind_assoc, pure_bind, esm_bind_ok (htr2 default)]; rfl
-            rw [hrun2] at h2; exact (EStateM.Result.ok.inj h2).1
-          have h1_ap : ap1.W = false := by
-            have hbit : _get_BitPerms_W (packPerms ap1 c1.g c1.sd_perms) &&&
-                        _get_BitPerms_W (packPerms ap2 c2.g c2.sd_perms) =
-                        _get_BitPerms_W (packPerms ap1 c1.g c1.sd_perms) := by
-              unfold permsLeq at hle
-              have := congrArg _get_BitPerms_W hle
-              have hand : ∀ x y : BitVec 64,
-                  _get_BitPerms_W (x &&& y) = _get_BitPerms_W x &&& _get_BitPerms_W y := by
-                intro x y; unfold _get_BitPerms_W Sail.BitVec.extractLsb; bv_decide
-              rw [hand] at this; exact this
-            rw [packPerms_bit_w, packPerms_bit_w, h2_ap] at hbit
-            cases h : ap1.W <;> simp [h, bool_bits_forwards] at hbit ⊢
-          intro s b s' hrun1
-          unfold canW getArchPermsLegalized at hrun1
-          simp only [bind_assoc, pure_bind, esm_bind_ok (htr1 s), pure_ok_iff] at hrun1
-          exact hrun1.1.symm.trans h1_ap
+  obtain ⟨ap1, ap2, htr1, htr2, hsub⟩ := permsLeq_archPermsSubset hp1 hp2 hle
+  have h2_ap : ap2.W = false := by
+    have hr : (canW c2).run default = .ok ap2.W default := by
+      unfold canW getArchPermsLegalized; simp only [bind_assoc, pure_bind, esm_bind_ok (htr2 default)]; rfl
+    rw [hr] at h2; exact (EStateM.Result.ok.inj h2).1
+  have h1_ap : ap1.W = false := by
+    cases h : ap1.W
+    · rfl
+    · exact absurd (hsub.2.1 h) (by simp [h2_ap])
+  intro s b s' hrun1
+  unfold canW getArchPermsLegalized at hrun1
+  simp only [bind_assoc, pure_bind, esm_bind_ok (htr1 s), pure_ok_iff] at hrun1
+  exact hrun1.1.symm.trans h1_ap
 
 private theorem permsLeq_r_false {c1 c2 : Capability} {p1 p2 : BitVec 64}
     (hp1 : capPackedPerms c1 = some p1) (hp2 : capPackedPerms c2 = some p2)
-    (hle : permsLeq p1 p2)
-    (h2 : (canR c2).run default = .ok false default) :
+    (hle : permsLeq p1 p2) (h2 : (canR c2).run default = .ok false default) :
     ∀ s b s', (canR c1).run s = .ok b s' → b = false := by
-  unfold capPackedPerms at hp1 hp2
-  cases hga1 : (getArchPerms c1).run default with
-  | error e s' => rw [hga1] at hp1; cases hp1
-  | ok opt1 s1 =>
-    rw [hga1] at hp1
-    cases opt1 with
-    | none => cases hp1
-    | some ap1 =>
-      cases hp1
-      cases hga2 : (getArchPerms c2).run default with
-      | error e s' => rw [hga2] at hp2; cases hp2
-      | ok opt2 s2 =>
-        rw [hga2] at hp2
-        cases opt2 with
-        | none => cases hp2
-        | some ap2 =>
-          cases hp2
-          obtain ⟨_, _, htr1⟩ := pureSail_getArchPerms c1 default (some ap1) s1 hga1
-          obtain ⟨_, _, htr2⟩ := pureSail_getArchPerms c2 default (some ap2) s2 hga2
-          have h2_ap : ap2.R = false := by
-            have hrun2 : (canR c2).run default = .ok ap2.R default := by
-              unfold canR getArchPermsLegalized
-              simp only [bind_assoc, pure_bind, esm_bind_ok (htr2 default)]; rfl
-            rw [hrun2] at h2; exact (EStateM.Result.ok.inj h2).1
-          have h1_ap : ap1.R = false := by
-            have hbit : _get_BitPerms_R (packPerms ap1 c1.g c1.sd_perms) &&&
-                        _get_BitPerms_R (packPerms ap2 c2.g c2.sd_perms) =
-                        _get_BitPerms_R (packPerms ap1 c1.g c1.sd_perms) := by
-              unfold permsLeq at hle
-              have := congrArg _get_BitPerms_R hle
-              have hand : ∀ x y : BitVec 64,
-                  _get_BitPerms_R (x &&& y) = _get_BitPerms_R x &&& _get_BitPerms_R y := by
-                intro x y; unfold _get_BitPerms_R Sail.BitVec.extractLsb; bv_decide
-              rw [hand] at this; exact this
-            rw [packPerms_bit_r, packPerms_bit_r, h2_ap] at hbit
-            cases h : ap1.R <;> simp [h, bool_bits_forwards] at hbit ⊢
-          intro s b s' hrun1
-          unfold canR getArchPermsLegalized at hrun1
-          simp only [bind_assoc, pure_bind, esm_bind_ok (htr1 s), pure_ok_iff] at hrun1
-          exact hrun1.1.symm.trans h1_ap
+  obtain ⟨ap1, ap2, htr1, htr2, hsub⟩ := permsLeq_archPermsSubset hp1 hp2 hle
+  have h2_ap : ap2.R = false := by
+    have hr : (canR c2).run default = .ok ap2.R default := by
+      unfold canR getArchPermsLegalized; simp only [bind_assoc, pure_bind, esm_bind_ok (htr2 default)]; rfl
+    rw [hr] at h2; exact (EStateM.Result.ok.inj h2).1
+  have h1_ap : ap1.R = false := by
+    cases h : ap1.R
+    · rfl
+    · exact absurd (hsub.1 h) (by simp [h2_ap])
+  intro s b s' hrun1
+  unfold canR getArchPermsLegalized at hrun1
+  simp only [bind_assoc, pure_bind, esm_bind_ok (htr1 s), pure_ok_iff] at hrun1
+  exact hrun1.1.symm.trans h1_ap
 
 /-- `intPtrSandboxAuth pcc0 ddc0 Sentries` carries no `ASR` when none of its generators
     carry `ASR`. -/
@@ -404,107 +322,9 @@ theorem cheri_registers_enabled_congr {s1 s2 : State} {b : Bool}
     (hpriv : s2.regs.get? Register.true_cur_privilege = s1.regs.get? Register.true_cur_privilege)
     (hctrl : CtrlRegsEq s1 s2)
     (hrun : (cheri_registers_enabled ()).run s1 = .ok b s1) :
-    (cheri_registers_enabled ()).run s2 = .ok b s2 := by
-  have hcur_y : ∀ {e : Bool},
-      (currentlyEnabled .Ext_Y).run s1 = .ok e s1 →
-      (currentlyEnabled .Ext_Y).run s2 = .ok e s2 := by
-    intro e he
-    unfold currentlyEnabled at he ⊢
-    cases hy : hartSupports .Ext_Y with
-    | false =>
-      rw [hy] at he
-      rw [andM_run_false (rfl : (pure false : SailM Bool).run s1 = .ok false s1)] at he
-      obtain ⟨rfl, _⟩ := pure_ok_iff.mp he
-      exact andM_run_false rfl
-    | true =>
-      rw [hy] at he
-      rw [andM_run_true (rfl : (pure true : SailM Bool).run s1 = .ok true s1)] at he
-      rw [andM_run_true (rfl : (pure true : SailM Bool).run s2 = .ok true s2)]
-      change (readReg Register.misa >>= fun a => pure (_get_Misa_Y a == 1#1)).run s1 = _ at he
-      change (readReg Register.misa >>= fun a => pure (_get_Misa_Y a == 1#1)).run s2 = _
-      sail_step he => mv, sm, hm
-      obtain ⟨hgm, hsm⟩ := readReg_ok_elim hm; rw [hsm] at he
-      rw [esm_bind_ok (readReg_eval ((hctrl.regs .misa rfl).trans hgm))]
-      obtain ⟨rfl, _⟩ := pure_ok_iff.mp he; rfl
-  have hcur_s : ∀ {e : Bool},
-      (currentlyEnabled .Ext_S).run s1 = .ok e s1 →
-      (currentlyEnabled .Ext_S).run s2 = .ok e s2 := by
-    intro e he
-    unfold currentlyEnabled at he ⊢
-    cases hs : hartSupports .Ext_S with
-    | false =>
-      rw [hs] at he
-      rw [andM_run_false (rfl : (pure false : SailM Bool).run s1 = .ok false s1)] at he
-      obtain ⟨rfl, _⟩ := pure_ok_iff.mp he
-      exact andM_run_false rfl
-    | true =>
-      rw [hs] at he
-      rw [andM_run_true (rfl : (pure true : SailM Bool).run s1 = .ok true s1)] at he
-      rw [andM_run_true (rfl : (pure true : SailM Bool).run s2 = .ok true s2)]
-      sail_step he => mv, sm, hm
-      obtain ⟨hgm, hsm⟩ := readReg_ok_elim hm; rw [hsm] at he
-      rw [esm_bind_ok (readReg_eval ((hctrl.regs .misa rfl).trans hgm))]
-      cases hms : _get_Misa_S mv == 1#1 with
-      | false =>
-        rw [hms] at he
-        rw [andM_run_false (rfl : (pure false : SailM Bool).run s1 = .ok false s1)] at he
-        obtain ⟨rfl, _⟩ := pure_ok_iff.mp he
-        exact andM_run_false rfl
-      | true =>
-        rw [hms] at he
-        rw [andM_run_true (rfl : (pure true : SailM Bool).run s1 = .ok true s1)] at he
-        rw [andM_run_true (rfl : (pure true : SailM Bool).run s2 = .ok true s2)]
-        unfold currentlyEnabled at he ⊢
-        obtain ⟨rfl, _⟩ := pure_ok_iff.mp he; rfl
-  unfold cheri_registers_enabled at hrun ⊢
-  sail_step hrun => dbg, sa, hda
-  obtain ⟨hgd, hsa⟩ := readReg_ok_elim hda; rw [hsa] at hrun
-  rw [esm_bind_ok (readReg_eval (hdbg.trans hgd))]
-  cases dbg with
-  | true =>
-    simp only [↓reduceIte, pure_ok_iff] at hrun ⊢
-    exact ⟨hrun.1, trivial⟩
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte] at hrun ⊢
-    rcases andM_ok_elim hrun with ⟨hyf, hb⟩ | ⟨s1', hy1, hrest⟩
-    · subst hb
-      have hys := stateEq_currentlyEnabled .Ext_Y s1 false _ hyf
-      exact andM_run_false (hcur_y (hys ▸ hyf))
-    · have hys := stateEq_currentlyEnabled .Ext_Y s1 true s1' hy1
-      rw [hys] at hy1 hrest
-      rw [andM_run_true (hcur_y hy1)]
-      sail_step hrest => p, sp, hp
-      have hcp_eq := stateEq_cur_privilege s1 p sp hp; rw [hcp_eq] at hrest
-      have hgp : s1.regs.get? Register.true_cur_privilege = some p := by
-        unfold cur_privilege at hp; rw [esm_bind_ok (readReg_eval hgd)] at hp
-        exact (readReg_ok_elim hp).1
-      have hcur2 : (cur_privilege ()).run s2 = .ok p s2 := by
-        unfold cur_privilege
-        rw [esm_bind_ok (readReg_eval (hdbg.trans hgd))]
-        exact readReg_eval (hpriv.trans hgp)
-      rw [esm_bind_ok hcur2]
-      sail_step hrest => menv, sme, hme
-      obtain ⟨hgme, hsme⟩ := readReg_ok_elim hme; rw [hsme] at hrest
-      rw [esm_bind_ok (readReg_eval ((hctrl.regs .menvcfg rfl).trans hgme))]
-      sail_step hrest => senv, sse, hse
-      obtain ⟨hgse, hsse⟩ := readReg_ok_elim hse; rw [hsse] at hrest
-      rw [esm_bind_ok (readReg_eval ((hctrl.regs .senvcfg rfl).trans hgse))]
-      unfold feature_enabled_for_priv at hrest ⊢
-      cases p with
-      | Machine => obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]; rfl
-      | Supervisor => obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]; rfl
-      | User =>
-        cases hcond : BitVec.access (_get_MEnvcfg_Y menv) 0 == 1#1 with
-        | false =>
-          simp only [hcond, andM_pure_false] at hrest ⊢
-          obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]
-        | true =>
-          simp only [hcond, andM_pure_true] at hrest ⊢
-          sail_step hrest => se, sse2, hse2
-          have hse_eq := stateEq_currentlyEnabled .Ext_S s1 se sse2 hse2
-          rw [hse_eq] at hrest
-          rw [esm_bind_ok (hcur_s (hse_eq ▸ hse2))]
-          obtain ⟨hb, _⟩ := pure_ok_iff.mp hrest; rw [hb]; rfl
+    (cheri_registers_enabled ()).run s2 = .ok b s2 :=
+  cheri_registers_enabled_congr_regs hdbg hpriv
+    (hctrl.regs .misa rfl) (hctrl.regs .menvcfg rfl) (hctrl.regs .senvcfg rfl) hrun
 
 /-- `effective_cheri_mode ()` depends only on `debug_mode_active`, `true_cur_privilege`,
     `CtrlRegsEq`, and `PCC`. -/
@@ -514,22 +334,9 @@ theorem effective_cheri_mode_congr {s1 s2 : State} {m : PointerMode}
     (hctrl : CtrlRegsEq s1 s2)
     (hpcc : s2.regs.get? Register.PCC = s1.regs.get? Register.PCC)
     (hrun : (effective_cheri_mode ()).run s1 = .ok m s1) :
-    (effective_cheri_mode ()).run s2 = .ok m s2 := by
-  unfold effective_cheri_mode at hrun ⊢
-  sail_step hrun => cre, sc, hcre
-  have hsc := stateEq_cheri_registers_enabled s1 cre sc hcre; rw [hsc] at hrun
-  rw [esm_bind_ok (cheri_registers_enabled_congr hdbg hpriv hctrl (hsc ▸ hcre))]
-  cases cre with
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte, pure_ok_iff] at hrun ⊢
-    exact ⟨hrun.1, trivial⟩
-  | true =>
-    simp only [↓reduceIte] at hrun ⊢
-    sail_step hrun => p, sp, hp
-    obtain ⟨hgp, hsp⟩ := readReg_ok_elim hp; rw [hsp] at hrun
-    rw [esm_bind_ok (readReg_eval (hpcc.trans hgp))]
-    obtain ⟨_, _, htr⟩ := pureSail_getCapMode p s1 m s1 hrun
-    exact htr s2
+    (effective_cheri_mode ()).run s2 = .ok m s2 :=
+  effective_cheri_mode_congr_regs hdbg hpriv
+    (hctrl.regs .misa rfl) (hctrl.regs .menvcfg rfl) (hctrl.regs .senvcfg rfl) hpcc hrun
 
 /-- Exact specification of `YMODESW mode`: leaves `nextPCC` unchanged if
     `getCapMode PCC = mode`, and otherwise updates `nextPCC` to

@@ -4,7 +4,7 @@
   Shared full-ISA 386-instruction dispatch infrastructure over Sail's top-level
   executor `LeanRV64D.Functions.execute (instr : instruction)`, used by both:
     - `CheriProofs.NoMalformedTag` (`execute_all_well_formed`, `cheri_no_tagged_malformed_or_reserved_without_mem_fault`)
-    - `CheriProofs.CapMonotonicity` (`execute_all_monotonicity`, `execute_all_unpriv_monotonicity`, `execute_all_user_step_monotonicity`)
+    - `CheriProofs.CapMonotonicity` (`execute_all_monotonicity`)
 
   Contains:
     1. `derive_noncap` / `derive_noncap_execute`: single bottom-up cache of `NonCapRel`
@@ -162,13 +162,19 @@ structure UnprivStrictCtx (U : UnprivCapInv)
   memInv : UnprivMemInv U VAddrOk PAddrOk
   bounds : BoundsNarrowingClosed U
 
+structure UnprivNoStoreCtx (U : UnprivCapInv) : Prop where
+  clearG : ClosedUnderClearGlobal U
+  bounds : BoundsNarrowingClosed U
+  unsealOk : ∀ c, U.cap c → U.cap (unsealCap c)
+
 /-- O(1) per-branch dispatcher for `PreservesInv FullWellFormed (execute ...)`,
     `PreservesInv (FullUnprivInv Auth s0) (execute ...)`,
     `PreservesInv (FullUnprivInvOn Region Auth s0) (execute ...)`,
     and custom state invariants via `ncLiftTerm`. Dispatches pure-return,
     `nonCapExt`, and unprivileged CHERI instructions in O(1) with zero backtracking. -/
 private def dispatchExecuteImpl (uTerm ctxTerm : Syntax) (skipSentry : Bool)
-    (ncLiftTerm : Option Syntax := none) (skipZylgClearG : Bool := false) : TacticM Unit := do
+    (ncLiftTerm : Option Syntax := none) (skipZylgClearG : Bool := false)
+    (skipCapStore : Bool := false) : TacticM Unit := do
   let goal ← getMainGoal
   goal.withContext do
     let target ← instantiateMVars (← goal.getType)
@@ -219,6 +225,8 @@ private def dispatchExecuteImpl (uTerm ctxTerm : Syntax) (skipSentry : Bool)
         return
       if skipZylgClearG && (kind == .loadInv || kind == .clearG) then
         return
+      if skipCapStore && (kind == .memInv || kind == .loadInv) then
+        return
       let isRegion := invExpr.getAppFn.isConstOf ``FullUnprivInvOn
       if skipSentry && isRegion && (kind == .memInv || kind == .loadInv) then
         return
@@ -240,18 +248,24 @@ private def dispatchExecuteImpl (uTerm ctxTerm : Syntax) (skipSentry : Bool)
           if skipSentry && isRegion then
             return
           else
-            let projG := if skipSentry then ``UnprivNoSentryCtx.clearG else ``UnprivStepCtx.clearG
+            let projG :=
+              if skipCapStore then ``UnprivNoStoreCtx.clearG
+              else if skipSentry then ``UnprivNoSentryCtx.clearG
+              else ``UnprivStepCtx.clearG
             pure #[uExpr, ← mkAppM projG #[ctxExpr]]
         | .bounds =>
           if skipSentry && isRegion then
             pure #[uExpr, ctxExpr]
           else
             let proj :=
-              if skipZylgClearG then ``UnprivStrictCtx.bounds
+              if skipCapStore then ``UnprivNoStoreCtx.bounds
+              else if skipZylgClearG then ``UnprivStrictCtx.bounds
               else if skipSentry then ``UnprivNoSentryCtx.bounds
               else ``UnprivStepCtx.bounds
             pure #[uExpr, ← mkAppM proj #[ctxExpr]]
-        | .unseal => pure #[uExpr, ← mkAppM ``UnprivStepCtx.unsealOk #[ctxExpr]]
+        | .unseal =>
+          let proj := if skipCapStore then ``UnprivNoStoreCtx.unsealOk else ``UnprivStepCtx.unsealOk
+          pure #[uExpr, ← mkAppM proj #[ctxExpr]]
       let prf ← mkAppM thmName (leadArgs ++ mArgs)
       goal.assign prf
       return
@@ -270,6 +284,9 @@ elab "dispatch_execute_no_sentry_o1_with " uTerm:term ", " ctxTerm:term ", " ncL
 
 elab "dispatch_execute_strict_o1 " uTerm:term ", " ctxTerm:term ", " ncLiftTerm:term : tactic =>
   dispatchExecuteImpl uTerm ctxTerm true (some ncLiftTerm) true
+
+elab "dispatch_execute_no_capstore_o1_with " uTerm:term ", " ctxTerm:term ", " ncLiftTerm:term : tactic =>
+  dispatchExecuteImpl uTerm ctxTerm false (some ncLiftTerm) false true
 
 end ExecuteDispatch
 

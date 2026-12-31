@@ -83,11 +83,6 @@ def stidc    : BitVec 12 := 0x17F#12
 def utidc    : BitVec 12 := 0x07F#12
 def medeleg  : BitVec 12 := 0x302#12
 
-/-- True for the 10 implemented YLEN-wide capability CSRs. -/
-def isImplementedYlenCsr (csr : BitVec 12) : Prop :=
-  csr = mtvec ∨ csr = mscratch ∨ csr = mepc ∨
-  csr = stvec ∨ csr = sscratch ∨ csr = sepc ∨
-  csr = ddc ∨ csr = mtidc ∨ csr = stidc ∨ csr = utidc
 end CsrAddr
 
 /-- True for all 43 `Capability`-typed architectural registers in RV64D. -/
@@ -177,9 +172,6 @@ theorem andM_pure_true {m : SailM Bool} {s : State} :
 theorem andM_pure_false {m : SailM Bool} {s : State} :
     ((Pure.pure false : SailM Bool) <&&> m).run s = EStateM.Result.ok false s := rfl
 
-theorem orM_pure_true {m : SailM Bool} {s : State} :
-    ((Pure.pure true : SailM Bool) <||> m).run s = EStateM.Result.ok true s := rfl
-
 theorem orM_pure_false {m : SailM Bool} {s : State} :
     ((Pure.pure false : SailM Bool) <||> m).run s = m.run s := rfl
 
@@ -190,14 +182,6 @@ theorem andM_run_true {m1 m2 : SailM Bool} {s s1 : State}
 theorem andM_run_false {m1 m2 : SailM Bool} {s s1 : State}
     (h : m1.run s = EStateM.Result.ok false s1) : (m1 <&&> m2).run s = EStateM.Result.ok false s1 := by
   unfold _root_.andM; rw [esm_bind_ok h]; rfl
-
-theorem orM_run_true {m1 m2 : SailM Bool} {s s1 : State}
-    (h : m1.run s = EStateM.Result.ok true s1) : (m1 <||> m2).run s = EStateM.Result.ok true s1 := by
-  unfold _root_.orM; rw [esm_bind_ok h]; rfl
-
-theorem orM_run_false {m1 m2 : SailM Bool} {s s1 : State}
-    (h : m1.run s = EStateM.Result.ok false s1) : (m1 <||> m2).run s = m2.run s1 := by
-  unfold _root_.orM; rw [esm_bind_ok h]; rfl
 
 theorem internal_error_not_ok {α : Type} {file : String} {line : Int} {msg : String}
     {s s' : State} {a : α}
@@ -502,10 +486,6 @@ theorem PureSail.stateEq {α : Type} {m : SailM α} {Q : α → Prop} (h : PureS
     {s s' : State} {a : α} (hrun : m.run s = EStateM.Result.ok a s') : s' = s :=
   h.toStateEq s a s' hrun
 
-theorem PureSail.post {α : Type} {m : SailM α} {P : α → Prop} (h : PureSail m P)
-    {s s' : State} {a : α} (hrun : m.run s = EStateM.Result.ok a s') : P a :=
-  (h s a s' hrun).2.1
-
 theorem PureSail.transfer {α : Type} {m : SailM α} {Q : α → Prop} (h : PureSail m Q)
     {s s' : State} {a : α} (hrun : m.run s = EStateM.Result.ok a s') (s2 : State) :
     m.run s2 = EStateM.Result.ok a s2 :=
@@ -556,11 +536,6 @@ theorem PreservesWellFormed.readReg (r : Register) :
 theorem PreservesWellFormed.writeReg (r : Register) (v : RegisterType r) (hv : RegValWellFormed r v) :
     PreservesWellFormed (LeanRV64D.writeReg r v) (fun _ => True) :=
   writeReg_regPred RegValWellFormed r v hv
-
-theorem PreservesRegs.andM {m1 m2 : SailM Bool}
-    (h1 : PreservesRegs m1 (fun _ => True)) (h2 : PreservesRegs m2 (fun _ => True)) :
-    PreservesRegs (m1 <&&> m2) (fun _ => True) :=
-  PreservesRegs.bind h1 fun b _ => by cases b; exact PreservesRegs.pure trivial; exact h2
 
 theorem PreservesRegs.orM {m1 m2 : SailM Bool}
     (h1 : PreservesRegs m1 (fun _ => True)) (h2 : PreservesRegs m2 (fun _ => True)) :
@@ -733,89 +708,11 @@ theorem forIn_loop_terminating_rel {R : State → State → Prop} {ε β : Type}
           exact htrans h1 (ih (measure val) (hk ▸ hlt) val hinv' rfl sm r0 s1 hl)
   exact go (measure init) init hinit rfl s res s' hrun
 
-/-- Postcondition induction for terminating `SailME` `repeat` (`Lean.Loop.forIn`) loops,
-    using `Lean.Loop.forIn_eq_of_monadTail`. -/
-theorem sailME_forIn_loop_post {ε β : Type} (Q : ε → Prop) (P : β → Prop)
-    (Inv : β → Prop) (measure : β → Nat)
-    (f : Unit → β → SailME ε (ForInStep β))
-    (hf : ∀ b, Inv b → ∀ s r s', (ExceptT.run (f () b)).run s = .ok r s' →
-      match r with
-      | .ok (.done b') => P b'
-      | .ok (.yield b') => Inv b' ∧ measure b' < measure b
-      | .error (.inl _) => True
-      | .error (.inr e) => Q e)
-    (init : β) (hinit : Inv init) :
-    ∀ s r s', (ExceptT.run (ForIn.forIn Lean.Loop.mk init f)).run s = .ok r s' →
-      match r with
-      | .ok b' => P b'
-      | .error (.inl _) => True
-      | .error (.inr e) => Q e := by
-  have go : ∀ k b, Inv b → measure b = k →
-      ∀ s r s', (ExceptT.run (Lean.Loop.forIn Lean.Loop.mk b f)).run s = .ok r s' →
-        match r with
-        | .ok b' => P b'
-        | .error (.inl _) => True
-        | .error (.inr e) => Q e := by
-    intro k
-    induction k using Nat.strongRecOn with
-    | ind k ih =>
-      intro b hinv hk s r s' hrun
-      rw [Lean.Loop.forIn_eq_of_monadTail] at hrun
-      sail_step hrun => e1, s1, h1
-      have hpost := hf b hinv s e1 s1 h1
-      cases e1 with
-      | error e =>
-        obtain ⟨hr, _⟩ := pure_ok_iff.mp hrun
-        subst hr; cases e <;> exact hpost
-      | ok step =>
-        cases step with
-        | done val =>
-          obtain ⟨hr, _⟩ := pure_ok_iff.mp hrun
-          subst hr; exact hpost
-        | yield val =>
-          exact ih (measure val) (hk ▸ hpost.2) val hpost.1 rfl s1 r s' hrun
-  exact go (measure init) init hinit rfl
-
-/-! ### 6. Sail Weakest-Precondition Calculus (`wpPartial` / `wpTotal`) & Totality (`TotalHoare` / `NoError`) -/
+/-! ### 6. Sail Weakest-Precondition Calculus (`wpPartial`) -/
 
 /-- Partial weakest precondition for `SailM`: every `.ok` outcome from `s` satisfies `Q`. -/
 def wpPartial {α : Type} (m : SailM α) (Q : α → State → Prop) (s : State) : Prop :=
   ∀ a s', m.run s = EStateM.Result.ok a s' → Q a s'
-
-/-- Total weakest precondition for `SailM`: `m` succeeds (no `internal_error`, failed
-    `sail_assert`, `sailThrow`, or missing-register error) and its outcome satisfies `Q`. -/
-def wpTotal {α : Type} (m : SailM α) (Q : α → State → Prop) (s : State) : Prop :=
-  ∃ a s', m.run s = EStateM.Result.ok a s' ∧ Q a s'
-
-/-- Total-correctness Hoare triple: whenever `P s`, `m` succeeds without error and satisfies `Q`. -/
-def TotalHoare (P : State → Prop) {α : Type} (m : SailM α) (Q : α → State → Prop) : Prop :=
-  ∀ s, P s → wpTotal m Q s
-
-/-- Absence of errors (`internal_error`, `sail_assert false`, `sailThrow`, missing register). -/
-def NoError (P : State → Prop) {α : Type} (m : SailM α) : Prop :=
-  TotalHoare P m (fun _ _ => True)
-
-/-- Every architectural register is initialized in `s.regs`. -/
-def AllRegsPresent (s : State) : Prop :=
-  ∀ r : Register, (s.regs.get? r).isSome = true
-
-theorem AllRegsPresent.get? {s : State} (h : AllRegsPresent s) (r : Register) :
-    ∃ v : RegisterType r, s.regs.get? r = some v := by
-  cases hg : s.regs.get? r with
-  | none => have := h r; simp [hg] at this
-  | some v => exact ⟨v, rfl⟩
-
-theorem AllRegsPresent.insert {s : State} (h : AllRegsPresent s) (r : Register) (v : RegisterType r) :
-    AllRegsPresent { s with regs := s.regs.insert r v } := fun r' => by
-  dsimp only
-  rw [Std.ExtDHashMap.get?_insert]
-  split
-  · rfl
-  · exact h r'
-
-theorem wpPartial_mono {α : Type} {m : SailM α} {P Q : α → State → Prop} {s : State}
-    (h : wpPartial m P s) (himp : ∀ a s', P a s' → Q a s') : wpPartial m Q s :=
-  fun a s' hr => himp a s' (h a s' hr)
 
 theorem wpPartial_pure {α : Type} (a : α) (Q : α → State → Prop) (s : State) :
     wpPartial (Pure.pure a : SailM α) Q s ↔ Q a s := by
@@ -905,156 +802,14 @@ theorem wpPartial_internal_error {α : Type} (file : String) (line : Int) (msg :
     wpPartial (internal_error file line msg : SailM α) Q s ↔ True :=
   ⟨fun _ => trivial, fun _ _ _ h => absurd h internal_error_not_ok⟩
 
-theorem wpTotal_mono {α : Type} {m : SailM α} {P Q : α → State → Prop} {s : State}
-    (h : wpTotal m P s) (himp : ∀ a s', P a s' → Q a s') : wpTotal m Q s :=
-  let ⟨a, s', hr, hp⟩ := h; ⟨a, s', hr, himp a s' hp⟩
-
-theorem wpTotal_pure {α : Type} (a : α) (Q : α → State → Prop) (s : State) :
-    wpTotal (Pure.pure a : SailM α) Q s ↔ Q a s := by
-  simp only [wpTotal, pure_ok_iff]
-  exact ⟨fun ⟨_, _, ⟨ha, hs⟩, hq⟩ => ha ▸ hs ▸ hq, fun hq => ⟨a, s, ⟨rfl, rfl⟩, hq⟩⟩
-
-theorem wpTotal_bind {α β : Type} (m : SailM α) (f : α → SailM β) (Q : β → State → Prop) (s : State) :
-    wpTotal (m >>= f) Q s ↔ wpTotal m (fun a s1 => wpTotal (f a) Q s1) s := by
-  constructor
-  · rintro ⟨b, s2, hrun, hq⟩
-    sail_step hrun => a, s1, hm
-    exact ⟨a, s1, hm, b, s2, hrun, hq⟩
-  · rintro ⟨a, s1, hm, b, s2, hf, hq⟩
-    exact ⟨b, s2, by rw [esm_bind_ok hm]; exact hf, hq⟩
-
-theorem wpTotal_seqRight {α β : Type} (m1 : SailM α) (m2 : SailM β) (Q : β → State → Prop) (s : State) :
-    wpTotal (m1 *> m2) Q s ↔ wpTotal m1 (fun _ s1 => wpTotal m2 Q s1) s :=
-  wpTotal_bind m1 (fun _ => m2) Q s
-
-theorem wpTotal_map {α β : Type} (f : α → β) (m : SailM α) (Q : β → State → Prop) (s : State) :
-    wpTotal (f <$> m) Q s ↔ wpTotal m (fun a s1 => Q (f a) s1) s := by
-  constructor
-  · rintro ⟨b, s1, hrun, hq⟩
-    change (EStateM.bind m (fun x => EStateM.pure (f x))).run s = EStateM.Result.ok b s1 at hrun
-    sail_step hrun => a, s2, hm
-    obtain ⟨hb, hs⟩ := pure_ok_iff.mp hrun
-    rw [← hb, ← hs] at hq
-    exact ⟨a, s2, hm, hq⟩
-  · rintro ⟨a, s1, hm, hq⟩
-    exact ⟨f a, s1, by
-      show (m >>= fun x => Pure.pure (f x)).run s = EStateM.Result.ok (f a) s1
-      rw [esm_bind_ok hm]; rfl, hq⟩
-
-theorem wpTotal_ite {α : Type} (c : Prop) [Decidable c] (t e : SailM α) (Q : α → State → Prop) (s : State) :
-    wpTotal (if c then t else e) Q s ↔ (c ∧ wpTotal t Q s) ∨ (¬ c ∧ wpTotal e Q s) := by
-  by_cases hc : c <;> simp [hc]
-
-theorem wpTotal_dite {α : Type} (c : Prop) [Decidable c] (t : c → SailM α) (e : ¬ c → SailM α)
-    (Q : α → State → Prop) (s : State) :
-    wpTotal (if h : c then t h else e h) Q s ↔ (∃ h : c, wpTotal (t h) Q s) ∨ (∃ h : ¬ c, wpTotal (e h) Q s) := by
-  by_cases hc : c <;> simp [hc]
-
-theorem wpTotal_cond {α : Type} (b : Bool) (t e : SailM α) (Q : α → State → Prop) (s : State) :
-    wpTotal (cond b t e) Q s ↔ (b = true ∧ wpTotal t Q s) ∨ (b = false ∧ wpTotal e Q s) := by
-  cases b <;> simp
-
-theorem wpTotal_andM (m1 m2 : SailM Bool) (Q : Bool → State → Prop) (s : State) :
-    wpTotal (m1 <&&> m2) Q s ↔ wpTotal m1 (fun b s1 => if b then wpTotal m2 Q s1 else Q false s1) s := by
-  unfold _root_.andM
-  rw [wpTotal_bind]
-  constructor <;> rintro ⟨a, s1, hm, h⟩
-  · exact ⟨a, s1, hm, by cases a <;> simpa [toBool, wpTotal_pure] using h⟩
-  · exact ⟨a, s1, hm, by cases a <;> simpa [toBool, wpTotal_pure] using h⟩
-
-theorem wpTotal_orM (m1 m2 : SailM Bool) (Q : Bool → State → Prop) (s : State) :
-    wpTotal (m1 <||> m2) Q s ↔ wpTotal m1 (fun b s1 => if b then Q true s1 else wpTotal m2 Q s1) s := by
-  unfold _root_.orM
-  rw [wpTotal_bind]
-  constructor <;> rintro ⟨a, s1, hm, h⟩
-  · exact ⟨a, s1, hm, by cases a <;> simpa [toBool, wpTotal_pure] using h⟩
-  · exact ⟨a, s1, hm, by cases a <;> simpa [toBool, wpTotal_pure] using h⟩
-
-theorem wpTotal_readReg (r : Register) (Q : RegisterType r → State → Prop) (s : State) :
-    wpTotal (LeanRV64D.readReg r) Q s ↔ ∃ v, s.regs.get? r = some v ∧ Q v s := by
-  constructor
-  · rintro ⟨v, s', hrun, hq⟩
-    obtain ⟨hv, rfl⟩ := readReg_ok_elim hrun
-    exact ⟨v, hv, hq⟩
-  · rintro ⟨v, hv, hq⟩
-    exact ⟨v, s, readReg_eval hv, hq⟩
-
-theorem wpTotal_writeReg (r : Register) (v : RegisterType r) (Q : Unit → State → Prop) (s : State) :
-    wpTotal (LeanRV64D.writeReg r v) Q s ↔ Q () { s with regs := s.regs.insert r v } := by
-  constructor
-  · rintro ⟨u, s', hrun, hq⟩
-    cases u; rw [writeReg_ok_elim hrun] at hq; exact hq
-  · intro hq
-    exact ⟨(), { s with regs := s.regs.insert r v }, rfl, hq⟩
-
-theorem wpTotal_sail_assert (b : Bool) (msg : String) (Q : Unit → State → Prop) (s : State) :
-    wpTotal (LeanRV64D.sail_assert b msg) Q s ↔ b = true ∧ Q () s := by
-  constructor
-  · rintro ⟨u, s', hrun, hq⟩
-    obtain ⟨hb, rfl⟩ := sail_assert_ok_elim hrun
-    cases u; exact ⟨hb, hq⟩
-  · rintro ⟨hb, hq⟩
-    subst hb; exact ⟨(), s, rfl, hq⟩
-
-theorem wpTotal_of_eval {α : Type} {m : SailM α} {Q : α → State → Prop} {s s' : State} {a : α}
-    (hr : m.run s = EStateM.Result.ok a s') (hq : Q a s') : wpTotal m Q s :=
-  ⟨a, s', hr, hq⟩
-
-theorem wpTotal_to_wpPartial {α : Type} {m : SailM α} {Q : α → State → Prop} {s : State}
-    (h : wpTotal m Q s) : wpPartial m Q s := by
-  obtain ⟨a, s', hr, hq⟩ := h
-  intro a2 s2 hr2
-  have heq : EStateM.Result.ok a2 s2 = EStateM.Result.ok a s' := hr2.symm.trans hr
-  cases heq; exact hq
-
-theorem Hoare.iff_wpPartial {P : State → Prop} {α : Type} {m : SailM α} {R : α → State → Prop} :
-    Hoare P m R ↔ ∀ s, P s → wpPartial m R s :=
-  ⟨fun h s hp a s' hr => h s a s' hp hr, fun h s a s' hp hr => h s hp a s' hr⟩
-
-theorem PreservesInv.iff_wpPartial {I : State → Prop} {α : Type} {m : SailM α} {Q : α → Prop} :
-    PreservesInv I m Q ↔ ∀ s, I s → wpPartial m (fun a s' => I s' ∧ Q a) s :=
-  Hoare.iff_wpPartial
-
 theorem StateEq.wpPartial {α : Type} {m : SailM α} (h : StateEq m) (Q : α → State → Prop) (s : State) :
     wpPartial m (fun a _ => Q a s) s → wpPartial m Q s :=
   fun hw a s' hr => h s a s' hr ▸ hw a s' hr
 
-theorem PureSail.wpPartial {α : Type} {m : SailM α} {P : α → Prop} (h : PureSail m P)
-    (Q : α → State → Prop) (s : State) :
-    wpPartial m (fun a _ => P a → Q a s) s → wpPartial m Q s :=
-  fun hw a s' hr => let ⟨hs', hp, _⟩ := h s a s' hr; hs' ▸ hw a s' hr hp
-
-theorem TotalHoare.toHoare {P : State → Prop} {α : Type} {m : SailM α} {Q : α → State → Prop}
-    (h : TotalHoare P m Q) : Hoare P m Q :=
-  fun s a s' hp hr => wpTotal_to_wpPartial (h s hp) a s' hr
-
-theorem TotalHoare.noError {P : State → Prop} {α : Type} {m : SailM α} {Q : α → State → Prop}
-    (h : TotalHoare P m Q) : NoError P m :=
-  fun s hp => wpTotal_mono (h s hp) fun _ _ _ => trivial
-
-theorem TotalHoare.pure {P : State → Prop} {α : Type} {a : α} {Q : α → State → Prop}
-    (h : ∀ s, P s → Q a s) : TotalHoare P (Pure.pure a : SailM α) Q :=
-  fun s hp => (wpTotal_pure a Q s).mpr (h s hp)
-
-theorem TotalHoare.bind {P : State → Prop} {α β : Type} {m : SailM α} {f : α → SailM β}
-    {M : α → State → Prop} {Q : β → State → Prop}
-    (hm : TotalHoare P m M) (hf : ∀ a, TotalHoare (M a) (f a) Q) : TotalHoare P (m >>= f) Q :=
-  fun s hp => (wpTotal_bind m f Q s).mpr (wpTotal_mono (hm s hp) fun a s1 hm' => hf a s1 hm')
-
-theorem TotalHoare.conseq {P P' : State → Prop} {α : Type} {m : SailM α} {Q Q' : α → State → Prop}
-    (hpre : ∀ s, P s → P' s) (hpost : ∀ a s', Q' a s' → Q a s')
-    (hm : TotalHoare P' m Q') : TotalHoare P m Q :=
-  fun s hp => wpTotal_mono (hm s (hpre s hp)) hpost
-
-theorem TotalHoare.of_eval {P : State → Prop} {α : Type} {m : SailM α} {Q : α → State → Prop}
-    (h : ∀ s, P s → ∃ a s', m.run s = EStateM.Result.ok a s' ∧ Q a s') : TotalHoare P m Q := h
-
-/-- Simplify Sail `wpPartial` / `wpTotal` verification conditions cleanly without unfolding pure arithmetic. -/
+/-- Simplify Sail `wpPartial` verification conditions cleanly without unfolding pure arithmetic. -/
 macro "sail_wp" : tactic =>
   `(tactic| simp only [wpPartial_pure, wpPartial_bind, wpPartial_seqRight, wpPartial_map, wpPartial_ite, wpPartial_dite, wpPartial_cond,
     wpPartial_andM, wpPartial_orM, wpPartial_readReg, wpPartial_writeReg, wpPartial_sail_assert, wpPartial_internal_error,
-    wpTotal_pure, wpTotal_bind, wpTotal_seqRight, wpTotal_map, wpTotal_ite, wpTotal_dite, wpTotal_cond,
-    wpTotal_andM, wpTotal_orM, wpTotal_readReg, wpTotal_writeReg, wpTotal_sail_assert,
     Std.ExtDHashMap.get?_insert])
 
 end CheriProofs

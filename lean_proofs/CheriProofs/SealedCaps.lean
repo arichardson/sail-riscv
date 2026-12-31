@@ -1099,23 +1099,29 @@ theorem sealed_cap_completely_immutable_without_superset (hz : sys_cheri_zylg = 
         c_new = bitsToCap true v)
     (hno_sup : ∀ u, S u → u.sealed = false → ¬ capLeqStrict c_new u) :
     ∃ c_s, S c_s ∧ c_s.tag = true ∧ c_s.sealed = true ∧ c_new = c_s := by
-  have hd : (derivableFromStrict S).holds c_new := by
-    have hall : FullCapStateInvOrNextPccSentry (derivableFromStrict S).holds s' := by
-      by_cases hs : isSentryUnsealInstr instr = true
-      · exact (execute_no_zylg_all_sealed_unseal_discipline hz (derivableFromStrict S) htag hplat instr s res s' hinv hrun).2 hs
-      · exact ((execute_no_zylg_all_sealed_unseal_discipline hz (derivableFromStrict S) htag hplat instr s res s' hinv hrun).1
-          (Bool.eq_false_iff.mpr hs)).toOrNextPccSentry
-    rcases hpresent with ⟨r, v, hne, hg, hcr, hveq⟩ | ⟨addr, v, o, hal, hrt, hrb, rfl⟩
-    · have hp := hall.regsBounded r v hne hg
-      cases r <;> first | (simp [isCapReg] at hcr; done) | (exact absurd rfl hne) | (simp only [RegCapProp] at hveq hp; exact hveq ▸ hp)
-    · exact hall.ramBounded addr v o trivial hal hrt hrb
-  rcases hd with hf | ⟨c_s, hs, hle⟩
-  · rw [hf] at ht; cases ht
-  · have ht_s := (hle.1 ht).1
-    have hseal_s : c_s.sealed = true := by
-      cases hs_b : c_s.sealed
-      · exact absurd hle (hno_sup c_s hs hs_b)
-      · rfl
-    exact ⟨c_s, hs, ht_s, hseal_s, hle.2 ht hseal_s⟩
+  have hcap_iff : ∀ c u, capLeq c u ↔ capLeqStrict c u := fun c u =>
+    ⟨fun h => ⟨h, fun ht' hs => ((h ht').2.2.2.2.2.2 hs).elim id fun ⟨hzy, _⟩ => by rw [hz] at hzy; cases hzy⟩,
+     fun h => h.1⟩
+  have hstrict_iff : ∀ c, (derivableFromStrict S).holds c ↔ (derivableFrom S).holds c := by
+    intro c
+    constructor
+    · rintro (hf | ⟨u, hu, hle⟩)
+      · exact Or.inl hf
+      · exact Or.inr ⟨u, hu, (hcap_iff c u).mpr hle⟩
+    · rintro (hf | ⟨u, hu, hle⟩)
+      · exact Or.inl hf
+      · exact Or.inr ⟨u, hu, (hcap_iff c u).mp hle⟩
+  have hinv' : FullCapStateInv (derivableFrom S) s :=
+    ⟨fun r v hg => by
+        have hp := hinv.regsBounded r v hg
+        cases r <;> first | trivial | (simp only [RegCapProp] at hp ⊢; exact (hstrict_iff _).mp hp),
+      hinv.canonical,
+      fun addr v o hr ha hrt hrb => (hstrict_iff _).mp (hinv.ramBounded addr v o hr ha hrt hrb),
+      hinv.validTvec, hinv.pcPccCoupled, hinv.pccUnsealed⟩
+  obtain ⟨c_s, hs, ht_s, hseal_s, hcase⟩ :=
+    sealed_cap_no_unseal_or_modify_without_superset S htag hplat instr s res s'
+      hinv' hrun c_new ht hpresent
+      (fun u hu hsu hle => hno_sup u hu hsu ((hcap_iff c_new u).mp hle))
+  exact ⟨c_s, hs, ht_s, hseal_s, hcase.elim id fun ⟨hzy, _⟩ => by rw [hz] at hzy; cases hzy⟩
 
 end CheriProofs

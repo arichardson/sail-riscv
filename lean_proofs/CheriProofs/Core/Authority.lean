@@ -75,9 +75,6 @@ theorem capLeq_srcTagged {c_new c_src : Capability} (h : capLeq c_new c_src)
 theorem capLeq_newWellFormed {c_new c_src : Capability} (h : capLeq c_new c_src)
     (ht : c_new.tag = true) : capWellFormed c_new := (h ht).2.1
 
-theorem capLeq_srcWellFormed {c_new c_src : Capability} (h : capLeq c_new c_src)
-    (ht : c_new.tag = true) : capWellFormed c_src := (h ht).2.2.1
-
 theorem capLeq_bounds {c_new c_src : Capability} (h : capLeq c_new c_src)
     (ht : c_new.tag = true) :
     ∃ b1 t1 b2 t2, capBounds c_new = some (b1, t1) ∧ capBounds c_src = some (b2, t2) ∧
@@ -87,9 +84,6 @@ theorem capLeq_perms {c_new c_src : Capability} (h : capLeq c_new c_src)
     (ht : c_new.tag = true) :
     ∃ p1 p2, capPackedPerms c_new = some p1 ∧ capPackedPerms c_src = some p2 ∧
       permsLeq p1 p2 := (h ht).2.2.2.2.1
-
-theorem capLeq_global {c_new c_src : Capability} (h : capLeq c_new c_src)
-    (ht : c_new.tag = true) : c_new.g.toNat ≤ c_src.g.toNat := (h ht).2.2.2.2.2.1
 
 theorem capLeq_sealed {c_new c_src : Capability} (h : capLeq c_new c_src)
     (ht : c_new.tag = true) (hs : c_src.sealed = true) :
@@ -352,5 +346,77 @@ theorem PreservesInv.writeReg_unpriv (Auth : AuthoritySet) (s0 : State)
     · simpa [hne_dbg] using hm.debugModeEq
     · simpa [hne_tr] using hm.privilegeEq
     · simpa [hne_hs] using hm.hartStateEq
+
+/-- Field-by-field permission implication on `ArchPerms`. -/
+def archPermsSubset (p0 p1 : ArchPerms) : Prop :=
+  (p0.R = true → p1.R = true) ∧
+  (p0.W = true → p1.W = true) ∧
+  (p0.C = true → p1.C = true) ∧
+  (p0.X = true → p1.X = true) ∧
+  (p0.LM = true → p1.LM = true) ∧
+  (p0.SL = true → p1.SL = true) ∧
+  (p0.LG = true → p1.LG = true) ∧
+  (p0.ASR = true → p1.ASR = true)
+
+private theorem bool_to_bits_eq (b : Bool) : bool_bits_forwards b = if b then 1#1 else 0#1 := by
+  cases b <;> rfl
+
+private theorem packPerms_eq_concat (p : ArchPerms) (g : BitVec 1) (sd : BitVec 4)
+    (hz : sys_cheri_zylg = true) :
+    packPerms p g sd =
+      0#40 +++ 31#5 +++ BitVec.ofBool p.R +++ BitVec.ofBool p.X +++ BitVec.ofBool p.ASR +++
+      63#6 +++ sd +++ BitVec.ofBool p.C +++ g +++ BitVec.ofBool p.SL +++
+      BitVec.ofBool p.LG +++ BitVec.ofBool p.LM +++ BitVec.ofBool p.W := by
+  cases p with | mk r w c x lm sl lg asr =>
+  unfold packPerms
+  simp [_update_BitPerms_G, _update_BitPerms_LG, _update_BitPerms_SL,
+    _update_BitPerms_LM, _update_BitPerms_C, _update_BitPerms_W, _update_BitPerms_R,
+    _update_BitPerms_X, _update_BitPerms_ASR, _update_BitPerms_SDP,
+    _update_BitPerms_reserved_1_0, _update_BitPerms_reserved_1_1, Mk_BitPerms,
+    Sail.BitVec.updateSubrange, Sail.BitVec.updateSubrange', bool_to_bits_eq,
+    zeros, ones, sail_ones]
+  have h1 : ∀ b : Bool, (if b then 1#1 else 0#1) = BitVec.ofBool b := fun b => by cases b <;> rfl
+  simp only [h1]
+  generalize BitVec.ofBool r = br; generalize BitVec.ofBool w = bw
+  generalize BitVec.ofBool c = bc; generalize BitVec.ofBool x = bx
+  generalize BitVec.ofBool lm = blm; generalize BitVec.ofBool sl = bsl
+  generalize BitVec.ofBool lg = blg; generalize BitVec.ofBool asr = basr
+  rw [hz]
+  simp only [↓reduceIte]
+  bv_decide
+
+private theorem packPerms_concat_subset_iff
+    (r0 r1 w0 w1 c0 c1 x0 x1 lm0 lm1 sl0 sl1 lg0 lg1 asr0 asr1 g0 g1 : BitVec 1)
+    (sd0 sd1 : BitVec 4) :
+    let w (r w c x lm sl lg asr g : BitVec 1) (sd : BitVec 4) : BitVec 64 :=
+      0#40 +++ 31#5 +++ r +++ x +++ asr +++ 63#6 +++ sd +++ c +++ g +++ sl +++ lg +++ lm +++ w
+    ((w r0 w0 c0 x0 lm0 sl0 lg0 asr0 g0 sd0 &&& w r1 w1 c1 x1 lm1 sl1 lg1 asr1 g1 sd1) ==
+      w r0 w0 c0 x0 lm0 sl0 lg0 asr0 g0 sd0) =
+      (((r0 &&& r1) == r0) && ((w0 &&& w1) == w0) && ((c0 &&& c1) == c0) && ((x0 &&& x1) == x0) &&
+       ((lm0 &&& lm1) == lm0) && ((sl0 &&& sl1) == sl0) && ((lg0 &&& lg1) == lg0) &&
+       ((asr0 &&& asr1) == asr0) && ((g0 &&& g1) == g0) && ((sd0 &&& sd1) == sd0)) := by
+  dsimp only
+  bv_decide
+
+/-- **Exact `packPerms` Subset Equivalence**:
+    `(packPerms p0 g0 sd0 &&& packPerms p1 g1 sd1) = packPerms p0 g0 sd0`
+    if and only if every architectural permission bit in `p0` is present in `p1`,
+    `g0 = 1 → g1 = 1`, and `(sd0 &&& sd1) = sd0`. -/
+theorem packPerms_subset_iff (p0 p1 : ArchPerms) (g0 g1 : BitVec 1) (sd0 sd1 : BitVec 4)
+    (hz : sys_cheri_zylg = true := by rfl) :
+    (packPerms p0 g0 sd0 &&& packPerms p1 g1 sd1) = packPerms p0 g0 sd0 ↔
+      archPermsSubset p0 p1 ∧ (g0 = 1#1 → g1 = 1#1) ∧ (sd0 &&& sd1) = sd0 := by
+  rw [packPerms_eq_concat p0 g0 sd0 hz, packPerms_eq_concat p1 g1 sd1 hz, ← beq_iff_eq]
+  rw [packPerms_concat_subset_iff]
+  simp only [Bool.and_eq_true, beq_iff_eq, archPermsSubset]
+  have hbit : ∀ a b : Bool, (BitVec.ofBool a &&& BitVec.ofBool b = BitVec.ofBool a) ↔ (a = true → b = true) := by
+    decide
+  have hbv1 : (g0 &&& g1) = g0 ↔ (g0 = 1#1 → g1 = 1#1) := by revert g0 g1; decide
+  simp only [hbit, hbv1]
+  constructor
+  · intro ⟨⟨⟨⟨⟨⟨⟨⟨⟨hr, hw⟩, hc⟩, hx⟩, hlm⟩, hsl⟩, hlg⟩, hasr⟩, hg⟩, hsd⟩
+    exact ⟨⟨hr, hw, hc, hx, hlm, hsl, hlg, hasr⟩, hg, hsd⟩
+  · intro ⟨⟨hr, hw, hc, hx, hlm, hsl, hlg, hasr⟩, hg, hsd⟩
+    exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨hr, hw⟩, hc⟩, hx⟩, hlm⟩, hsl⟩, hlg⟩, hasr⟩, hg⟩, hsd⟩
 
 end CheriProofs
