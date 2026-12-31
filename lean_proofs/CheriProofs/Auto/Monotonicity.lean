@@ -1,12 +1,12 @@
 /-
-  CheriProofs.Monotonicity
+  CheriProofs.Auto.Monotonicity
   ========================
   Per-instruction capability well-formedness and monotonicity lemmas for the
   unprivileged CHERI instructions in RV64D, proved generically over `UnprivCapInv`.
 -/
 
-import CheriProofs.StateTransitions
-import CheriProofs.Compression
+import CheriProofs.Core.StateTransitions
+import CheriProofs.Core.Compression
 import LeanRV64D.RiscvInstsEnd
 
 namespace CheriProofs

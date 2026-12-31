@@ -1,20 +1,20 @@
-import CheriProofs.Basic
-import CheriProofs.SailAuto
-import CheriProofs.Authority
-import CheriProofs.CapOps
-import CheriProofs.Compression
-import CheriProofs.StateTransitions
+import CheriProofs.Core.Basic
+import CheriProofs.Auto.SailAuto
+import CheriProofs.Core.Authority
+import CheriProofs.Core.CapOps
+import CheriProofs.Core.Compression
+import CheriProofs.Core.StateTransitions
 
 -- Shared memory, monotonicity, and effect foundations
-import CheriProofs.RamAndContracts
-import CheriProofs.MemorySubsystem
-import CheriProofs.MemorySafety
-import CheriProofs.CapMemSpecs
-import CheriProofs.Monotonicity
-import CheriProofs.VmemContract
-import CheriProofs.NonCapEffect
-import CheriProofs.NonCapAuto
-import CheriProofs.AllInstructions
+import CheriProofs.Memory.RamAndContracts
+import CheriProofs.Memory.MemorySubsystem
+import CheriProofs.Memory.MemorySafety
+import CheriProofs.Memory.CapMemSpecs
+import CheriProofs.Auto.Monotonicity
+import CheriProofs.Memory.VmemContract
+import CheriProofs.Auto.NonCapEffect
+import CheriProofs.Auto.NonCapAuto
+import CheriProofs.Auto.AllInstructions
 
 -- Core CHERI security properties
 import CheriProofs.CsrAndTraps

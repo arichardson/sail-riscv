@@ -31,9 +31,9 @@
      `PCC.address = PC`.
 -/
 
-import CheriProofs.StateTransitions
+import CheriProofs.Core.StateTransitions
 import CheriProofs.CsrAndTraps
-import CheriProofs.NonCapEffect
+import CheriProofs.Auto.NonCapEffect
 import LeanRV64D.RiscvInstsEnd
 
 open Sail

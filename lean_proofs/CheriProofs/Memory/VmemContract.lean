@@ -1,5 +1,5 @@
 /-
-  CheriProofs.VmemContract
+  CheriProofs.Memory.VmemContract
   ========================
   Lightweight, mode-independent virtual-memory contract shared by the sandboxing,
   confidentiality, and mutual-distrust proofs across both Svadu and Svade.
@@ -11,7 +11,7 @@
   `VmemContract.ofBare` and `SharedVmemContract.ofBare`.
 -/
 
-import CheriProofs.NonCapEffect
+import CheriProofs.Auto.NonCapEffect
 
 namespace CheriProofs
 

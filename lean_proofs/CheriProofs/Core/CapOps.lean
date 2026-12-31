@@ -1,18 +1,18 @@
 /-
-  CheriProofs.CapOps
+  CheriProofs.Core.CapOps
   ==================
   Pure capability operation proofs (`PureSail` = state-independent, register-preserving):
   1. **Well-formedness** (`capWellFormed`): capability constructors and modifiers
      preserve `capWellFormed`.
   2. **Authority monotonicity** (`capLeq`, `capLeqStrict`): capability modifiers preserve
      `CapCanonical` and never escalate authority (bounds-narrowing compression
-     monotonicity is proved in `CheriProofs.Compression`).
+     monotonicity is proved in `CheriProofs.Core.Compression`).
   3. **Invalid virtual address conversion and CSR address updates** (`convertInvalidAddrCap`,
      `setCapCSRAddr`) with named specification structures (`SetCapAddrCheckedSpec`,
      `ConvertInvalidAddrCapSpec`).
 -/
 
-import CheriProofs.Authority
+import CheriProofs.Core.Authority
 
 open Sail
 open Sail.ConcurrencyInterfaceV1

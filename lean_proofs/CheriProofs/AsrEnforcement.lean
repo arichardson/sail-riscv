@@ -31,7 +31,7 @@
      check `PCC.ASR` (matching the RVY specification).
 -/
 
-import CheriProofs.StateTransitions
+import CheriProofs.Core.StateTransitions
 import LeanRV64D.RiscvInstsEnd
 
 open Sail

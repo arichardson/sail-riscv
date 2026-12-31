@@ -1,5 +1,5 @@
 /-
-  CheriProofs.RamAndContracts
+  CheriProofs.Memory.RamAndContracts
   ==========================
   Direct proofs against the Sail-generated RV64D memory subsystem, discharging
   all Sail-defined memory-subsystem functions instead of assuming them:
@@ -22,7 +22,7 @@
      `mem_write_cap` is proved in `MemorySubsystem.lean`.
 -/
 
-import CheriProofs.StateTransitions
+import CheriProofs.Core.StateTransitions
 import LeanRV64D.RiscvInstsEnd
 
 namespace CheriProofs

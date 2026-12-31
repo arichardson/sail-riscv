@@ -1,5 +1,5 @@
 /-
-  CheriProofs.Compression
+  CheriProofs.Core.Compression
   =======================
   Formal proofs of CHERI Concentrate (RV64Y / RV64LYA) capability compression:
   1. 129-bit canonical representation (`CapCanonical`) and exact `bitsToCap ∘ capToBits`
@@ -12,7 +12,7 @@
   4. `YAMASK` (`getRepresentableAlignmentMask`) & `getRepresentableLength` exactness.
 -/
 
-import CheriProofs.CapOps
+import CheriProofs.Core.CapOps
 
 open Sail
 open Sail.ConcurrencyInterfaceV1

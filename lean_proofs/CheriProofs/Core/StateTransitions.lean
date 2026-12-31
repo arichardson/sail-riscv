@@ -1,11 +1,11 @@
 /-
-  CheriProofs.StateTransitions
+  CheriProofs.Core.StateTransitions
   ============================
   Register-file, PC/PCC, and privilege helpers unified under `UnprivCapInv`
   (with `.wf` for `StateWellFormed` and `.unpriv Auth s0` for `UnprivInv Auth s0`).
 -/
 
-import CheriProofs.CapOps
+import CheriProofs.Core.CapOps
 
 namespace CheriProofs
 

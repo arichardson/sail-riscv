@@ -1,5 +1,5 @@
 /-
-  CheriProofs.CapMemSpecs
+  CheriProofs.Memory.CapMemSpecs
   =======================
   Shared operational elimination specifications for the 5 uncompressed CHERI
   capability memory instructions (`LoadCapImm`, `LoadResCap`, `StoreCapImm`,
@@ -8,7 +8,7 @@
   `SandboxConfidentiality` do not repeatedly unwind the same Sail definitions.
 -/
 
-import CheriProofs.MemorySafety
+import CheriProofs.Memory.MemorySafety
 
 namespace CheriProofs
 

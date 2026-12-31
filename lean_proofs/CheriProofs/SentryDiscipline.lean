@@ -13,7 +13,7 @@
       `JALR_capmode` strictly preserves `UnprivInv Auth s0` without `hUnsealClosed`.
 -/
 
-import CheriProofs.Monotonicity
+import CheriProofs.Auto.Monotonicity
 
 namespace CheriProofs
 

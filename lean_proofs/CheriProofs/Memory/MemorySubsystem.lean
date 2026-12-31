@@ -1,12 +1,12 @@
 /-
-  CheriProofs.MemorySubsystem
+  CheriProofs.Memory.MemorySubsystem
   ===========================
   Closed-loop RAM capability invariants, `mem_read_cap`/`mem_write_cap`,
   mode-independent (`Svade` + `Svadu`) `translateAddr` preservation, `mmio_write`
   `TlbEq`, Svade `StateEq` translation proofs, and region-safe RAM writes.
 -/
 
-import CheriProofs.RamAndContracts
+import CheriProofs.Memory.RamAndContracts
 
 namespace CheriProofs
 

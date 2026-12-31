@@ -1,5 +1,5 @@
 /-
-  CheriProofs.NonCapEffect
+  CheriProofs.Auto.NonCapEffect
   ========================
   Fast-path relational effect predicate (`NonCapRel` / `NonCapRelME`) for
   instructions and Sail helpers that never create/escalate capabilities and never
@@ -22,7 +22,7 @@
   `repeat` loops in `vmem_read` and `vmem_write_addr` alongside total `IntRange` loops.
 -/
 
-import CheriProofs.MemorySubsystem
+import CheriProofs.Memory.MemorySubsystem
 
 namespace CheriProofs
 

@@ -1,5 +1,5 @@
 /-
-  CheriProofs.AllInstructions
+  CheriProofs.Auto.AllInstructions
   ===========================
   Shared full-ISA 386-instruction dispatch infrastructure over Sail's top-level
   executor `LeanRV64D.Functions.execute (instr : instruction)`, used by both:
@@ -14,9 +14,9 @@
        unprivileged CHERI instructions (leaving only `MRET`, `SRET`, `CSRReg`, `CSRImm`; 386 total).
 -/
 
-import CheriProofs.NonCapAuto
-import CheriProofs.Monotonicity
-import CheriProofs.MemorySafety
+import CheriProofs.Auto.NonCapAuto
+import CheriProofs.Auto.Monotonicity
+import CheriProofs.Memory.MemorySafety
 
 namespace CheriProofs
 

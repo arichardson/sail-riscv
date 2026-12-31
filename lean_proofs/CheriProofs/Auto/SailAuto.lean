@@ -1,5 +1,5 @@
 import Lean
-import CheriProofs.Basic
+import CheriProofs.Core.Basic
 
 /-!
 # Shared Sail `MetaM` Proof-Term Synthesis Helpers (`SailAuto`)

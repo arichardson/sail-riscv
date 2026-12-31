@@ -25,7 +25,7 @@
 -/
 
 import Lean
-import CheriProofs.NonCapAuto
+import CheriProofs.Auto.NonCapAuto
 import CheriProofs.CapMonotonicity
 import CheriProofs.CsrAndTraps
 import CheriProofs.CapLoadStorePermissions

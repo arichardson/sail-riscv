@@ -21,8 +21,8 @@
      non-leakage.
 -/
 
-import CheriProofs.VmemContract
-import CheriProofs.CapMemSpecs
+import CheriProofs.Memory.VmemContract
+import CheriProofs.Memory.CapMemSpecs
 import CheriProofs.SentryDiscipline
 import CheriProofs.LocalCapNonLeakage
 import CheriProofs.TrapAndXret

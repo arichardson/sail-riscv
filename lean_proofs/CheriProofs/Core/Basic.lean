@@ -1,5 +1,5 @@
 /-
-  CheriProofs.Basic
+  CheriProofs.Core.Basic
   =================
   Foundational definitions, Hoare-triple combinators (`PreservesInv`, `PreservesRegs`,
   `PureSail`, `Hoare`), weakest-precondition and totality calculi (`wpPartial`, `wpTotal`,
@@ -50,7 +50,7 @@ theorem capWellFormed_iff (c : Capability) :
               | true => Or.inl rfl⟩, hp, hb⟩⟩
 
 /-- A `Capability` struct is **canonical** when its internal bounds fields `(internal_exponent, E, B, T)`
-    satisfy the CHERI Concentrate normalization invariant (proved in `CheriProofs.Compression` to be
+    satisfy the CHERI Concentrate normalization invariant (proved in `CheriProofs.Core.Compression` to be
     equivalent to lying in the image of 129-bit hardware decoding `bitsToCap`). -/
 def CapCanonical (c : Capability) : Prop :=
   match c.internal_exponent with

@@ -1,4 +1,4 @@
-import CheriProofs.Compression
+import CheriProofs.Core.Compression
 
 /-!
 # Regression Tests: Capability Bounds Compression & `YAMASK`

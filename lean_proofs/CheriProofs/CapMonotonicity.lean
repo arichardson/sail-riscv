@@ -16,7 +16,7 @@
   For region-scoped sandboxing traces over Sail's `try_step`, see `CheriProofs.Sandboxing`.
 -/
 
-import CheriProofs.AllInstructions
+import CheriProofs.Auto.AllInstructions
 import CheriProofs.AsrEnforcement
 import CheriProofs.TrapAndXret
 

@@ -1,13 +1,13 @@
 /-
-  CheriProofs.MemorySafety
+  CheriProofs.Memory.MemorySafety
   ========================
   Memory access authorization and unified `UnprivCapInv` proofs for the 5
   uncompressed capability memory instructions (`LoadCapImm`, `LoadResCap`,
   `StoreCapImm`, `StoreCondCap`, `AMOSwapCap`); the 4 compressed wrappers
-  (`C_LYSP`/`C_LY`/`C_SYSP`/`C_SY`) live in `CheriProofs.AllInstructions`.
+  (`C_LYSP`/`C_LY`/`C_SYSP`/`C_SY`) live in `CheriProofs.Auto.AllInstructions`.
 -/
 
-import CheriProofs.MemorySubsystem
+import CheriProofs.Memory.MemorySubsystem
 
 namespace CheriProofs
 

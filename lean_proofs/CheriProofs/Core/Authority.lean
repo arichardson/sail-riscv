@@ -1,5 +1,5 @@
 /-
-  CheriProofs.Authority
+  CheriProofs.Core.Authority
   =====================
   The CHERI capability authority preorders (`capLeq`, `capLeqStrict`),
   `AuthoritySet`, `StrictAuthoritySet`, unprivileged state bounding (`StateBoundedBy`),
@@ -7,7 +7,7 @@
   the core formalization of CHERI-MIPS (IEEE S&P 2020) and Morello (ESOP 2022).
 -/
 
-import CheriProofs.Basic
+import CheriProofs.Core.Basic
 
 open Sail
 open Sail.ConcurrencyInterfaceV1

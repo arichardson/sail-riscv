@@ -9,7 +9,7 @@
   must exit non-zero). Executed by `tests/test_bug_detection.sh`.
 -/
 
-import CheriProofs.NonCapAuto
+import CheriProofs.Auto.NonCapAuto
 
 open Sail
 open LeanRV64D

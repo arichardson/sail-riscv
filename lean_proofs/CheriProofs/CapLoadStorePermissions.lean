@@ -7,7 +7,7 @@
   2. `AMOSwapCap` trap-before-write ordering (`execute_AMOSwapCap_trap_before_write`).
 -/
 
-import CheriProofs.CapMemSpecs
+import CheriProofs.Memory.CapMemSpecs
 
 open Sail
 open Sail.ConcurrencyInterfaceV1

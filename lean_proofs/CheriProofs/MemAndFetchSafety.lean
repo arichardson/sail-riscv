@@ -4,7 +4,7 @@
   Formal verification of RISC-V CHERI (RVY64D) non-capability data memory safety,
   CBO bounds/fault semantics, instruction fetch CHERI bounds, and `SC.Y`
   (`execute_StoreCondCap`) — tag metadata proofs (`__ReadRAM_Meta` / `__WriteRAM_Meta`)
-  live in `CheriProofs.MemorySubsystem`:
+  live in `CheriProofs.Memory.MemorySubsystem`:
 
   1. Non-capability data & CBO address checking (`ext_data_get_addr`, `ext_pma_check`):
      - `ext_data_get_addr_valid_spec`: Complete characterization across all 6 valid
@@ -35,7 +35,7 @@
        never `Write Tagged`).
 -/
 
-import CheriProofs.MemorySafety
+import CheriProofs.Memory.MemorySafety
 import LeanRV64D.RiscvFetch
 
 namespace CheriProofs

@@ -8,7 +8,7 @@
   and edge cases (sealed `rs2`, zero-length capabilities, malformed inputs).
 -/
 
-import CheriProofs.CapOps
+import CheriProofs.Core.CapOps
 import LeanRV64D.RiscvInstsEnd
 
 namespace CheriProofs

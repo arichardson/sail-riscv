@@ -11,7 +11,7 @@
   platform memory-check non-interference are supplied via `NonCheriNonInterfContract`
   (`TODO(non-cheri-instr-contract)`). `read_ram_nonInterf`, `translateAddr_bare_lowEq`,
   `loweq_tick_pc`, and all 9 CHERI capability load/store/AMO instructions are proved
-  directly from Sail using `CheriProofs.CapMemSpecs`.
+  directly from Sail using `CheriProofs.Memory.CapMemSpecs`.
 -/
 
 import CheriProofs.Sandboxing

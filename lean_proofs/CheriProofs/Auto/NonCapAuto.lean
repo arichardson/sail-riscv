@@ -1,6 +1,6 @@
 import Lean
-import CheriProofs.SailAuto
-import CheriProofs.NonCapEffect
+import CheriProofs.Auto.SailAuto
+import CheriProofs.Auto.NonCapEffect
 
 /-!
 # Fast-Path Effect Automation (`NonCapAuto`)

@@ -6,7 +6,7 @@
   checks, and trap-vector transitions, unified under `AllCapInv`.
 -/
 
-import CheriProofs.StateTransitions
+import CheriProofs.Core.StateTransitions
 import LeanRV64D.RiscvInstsZicsr
 
 open Sail

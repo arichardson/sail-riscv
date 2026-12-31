@@ -15,7 +15,7 @@
   `force_pc`, all 10 YLEN CSR writes, trap/NMI/xRET transitions, and raw RAM writes.
 -/
 
-import CheriProofs.AllInstructions
+import CheriProofs.Auto.AllInstructions
 import CheriProofs.TrapAndXret
 
 namespace CheriProofs
