@@ -144,51 +144,28 @@ private theorem extractLsb_2_0_zero_dvd (x : BitVec 14)
 
 private theorem or_eq_add_of_lt (a b k : Nat) (hb : b < 2 ^ k) :
     (a * 2 ^ k) ||| b = a * 2 ^ k + b := by
-  induction k generalizing b with
-  | zero =>
-    have hb0 : b = 0 := by omega
-    subst hb0; simp
-  | succ k ih =>
-    have hpow : 2 ^ (k + 1) = 2 ^ k * 2 := Nat.pow_succ 2 k
-    have hlt : b / 2 < 2 ^ k := by omega
-    apply Nat.eq_of_testBit_eq
-    intro i
-    rw [Nat.testBit_or]
-    by_cases hi : i < k + 1
-    · have h1 : (a * 2 ^ (k + 1)).testBit i = false := by
-        rw [Nat.testBit_eq_decide_div_mod_eq]
-        have hd : 2 ^ i ∣ 2 ^ (k + 1) := Nat.pow_dvd_pow 2 (by omega)
-        have h2 : 2 ^ (i + 1) ∣ 2 ^ (k + 1) := Nat.pow_dvd_pow 2 (by omega)
-        obtain ⟨m, hm⟩ := h2
-        have hdiv : a * 2 ^ (k + 1) / 2 ^ i = 2 * (a * m) := by
-          rw [hm, Nat.pow_succ, show a * (2 ^ i * 2 * m) = 2 ^ i * (2 * (a * m)) by
-            rw [Nat.mul_assoc (2 ^ i) 2 m, Nat.mul_left_comm a (2 ^ i), Nat.mul_left_comm a 2]]
-          exact Nat.mul_div_cancel_left _ (Nat.two_pow_pos i)
-        rw [hdiv]; simp
-      have h2 : (a * 2 ^ (k + 1) + b).testBit i = b.testBit i := by
-        rw [Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq]
-        have h2d : 2 ^ (i + 1) ∣ 2 ^ (k + 1) := Nat.pow_dvd_pow 2 (by omega)
-        obtain ⟨m, hm⟩ := h2d
-        have hdiv : (a * 2 ^ (k + 1) + b) / 2 ^ i = 2 * (a * m) + b / 2 ^ i := by
-          rw [hm, Nat.pow_succ, show a * (2 ^ i * 2 * m) = 2 ^ i * (2 * (a * m)) by
-            rw [Nat.mul_assoc (2 ^ i) 2 m, Nat.mul_left_comm a (2 ^ i), Nat.mul_left_comm a 2]]
-          exact Nat.mul_add_div (Nat.two_pow_pos i) _ _
-        rw [hdiv, Nat.mul_add_mod]
-      rw [h1, h2, Bool.false_or]
-    · have hge : k + 1 ≤ i := by omega
-      have hb0 : b.testBit i = false := by
-        rw [Nat.testBit_eq_decide_div_mod_eq]
-        have hlt2 : b < 2 ^ i := Nat.lt_of_lt_of_le hb (Nat.pow_le_pow_right (by omega) hge)
-        rw [Nat.div_eq_of_lt hlt2]; simp
-      have h1 : (a * 2 ^ (k + 1) + b).testBit i = (a * 2 ^ (k + 1)).testBit i := by
-        rw [Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq]
-        have hdiv1 : (a * 2 ^ (k + 1) + b) / 2 ^ (k + 1) = a := by
-          rw [Nat.mul_comm, Nat.mul_add_div (Nat.two_pow_pos (k + 1)), Nat.div_eq_of_lt hb, Nat.add_zero]
-        have hdiv2 : a * 2 ^ (k + 1) / 2 ^ (k + 1) = a := Nat.mul_div_cancel a (Nat.two_pow_pos (k + 1))
-        have hsplit : 2 ^ i = 2 ^ (k + 1) * 2 ^ (i - (k + 1)) := by
-          rw [← Nat.pow_add, Nat.add_sub_cancel' hge]
-        rw [hsplit, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul, hdiv1, hdiv2]
-      rw [hb0, h1, Bool.or_false]
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_or]
+  by_cases hi : i < k
+  · obtain ⟨m, hm⟩ : 2 ^ (i + 1) ∣ 2 ^ k := Nat.pow_dvd_pow 2 (by omega)
+    have hmul : a * 2 ^ k = 2 ^ i * (2 * (a * m)) := by
+      rw [hm, Nat.pow_succ, Nat.mul_assoc (2 ^ i) 2 m, Nat.mul_left_comm a (2 ^ i), Nat.mul_left_comm a 2]
+    have hdiv1 : a * 2 ^ k / 2 ^ i = 2 * (a * m) := by
+      rw [hmul]; exact Nat.mul_div_cancel_left _ (Nat.two_pow_pos i)
+    have hdiv2 : (a * 2 ^ k + b) / 2 ^ i = 2 * (a * m) + b / 2 ^ i := by
+      rw [hmul]; exact Nat.mul_add_div (Nat.two_pow_pos i) _ _
+    simp [Nat.testBit_eq_decide_div_mod_eq, hdiv1, hdiv2]
+  · have hb0 : b.testBit i = false := by
+      rw [Nat.testBit_eq_decide_div_mod_eq,
+          Nat.div_eq_of_lt (Nat.lt_of_lt_of_le hb (Nat.pow_le_pow_right (by omega) (by omega)))]
+      simp
+    have hsplit : 2 ^ i = 2 ^ k * 2 ^ (i - k) := by rw [← Nat.pow_add, Nat.add_sub_cancel' (by omega)]
+    have hdiv1 : (a * 2 ^ k + b) / 2 ^ k = a := by
+      rw [Nat.mul_comm, Nat.mul_add_div (Nat.two_pow_pos k), Nat.div_eq_of_lt hb, Nat.add_zero]
+    rw [hb0, Bool.or_false, Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq,
+        hsplit, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul, hdiv1,
+        Nat.mul_div_cancel a (Nat.two_pow_pos k)]
 
 private theorem truncate_append_zeros_toNat (x : BitVec 64) (M : BitVec 14) (E : Nat) :
     (Sail.BitVec.truncate (x +++ (M +++ zeros (n := E))) 65).toNat =
@@ -209,16 +186,10 @@ private theorem join1_access63_eq (b : BitVec 65) :
   rw [getElem!_pos b 63 (by omega)]
   simp only [List.map, BitVec.ofBoolListBE, BitVec.toNat_cast, BitVec.toNat_cons,
              BitVec.toNat_ofBool, BitVec.getElem_eq_testBit_toNat, BitVec.extractLsb_toNat,
-             Nat.sub_self]
-  cases h : b.toNat.testBit 63
-  · have hmod : b.toNat >>> 63 % 2 = 0 := by
-      have : (b.toNat >>> 63 &&& 1) ≠ 1 := by simpa [Nat.testBit] using h
-      rw [Nat.and_one_is_mod] at this; omega
-    simp [hmod]
-  · have hmod : b.toNat >>> 63 % 2 = 1 := by
-      have : (b.toNat >>> 63 &&& 1) = 1 := by simpa [Nat.testBit] using h
-      rw [Nat.and_one_is_mod] at this; exact this
-    simp [hmod]
+             Nat.sub_self, Nat.testBit]
+  by_cases h : b.toNat >>> 63 % 2 = 0
+  · simp [h]
+  · simp [show b.toNat >>> 63 % 2 = 1 by omega]
 
 private theorem update64_complement_eq (x : BitVec 65) :
     BitVec.update x 64 (Complement.complement (BitVec.access x 64)) = x ^^^ (1#65 <<< 64) := by
@@ -841,6 +812,69 @@ private theorem capBounds_base_of_setCapBounds (cap : Capability) (base : BitVec
   rw [hb_eq]
   exact base_decode_of_setCapBounds base E hE ie hie
 
+private theorem trunc11_ceil_toNat (top : BitVec 65) (s : Nat) :
+    (BitVec.addInt (Sail.BitVec.truncate (shiftr top s) 11)
+      (if decide (top.toNat % 2 ^ s ≠ 0) then 1 else 0)).toNat =
+      ((top.toNat + 2 ^ s - 1) / 2 ^ s) % 2048 := by
+  unfold Sail.BitVec.truncate
+  rw [← ceil_div_spec top.toNat (2 ^ s) (Nat.two_pow_pos s)]
+  by_cases h : top.toNat % 2 ^ s = 0
+  · simp only [h, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    change (BitVec.setWidth 11 (shiftr top s) + BitVec.ofInt 11 0).toNat = _
+    rw [BitVec.toNat_add, BitVec.toNat_setWidth, shiftr_toNat]; simp
+  · simp only [h, ne_eq, not_false_eq_true, decide_true, ↓reduceIte]
+    change (BitVec.setWidth 11 (shiftr top s) + BitVec.ofInt 11 1).toNat = _
+    rw [BitVec.toNat_add, BitVec.toNat_setWidth, shiftr_toNat]; simp [Nat.mod_add_mod]
+
+private theorem sub_append_zero3_toNat (T B : BitVec 11) (qT qB : Nat)
+    (hT : T.toNat = qT % 2048) (hB : B.toNat = qB % 2048)
+    (hle : qB ≤ qT) (hdiff : qT - qB ≤ 2047) :
+    ((T +++ 0#3) - (B +++ 0#3)).toNat = 8 * (qT - qB) := by
+  rw [BitVec.toNat_sub, BitVec.toNat_append, BitVec.toNat_append, hT, hB]
+  simp only [BitVec.toNat_ofNat, Nat.zero_mod, Nat.shiftLeft_eq, Nat.or_zero]
+  have hq : qT = qB + (qT - qB) := by omega
+  rw [hq]; omega
+
+private theorem decide_mod_mul_two_ne_zero (x a : Nat) (ha : 0 < a) :
+    (decide (x % a ≠ 0) || decide (x / a % 2 = 1)) = decide (x % (a * 2) ≠ 0) := by
+  rw [nat_mod_mul_two x a]
+  by_cases h1 : x % a = 0 <;> by_cases h2 : x / a % 2 = 0
+  · simp [h1, h2]
+  · have h2' : x / a % 2 = 1 := by omega
+    simp [h1, h2', Nat.ne_of_gt ha]
+  · simp [h1]
+  · simp [h1]
+
+private theorem capBounds_ie_of_setCapBounds (cap : Capability) (base : BitVec 64)
+    (E : Nat) (hE : E ≤ 52) (T_ie : BitVec 11) (qB qT : Nat)
+    (hqB : qB = base.toNat / 2 ^ (E + 3)) (hle : qB ≤ qT)
+    (hTB : ((T_ie +++ 0#3) - (Sail.BitVec.truncate (shiftr base (E + 3)) 11 +++ 0#3)).toNat = 8 * (qT - qB)) :
+    let c : Capability :=
+      { cap with address := base, E := (E : Int),
+                 B := Sail.BitVec.truncate (shiftr base (E + 3)) 11 +++ 0#3,
+                 T := T_ie +++ 0#3, internal_exponent := true }
+    CapCanonical c →
+    capIsMalformed c = false →
+    0 ≤ c.E ∧ c.E ≤ 52 ∧
+      capBounds c = some (qB * 2 ^ (E + 3), qT * 2 ^ (E + 3)) := by
+  intro c hcan hm
+  have hspec := getCapBounds_canonical_spec c hcan hm
+  obtain ⟨b1, t1, hcb, hE_lo, hE_hi, _, _, _, _, _, hlen_dec, _, _⟩ := hspec
+  have hbase_dec : b1 = qB * 2 ^ (E + 3) := by
+    have hdec := capBounds_base_of_setCapBounds cap base E hE true (fun h => by cases h)
+      (T_ie +++ 0#3) b1 t1 hm hcb
+    simpa [hqB] using hdec
+  have ht1 : t1 = qT * 2 ^ (E + 3) := by
+    have hE_nat : (Int.toNat (E : Int)) = E := Int.toNat_natCast E
+    rw [show c.E.toNat = E from hE_nat, show (c.T - c.B).toNat = 8 * (qT - qB) from hTB, hbase_dec] at hlen_dec
+    have hmul : 8 * (qT - qB) * 2 ^ E = (qT - qB) * 2 ^ (E + 3) := by
+      rw [Nat.pow_add 2 E 3, show 2 ^ 3 = 8 by decide,
+          Nat.mul_right_comm, Nat.mul_comm 8, Nat.mul_comm (2 ^ E * 8)]
+    rw [hmul, Nat.sub_mul] at hlen_dec
+    have hle_q : qB * 2 ^ (E + 3) ≤ qT * 2 ^ (E + 3) := Nat.mul_le_mul_right _ hle
+    omega
+  exact ⟨hE_lo, hE_hi, by rw [hcb, hbase_dec, ht1]⟩
+
 /-- **Complete Exact Specification of `setCapBounds`**:
     For every capability `cap` and valid interval `base.toNat ≤ top.toNat`,
     let `(exact, newCap) := setCapBounds cap base top`. Then:
@@ -1008,27 +1042,9 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
     have hspec := getCapBounds_canonical_spec c_lo hcan hm
     obtain ⟨b1, t1, hcb, _, _, _, _, _, _, _, hlen_dec, _, _⟩ := hspec
     have hbase_dec : b1 = base.toNat := by
-      have hassert : ((E0 : Int) ≥b 0) = true := decide_eq_true (by omega)
-      have hcb_def : capBounds c_lo =
-          some ((Sail.BitVec.extractLsb (Sail.BitVec.truncate
-            (BitVec.addInt (shiftr base ((E0 : Int) +i 14))
-              ((if zopz0zI_u (Sail.BitVec.truncate base 14) (Sail.BitVec.truncate base 14 - (0b01#2 +++ zeros (n := 12))) then 1 else 0) -i
-               (if zopz0zI_u (Sail.BitVec.truncate (shiftr base (E0 : Int)) 14) (Sail.BitVec.truncate base 14 - (0b01#2 +++ zeros (n := 12))) then 1 else 0)) +++
-             (Sail.BitVec.truncate base 14 +++ zeros (n := E0))) 65) 63 0).toNat, t1) := by
-        unfold capBounds getCapBounds getCapBoundsBits c_lo at hcb ⊢
-        simp only [capBoundsCheckMalformed_eq_false_of_capIsMalformed_false hm, Bool.false_eq_true, ↓reduceIte, Bind.bind, EStateM.run, EStateM.bind,
-                   sail_assert, PreSail.sail_assert, hassert, Pure.pure, EStateM.pure] at hcb ⊢
-        cases hcb; rfl
-      have hdec := base_decode_of_setCapBounds base E0 hE0_le false (fun _ => hE0z)
-      simp only [Bool.false_eq_true, ↓reduceIte, Nat.pow_zero, Nat.div_one, Nat.mul_one] at hdec
-      rw [hcb] at hcb_def
-      have hb_eq : b1 = (Sail.BitVec.extractLsb (Sail.BitVec.truncate
-        (BitVec.addInt (shiftr base (E0 + 14))
-          ((if zopz0zI_u (Sail.BitVec.truncate base 14) (Sail.BitVec.truncate base 14 - (0b01#2 +++ zeros (n := 12))) then 1 else 0) -i
-           (if zopz0zI_u (Sail.BitVec.truncate (shiftr base E0) 14) (Sail.BitVec.truncate base 14 - (0b01#2 +++ zeros (n := 12))) then 1 else 0)) +++
-         (Sail.BitVec.truncate base 14 +++ zeros (n := E0))) 65) 63 0).toNat := by
-        simpa [hE0z] using (Prod.mk.inj (Option.some.inj hcb_def)).1
-      rw [hb_eq]; exact hdec
+      have hdec := capBounds_base_of_setCapBounds cap base E0 hE0_le false (fun _ => hE0z)
+        (Sail.BitVec.truncate top 14) b1 t1 hm hcb
+      simpa [Nat.pow_zero, Nat.div_one, Nat.mul_one] using hdec
     have ht1 : t1 = top.toNat := by
       have hE0_nat : (Int.toNat (E0 : Int)) = 0 := by omega
       rw [hE0_nat, Nat.pow_zero, Nat.mul_one, hsub_nat, hbase_dec] at hlen_dec
@@ -1098,12 +1114,10 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
         · rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (top.toNat / 2 ^ s0)]; omega
         · rw [Nat.add_zero, Nat.mul_comm (top.toNat / 2 ^ s0)]; omega
       constructor
-      · have hmul : 512 * 2 ^ s0 ≤ (qT0 - qB0) * 2 ^ s0 := by
-          rw [Nat.sub_mul]; omega
+      · have hmul : 512 * 2 ^ s0 ≤ (qT0 - qB0) * 2 ^ s0 := by rw [Nat.sub_mul]; omega
         exact Nat.le_of_mul_le_mul_right hmul hpos
       · have h1026 : 1026 * 2 ^ s0 = 1024 * 2 ^ s0 + 2 ^ s0 + 2 ^ s0 := by omega
-        have hmul : (qT0 - qB0) * 2 ^ s0 < 1026 * 2 ^ s0 := by
-          rw [Nat.sub_mul, h1026]; omega
+        have hmul : (qT0 - qB0) * 2 ^ s0 < 1026 * 2 ^ s0 := by rw [Nat.sub_mul, h1026]; omega
         have hlt := Nat.lt_of_mul_lt_mul_right hmul
         omega
     let B_ie0 : BitVec 11 := Sail.BitVec.truncate (shiftr base s0) 11
@@ -1114,15 +1128,11 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
     have hB_ie0_nat : B_ie0.toNat = qB0 % 2048 := by
       unfold B_ie0 Sail.BitVec.truncate; rw [BitVec.toNat_setWidth, shiftr_toNat]
     have hT_ie0_nat : T_ie0.toNat = qT0 % 2048 := by
-      unfold T_ie0 Sail.BitVec.truncate
-      rw [← hqT0_eq]
-      cases h : decide (top.toNat % 2 ^ s0 ≠ 0)
-      · simp only [Bool.false_eq_true, ↓reduceIte, BitVec.toNat_setWidth, shiftr_toNat]
-        simp only [decide_eq_false_iff_not] at h; simp [h]
-      · simp only [↓reduceIte]
-        simp only [decide_eq_true_eq] at h; simp only [h, ne_eq, not_false_eq_true, ↓reduceIte]
-        change (BitVec.setWidth 11 (shiftr top s0) + BitVec.ofInt 11 1).toNat = _
-        rw [BitVec.toNat_add, BitVec.toNat_setWidth, shiftr_toNat]; simp [Nat.mod_add_mod]
+      have h := trunc11_ceil_toNat top s0
+      have hteq : T_ie0 = BitVec.addInt (Sail.BitVec.truncate (shiftr top s0) 11)
+          (if decide (top.toNat % 2 ^ s0 ≠ 0) then 1 else 0) := by
+        unfold T_ie0; split <;> simp [BitVec.addInt]
+      rwa [hteq]
     have hlen_ie0_nat : (T_ie0 - B_ie0).toNat = qT0 - qB0 := by
       rw [BitVec.toNat_sub, hT_ie0_nat, hB_ie0_nat]
       have hq : qT0 = qB0 + (qT0 - qB0) := by omega
@@ -1138,72 +1148,35 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
       let s1 : Nat := E0 + 4
       let qB1 := base.toNat / 2 ^ s1
       let qT1 := (top.toNat + 2 ^ s1 - 1) / 2 ^ s1
+      have hs1_eq : 2 ^ s1 = 2 ^ s0 * 2 := by rw [show s1 = s0 + 1 by omega, Nat.pow_succ]
       have hlsb1 : (decide (base.toNat % 2 ^ s0 ≠ 0) || ((BitVec.access B_ie0 0) == 1#1)) =
           decide (base.toNat % 2 ^ s1 ≠ 0) := by
-        rw [bit0_of_nat11, hB_ie0_nat]
-        have hs1_eq : 2 ^ s1 = 2 ^ s0 * 2 := by rw [show s1 = s0 + 1 by omega, Nat.pow_succ]
-        have hrem : base.toNat % (2 ^ s0 * 2) = base.toNat % 2 ^ s0 + 2 ^ s0 * (qB0 % 2) :=
-          nat_mod_mul_two base.toNat (2 ^ s0)
-        rw [hs1_eq, hrem]
-        have h2048 : qB0 % 2048 % 2 = qB0 % 2 := by omega
-        rw [h2048]
-        have hpos := Nat.two_pow_pos s0
-        by_cases h1 : base.toNat % 2 ^ s0 = 0 <;> by_cases h2 : qB0 % 2 = 0
-        · simp only [h1, h2, ne_eq, not_true_eq_false, decide_false, Nat.mul_zero, Nat.add_zero]; rfl
-        · have hne : base.toNat % 2 ^ s0 + 2 ^ s0 * (qB0 % 2) ≠ 0 := by
-            have : qB0 % 2 = 1 := by omega
-            rw [this, Nat.mul_one]; omega
-          rw [decide_eq_false (by omega), decide_eq_true (by omega : qB0 % 2 = 1), decide_eq_true hne]; rfl
-        · have hne : base.toNat % 2 ^ s0 + 2 ^ s0 * (qB0 % 2) ≠ 0 := by omega
-          rw [decide_eq_true h1, decide_eq_true hne]; rfl
-        · have hne : base.toNat % 2 ^ s0 + 2 ^ s0 * (qB0 % 2) ≠ 0 := by omega
-          rw [decide_eq_true h1, decide_eq_true hne]; rfl
+        rw [bit0_of_nat11, hB_ie0_nat, show qB0 % 2048 % 2 = qB0 % 2 by omega, hs1_eq]
+        exact decide_mod_mul_two_ne_zero base.toNat (2 ^ s0) (Nat.two_pow_pos s0)
       have hlst1 : (decide (top.toNat % 2 ^ s0 ≠ 0) || ((BitVec.access T_ie0 0) == 1#1)) =
           decide (top.toNat % 2 ^ s1 ≠ 0) := by
-        rw [bit0_of_nat11, hT_ie0_nat]
-        have hs1_eq : 2 ^ s1 = 2 ^ s0 * 2 := by rw [show s1 = s0 + 1 by omega, Nat.pow_succ]
-        have hrem : top.toNat % (2 ^ s0 * 2) = top.toNat % 2 ^ s0 + 2 ^ s0 * ((top.toNat / 2 ^ s0) % 2) :=
-          nat_mod_mul_two top.toNat (2 ^ s0)
-        rw [hs1_eq, hrem]
-        have h2048 : qT0 % 2048 % 2 = qT0 % 2 := by omega
-        rw [h2048, ← hqT0_eq]
-        have hpos := Nat.two_pow_pos s0
-        by_cases h1 : top.toNat % 2 ^ s0 = 0 <;> by_cases h2 : (top.toNat / 2 ^ s0) % 2 = 0
-        · simp only [h1, h2, ne_eq, not_true_eq_false, ↓reduceIte, Nat.add_zero, Nat.mul_zero, decide_false]
-          rfl
-        · have hmod1 : top.toNat / 2 ^ s0 % 2 = 1 := by omega
-          have hne0 : 0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by
-            rw [hmod1, Nat.mul_one]; omega
-          simp only [h1, ne_eq, not_true_eq_false, ↓reduceIte, Nat.add_zero]
-          rw [decide_eq_true hmod1, decide_eq_true hne0]; rfl
-        · have hne : top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by omega
-          rw [decide_eq_true h1, decide_eq_true hne]; rfl
-        · have hne : top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by omega
-          rw [decide_eq_true h1, decide_eq_true hne]; rfl
+        rw [bit0_of_nat11, hT_ie0_nat, show qT0 % 2048 % 2 = qT0 % 2 by omega, ← hqT0_eq, hs1_eq]
+        by_cases h0 : top.toNat % 2 ^ s0 = 0
+        · simp only [h0, ne_eq, not_true_eq_false, ↓reduceIte, Nat.add_zero]
+          simpa [h0] using decide_mod_mul_two_ne_zero top.toNat (2 ^ s0) (Nat.two_pow_pos s0)
+        · have hne : top.toNat % (2 ^ s0 * 2) ≠ 0 := by rw [nat_mod_mul_two]; omega
+          simp [h0, hne]
       have hqB1_eq : qB1 = qB0 / 2 := by
-        unfold qB1 qB0; rw [show s1 = s0 + 1 by omega, Nat.pow_succ, Nat.div_div_eq_div_mul]
+        unfold qB1 qB0; rw [hs1_eq, Nat.div_div_eq_div_mul]
       have hqT1_eq : qT1 = (qT0 + 1) / 2 := by
         unfold qT1
-        have h1 := ceil_div_spec top.toNat (2 ^ s1) (Nat.two_pow_pos s1)
-        rw [← h1, ← hqT0_eq]
-        have hs1_eq : 2 ^ s1 = 2 ^ s0 * 2 := by rw [show s1 = s0 + 1 by omega, Nat.pow_succ]
-        have hdiv : top.toNat / 2 ^ s1 = (top.toNat / 2 ^ s0) / 2 := by
-          rw [hs1_eq, Nat.div_div_eq_div_mul]
-        have hrem : top.toNat % 2 ^ s1 = top.toNat % 2 ^ s0 + 2 ^ s0 * ((top.toNat / 2 ^ s0) % 2) := by
-          rw [hs1_eq]; exact nat_mod_mul_two top.toNat (2 ^ s0)
-        rw [hdiv, hrem]
+        rw [← ceil_div_spec top.toNat (2 ^ s1) (Nat.two_pow_pos s1), ← hqT0_eq, hs1_eq,
+            ← Nat.div_div_eq_div_mul, nat_mod_mul_two top.toNat (2 ^ s0)]
         have hpos := Nat.two_pow_pos s0
+        have hdm := Nat.div_add_mod (top.toNat / 2 ^ s0) 2
         by_cases h0 : top.toNat % 2 ^ s0 = 0 <;> by_cases h2 : (top.toNat / 2 ^ s0) % 2 = 0
         · simp only [h0, h2, ne_eq, not_true_eq_false, ↓reduceIte, Nat.mul_zero, Nat.add_zero]; omega
-        · have hmod1 : top.toNat / 2 ^ s0 % 2 = 1 := by omega
-          have hne : top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by
-            rw [hmod1, Nat.mul_one]; omega
+        · have hne : top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by
+            rw [show top.toNat / 2 ^ s0 % 2 = 1 by omega, Nat.mul_one]; omega
           have hite0 : (if top.toNat % 2 ^ s0 ≠ 0 then 1 else 0) = 0 := by split <;> omega
           have hite1 : (if top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 then 1 else 0) = 1 := by
             split <;> omega
-          rw [hite0, hite1, Nat.add_zero]
-          have hdm := Nat.div_add_mod (top.toNat / 2 ^ s0) 2
-          omega
+          rw [hite0, hite1, Nat.add_zero]; omega
         · have hne : top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by omega
           simp only [h0, hne, ne_eq, not_false_eq_true, ↓reduceIte]; omega
         · have hne : top.toNat % 2 ^ s0 + 2 ^ s0 * (top.toNat / 2 ^ s0 % 2) ≠ 0 := by omega
@@ -1213,25 +1186,15 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
       let T_ie1 : BitVec 11 :=
         BitVec.addInt (Sail.BitVec.truncate (shiftr top s1) 11) ((if decide (top.toNat % 2 ^ s1 ≠ 0) then (1 : Nat) else 0) : Nat)
       have hT_ie1_nat : T_ie1.toNat = qT1 % 2048 := by
-        unfold T_ie1 qT1 Sail.BitVec.truncate
-        rw [← ceil_div_spec top.toNat (2 ^ s1) (Nat.two_pow_pos s1)]
-        cases h : decide (top.toNat % 2 ^ s1 ≠ 0)
-        · simp only [Bool.false_eq_true, ↓reduceIte]
-          simp only [decide_eq_false_iff_not] at h; simp only [h, ↓reduceIte, Nat.add_zero]
-          change (BitVec.setWidth 11 (shiftr top s1) + BitVec.ofInt 11 0).toNat = _
-          rw [BitVec.toNat_add, BitVec.toNat_setWidth, shiftr_toNat]; simp
-        · simp only [↓reduceIte]
-          simp only [decide_eq_true_eq] at h; simp only [h, ne_eq, not_false_eq_true, ↓reduceIte]
-          change (BitVec.setWidth 11 (shiftr top s1) + BitVec.ofInt 11 1).toNat = _
-          rw [BitVec.toNat_add, BitVec.toNat_setWidth, shiftr_toNat]; simp [Nat.mod_add_mod]
+        have h := trunc11_ceil_toNat top s1
+        have hteq : T_ie1 = BitVec.addInt (Sail.BitVec.truncate (shiftr top s1) 11)
+            (if decide (top.toNat % 2 ^ s1 ≠ 0) then 1 else 0) := by
+          unfold T_ie1; split <;> simp [BitVec.addInt]
+        rwa [hteq]
       have hB_ie1_nat : B_ie1.toNat = qB1 % 2048 := by
         unfold B_ie1 Sail.BitVec.truncate; rw [BitVec.toNat_setWidth, shiftr_toNat]
-      have hTB1_nat : ((T_ie1 +++ 0#3) - (B_ie1 +++ 0#3)).toNat = 8 * (qT1 - qB1) := by
-        have hsub := BitVec.toNat_sub (T_ie1 +++ 0#3) (B_ie1 +++ 0#3)
-        rw [hsub, BitVec.toNat_append, BitVec.toNat_append, hT_ie1_nat, hB_ie1_nat]
-        simp only [BitVec.toNat_ofNat, Nat.zero_mod, Nat.shiftLeft_eq, Nat.or_zero]
-        have hq : qT1 = qB1 + (qT1 - qB1) := by omega
-        rw [hq]; omega
+      have hTB1_nat : ((T_ie1 +++ 0#3) - (B_ie1 +++ 0#3)).toNat = 8 * (qT1 - qB1) :=
+        sub_append_zero3_toNat T_ie1 B_ie1 qT1 qB1 hT_ie1_nat hB_ie1_nat (by omega) (by omega)
       let c1 : Capability :=
         { cap with address := base,
                    E := if ((E0 : Int) + 1 ≤b 52) then (E0 : Int) + 1 else -11,
@@ -1287,43 +1250,20 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
         have hcond : ((E0 : Int) + 1 ≤b 52) = true := decide_eq_true (by omega)
         have hE_nat : (Int.toNat (if ((E0 : Int) + 1 ≤b 52) then (E0 : Int) + 1 else -11)) = E0 + 1 := by
           rw [hcond]; simp
-        have hspec := getCapBounds_canonical_spec c1 hcan1 hm
-        obtain ⟨b1, t1, hcb, hE_lo, hE_hi, _, _, _, _, _, hlen_dec, _, _⟩ := hspec
-        have hbase_dec : b1 = qB1 * 2 ^ s1 := by
-          have hc1_eq : c1 =
-              { cap with address := base, E := ((E0 + 1 : Nat) : Int),
-                         B := B_ie1 +++ 0#3, T := T_ie1 +++ 0#3, internal_exponent := true } := by
-            unfold c1; simp only [hcond, ↓reduceIte, Int.natCast_add, Int.natCast_one]
-          have hm1 : capIsMalformed
-              { cap with address := base, E := ((E0 + 1 : Nat) : Int),
-                         B := B_ie1 +++ 0#3, T := T_ie1 +++ 0#3, internal_exponent := true } = false := by
-            have h : capIsMalformed c1 = false := hm
-            rwa [hc1_eq] at h
-          have hcb1 : capBounds
-              { cap with address := base, E := ((E0 + 1 : Nat) : Int),
-                         B := B_ie1 +++ 0#3, T := T_ie1 +++ 0#3, internal_exponent := true } = some (b1, t1) := by
-            rwa [hc1_eq] at hcb
-          have hdec := capBounds_base_of_setCapBounds cap base (E0 + 1) (by omega) true (fun h => by cases h)
-            (T_ie1 +++ 0#3) b1 t1 hm1 hcb1
-          simpa [qB1, s1] using hdec
-        have ht1 : t1 = qT1 * 2 ^ s1 := by
-          rw [hE_nat, hTB1_nat, hbase_dec] at hlen_dec
-          have hmul : 8 * (qT1 - qB1) * 2 ^ (E0 + 1) = (qT1 - qB1) * 2 ^ s1 := by
-            rw [show s1 = (E0 + 1) + 3 by omega, Nat.pow_add 2 (E0 + 1) 3, show 2 ^ 3 = 8 by decide,
-                Nat.mul_right_comm, Nat.mul_comm 8, Nat.mul_comm (2 ^ (E0 + 1) * 8)]
-          rw [hmul, Nat.sub_mul] at hlen_dec
-          have hle_q : qB1 * 2 ^ s1 ≤ qT1 * 2 ^ s1 := Nat.mul_le_mul_right _ (by omega)
-          omega
-        exact ⟨hE_lo, hE_hi, by rw [hcb, hbase_dec, ht1, hE_nat]⟩
+        have hc1_eq : c1 =
+            { cap with address := base, E := ((E0 + 1 : Nat) : Int),
+                       B := B_ie1 +++ 0#3, T := T_ie1 +++ 0#3, internal_exponent := true } := by
+          unfold c1; simp only [hcond, ↓reduceIte, Int.natCast_add, Int.natCast_one]
+        have ⟨hlo, hhi, hcb⟩ := capBounds_ie_of_setCapBounds cap base (E0 + 1) (by omega) T_ie1 qB1 qT1
+          rfl (by omega) hTB1_nat (hc1_eq ▸ hcan1) (hc1_eq ▸ hm)
+        rw [← hc1_eq] at hlo hhi hcb
+        refine ⟨hlo, hhi, ?_⟩
+        rw [hE_nat]; exact hcb
     · -- Subcase 2a: incE = false (512 ≤ qT0 - qB0 ≤ 1023, shift s0 = E0 + 3)
       have hinc_f : ((BitVec.access (T_ie0 - B_ie0) 10) == 1#1) = false := by
         rw [hinc_iff]; exact decide_eq_false hinc
-      have hTB0_nat : ((T_ie0 +++ 0#3) - (B_ie0 +++ 0#3)).toNat = 8 * (qT0 - qB0) := by
-        have hsub := BitVec.toNat_sub (T_ie0 +++ 0#3) (B_ie0 +++ 0#3)
-        rw [hsub, BitVec.toNat_append, BitVec.toNat_append, hT_ie0_nat, hB_ie0_nat]
-        simp only [BitVec.toNat_ofNat, Nat.zero_mod, Nat.shiftLeft_eq, Nat.or_zero]
-        have hq : qT0 = qB0 + (qT0 - qB0) := by omega
-        rw [hq]; omega
+      have hTB0_nat : ((T_ie0 +++ 0#3) - (B_ie0 +++ 0#3)).toNat = 8 * (qT0 - qB0) :=
+        sub_append_zero3_toNat T_ie0 B_ie0 qT0 qB0 hT_ie0_nat hB_ie0_nat (by omega) (by omega)
       let c0 : Capability :=
         { cap with address := base, E := (E0 : Int),
                    B := B_ie0 +++ 0#3, T := T_ie0 +++ 0#3, internal_exponent := true }
@@ -1342,21 +1282,10 @@ theorem setCapBounds_spec (cap : Capability) (base : BitVec 64) (top : BitVec 65
         refine ⟨?_, fun _ => Or.inl (by rw [hE_nat]; exact hband)⟩
         simp only [Bool.not_eq_true', Bool.or_eq_false_iff, decide_eq_false_iff_not, Classical.not_not, hE_nat]
       · intro hm
-        have hspec := getCapBounds_canonical_spec c0 hcan0 hm
-        obtain ⟨b1, t1, hcb, hE_lo, hE_hi, _, _, _, _, _, hlen_dec, _, _⟩ := hspec
-        have hbase_dec : b1 = qB0 * 2 ^ s0 := by
-          have hdec := capBounds_base_of_setCapBounds cap base E0 hE0_le true (fun h => by cases h)
-            (T_ie0 +++ 0#3) b1 t1 hm hcb
-          simpa [qB0, s0] using hdec
-        have ht1 : t1 = qT0 * 2 ^ s0 := by
-          rw [hE_nat, hTB0_nat, hbase_dec] at hlen_dec
-          have hmul : 8 * (qT0 - qB0) * 2 ^ E0 = (qT0 - qB0) * 2 ^ s0 := by
-            rw [show s0 = E0 + 3 by omega, Nat.pow_add 2 E0 3, show 2 ^ 3 = 8 by decide,
-                Nat.mul_right_comm, Nat.mul_comm 8, Nat.mul_comm (2 ^ E0 * 8)]
-          rw [hmul, Nat.sub_mul] at hlen_dec
-          have hle_q : qB0 * 2 ^ s0 ≤ qT0 * 2 ^ s0 := Nat.mul_le_mul_right _ (by omega)
-          omega
-        exact ⟨hE_lo, hE_hi, by rw [hcb, hbase_dec, ht1, hE_nat]⟩
+        have ⟨hlo, hhi, hcb⟩ := capBounds_ie_of_setCapBounds cap base E0 hE0_le T_ie0 qB0 qT0
+          rfl (by omega) hTB0_nat hcan0 hm
+        refine ⟨hlo, hhi, ?_⟩
+        rw [hE_nat]; exact hcb
 
 /-- `setCapBounds` always produces a `CapCanonical` capability on every valid `[base, top]`. -/
 theorem capCanonical_setCapBounds (cap : Capability) (base : BitVec 64) (top : BitVec 65)

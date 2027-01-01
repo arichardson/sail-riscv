@@ -921,6 +921,29 @@ private theorem append_setWidth_hi_inj {w1 w2 : Nat} (hi1 hi2 : BitVec w1) (lo :
   simp only [BitVec.getElem_setWidth]
   simpa [BitVec.getLsbD_eq_getElem, hj] using this
 
+private theorem E_nonneg_of_bounds_canon {c : Capability}
+    (hbm : boundsMalformed c = false) (hcan : CapCanonical c) : c.E ≥ 0 := by
+  cases hie : c.internal_exponent with
+  | false =>
+    have h0 : c.E = 0 := by unfold CapCanonical at hcan; rw [hie] at hcan; exact hcan.1
+    rw [h0]; decide
+  | true =>
+    unfold boundsMalformed at hbm
+    rw [hie] at hbm
+    simp only [Bool.true_and, Bool.or_eq_false_iff] at hbm
+    have hge : (c.E <b 0) = false := hbm.2.1
+    change decide (c.E < 0) = false at hge
+    exact Int.not_lt.mp (of_decide_eq_false hge)
+
+private theorem bitvec65_access63_of_setWidth64 {x y : BitVec 65}
+    (hxy : x.setWidth 64 = y.setWidth 64) :
+    BitVec.access x 63 = BitVec.access y 63 := by
+  rw [access_eq_bv', access_eq_bv']; ext j hj
+  have hj0 : j = 0 := by omega
+  subst hj0
+  have := congrArg (fun z => z.getLsbD 63) hxy
+  simpa [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight] using this
+
 /-- **`TV_Vector` Bounds Convexity**: for any non-malformed canonical capability `tvec`
     with `E ∈ [0, 52]`, any base address `base`, any maximum offset `M < 2^14`, and any
     `off ≤ M`, if `capBounds` agrees at `base` and `base + M`, then it agrees at
@@ -931,18 +954,7 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
     (hend : capBounds { tvec with address := base + M } = capBounds { tvec with address := base }) :
     capBounds { tvec with address := base + off } = capBounds { tvec with address := base } := by
   have ⟨hbm, _, _⟩ := capIsMalformed_false_parts' hm
-  have hE_ge0 : 0 ≤ tvec.E := by
-    cases hie : tvec.internal_exponent with
-    | false =>
-      have h0 : tvec.E = 0 := by unfold CapCanonical at hcan; rw [hie] at hcan; exact hcan.1
-      rw [h0]; decide
-    | true =>
-      unfold boundsMalformed at hbm
-      rw [hie] at hbm
-      simp only [Bool.true_and, Bool.or_eq_false_iff] at hbm
-      have hge : (tvec.E <b 0) = false := hbm.2.1
-      change decide (tvec.E < 0) = false at hge
-      exact Int.not_lt.mp (of_decide_eq_false hge)
+  have hE_ge0 : 0 ≤ tvec.E := E_nonneg_of_bounds_canon hbm hcan
   have hE_le52 : tvec.E ≤ 52 := by
     cases hie : tvec.internal_exponent with
     | false =>
@@ -951,15 +963,14 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
     | true =>
       unfold CapCanonical at hcan; rw [hie] at hcan; exact hcan.2.1
   have hge0_b : (tvec.E ≥b 0) = true := decide_eq_true hE_ge0
+  let R : BitVec 14 := tvec.B - (0b01#2 +++ (zeros (n := (Functions.cap_mantissa_width -i 2))))
+  let b0 : BitVec 64 → BitVec 14 → BitVec 65 := fun x M14 =>
+    let aHi := if zopz0zI_u (Sail.BitVec.truncate (shiftr x tvec.E) Functions.cap_mantissa_width) R then (1 : Int) else 0
+    let mHi := if zopz0zI_u M14 R then (1 : Int) else 0
+    Sail.BitVec.truncate ((BitVec.addInt (shiftr x (tvec.E +i Functions.cap_mantissa_width)) (mHi -i aHi)) +++ (M14 +++ zeros (n := tvec.E))) 65
   have heval : ∀ x : BitVec 64,
-      let R := tvec.B - (0b01#2 +++ (zeros (n := (Functions.cap_mantissa_width -i 2))))
-      let a_mid := Sail.BitVec.truncate (shiftr x tvec.E) Functions.cap_mantissa_width
-      let aHi := if zopz0zI_u a_mid R then (1 : Int) else 0
-      let bHi := if zopz0zI_u tvec.B R then (1 : Int) else 0
-      let tHi := if zopz0zI_u tvec.T R then (1 : Int) else 0
-      let a_top := shiftr x (tvec.E +i Functions.cap_mantissa_width)
-      let base0 : BitVec 65 := Sail.BitVec.truncate ((BitVec.addInt a_top (bHi -i aHi)) +++ (tvec.B +++ zeros (n := tvec.E))) 65
-      let top0 : BitVec 65 := Sail.BitVec.truncate ((BitVec.addInt a_top (tHi -i aHi)) +++ (tvec.T +++ zeros (n := tvec.E))) 65
+      let base0 : BitVec 65 := b0 x tvec.B
+      let top0 : BitVec 65 := b0 x tvec.T
       let base2 : BitVec 2 := 0#1 +++ BitVec.join1 [BitVec.access base0 63]
       let top2 : BitVec 2 := Sail.BitVec.extractLsb top0 64 63
       let top1 : BitVec 65 := if (tvec.E <b 51) && zopz0zK_u (top2 - base2) 0b01#2
@@ -979,7 +990,6 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
   have he_le52 : e ≤ 52 := by
     have : Int.ofNat e ≤ Int.ofNat 52 := by rwa [← hE_eq]
     exact Int.ofNat_le.mp this
-  have hmw : Functions.cap_mantissa_width = 14 := rfl
   by_cases he50 : e ≥ 50
   · have hlow_indep : ∀ (hi1 hi2 : BitVec 64) (M14 : BitVec 14),
         (Sail.BitVec.truncate (hi1 +++ (M14 +++ zeros (n := tvec.E))) 65).setWidth 64 =
@@ -987,46 +997,20 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
       intro hi1 hi2 M14
       change (BitVec.setWidth 65 (hi1 +++ (M14 +++ zeros (n := tvec.E)))).setWidth 64 =
              (BitVec.setWidth 65 (hi2 +++ (M14 +++ zeros (n := tvec.E)))).setWidth 64
-      rw [sw_sw _ (by omega), sw_sw _ (by omega)]
-      rw [append_setWidth_lo _ (M14 +++ zeros (n := tvec.E)) (by omega),
+      rw [sw_sw _ (by omega), sw_sw _ (by omega),
+          append_setWidth_lo _ (M14 +++ zeros (n := tvec.E)) (by omega),
           append_setWidth_lo _ (M14 +++ zeros (n := tvec.E)) (by omega)]
     rw [heval (base + off), heval base]
     congr 1; congr 1
     · congr 1
       rw [extractLsb_eq_bv', extractLsb_eq_bv', BitVec.ushiftRight_zero, BitVec.ushiftRight_zero]
       exact hlow_indep _ _ tvec.B
-    · dsimp only
-      by_cases h51 : (tvec.E <b 51) = true
+    · by_cases h51 : (tvec.E <b 51) = true
       · simp only [h51, Bool.true_and]
-        have hb_eq := hlow_indep
-          (BitVec.addInt (shiftr (base + off) (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.B (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0) -i
-             (if zopz0zI_u (Sail.BitVec.truncate (shiftr (base + off) tvec.E) Functions.cap_mantissa_width)
-                           (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0)))
-          (BitVec.addInt (shiftr base (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.B (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0) -i
-             (if zopz0zI_u (Sail.BitVec.truncate (shiftr base tvec.E) Functions.cap_mantissa_width)
-                           (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0)))
-          tvec.B
-        have ht_eq := hlow_indep
-          (BitVec.addInt (shiftr (base + off) (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.T (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0) -i
-             (if zopz0zI_u (Sail.BitVec.truncate (shiftr (base + off) tvec.E) Functions.cap_mantissa_width)
-                           (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0)))
-          (BitVec.addInt (shiftr base (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.T (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0) -i
-             (if zopz0zI_u (Sail.BitVec.truncate (shiftr base tvec.E) Functions.cap_mantissa_width)
-                           (tvec.B - (0b01#2 +++ zeros (n := Functions.cap_mantissa_width -i 2))) then 1 else 0)))
-          tvec.T
-        have h63 : ∀ x y : BitVec 65, x.setWidth 64 = y.setWidth 64 → BitVec.access x 63 = BitVec.access y 63 := by
-          intro x y hxy; rw [access_eq_bv', access_eq_bv']; ext j hj
-          have hj0 : j = 0 := by omega
-          subst hj0
-          have := congrArg (fun z => z.getLsbD 63) hxy
-          simpa [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight] using this
-        have hb63 := h63 _ _ hb_eq
+        have hb_eq : (b0 (base + off) tvec.B).setWidth 64 = (b0 base tvec.B).setWidth 64 := hlow_indep _ _ tvec.B
+        have ht_eq : (b0 (base + off) tvec.T).setWidth 64 = (b0 base tvec.T).setWidth 64 := hlow_indep _ _ tvec.T
         exact congrArg BitVec.toNat (by
-          rw [hb63]
+          rw [bitvec65_access63_of_setWidth64 hb_eq]
           exact top1_eq_of_low64 _ _ _ ht_eq)
       · have h51f : (tvec.E <b 51) = false := Bool.eq_false_iff.mpr h51
         simp only [h51f, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -1040,31 +1024,26 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
         rw [append_setWidth_lo _ (tvec.T +++ zeros (n := tvec.E)) (by simp; omega),
             append_setWidth_lo _ (tvec.T +++ zeros (n := tvec.E)) (by simp; omega)]
   · have he_le49 : e ≤ 49 := by omega
-    let R : BitVec 14 := tvec.B - (0b01#2 +++ (zeros (n := (Functions.cap_mantissa_width -i 2))))
     let s : Nat := e + 14
     let u : BitVec 64 → BitVec 64 := fun x => x - (R.setWidth 64 <<< e)
-    have hlow_eq : ∀ (x : BitVec 64) (M14 : BitVec 14) (c : Int) (_hc : c = 0 ∨ c = 1),
-        let a_mid := Sail.BitVec.truncate (shiftr x tvec.E) Functions.cap_mantissa_width
-        let aHi := if zopz0zI_u a_mid R then (1 : Int) else 0
-        let a_top := shiftr x (tvec.E +i Functions.cap_mantissa_width)
-        (Sail.BitVec.truncate ((BitVec.addInt a_top (c -i aHi)) +++ (M14 +++ zeros (n := tvec.E))) 65).setWidth 64 =
-        ((BitVec.addInt (u x >>> s) c).setWidth (64 - s) +++ (M14 +++ zeros (n := tvec.E))).setWidth 64 := by
-      intro x M14 c hc a_mid aHi a_top
-      have hsub_eq : (BitVec.addInt a_top (c -i aHi)).setWidth (64 - s) =
-          (BitVec.addInt (u x >>> s) c).setWidth (64 - s) := by
+    have hlow_eq : ∀ (x : BitVec 64) (M14 : BitVec 14),
+        let mHi := if zopz0zI_u M14 R then (1 : Int) else 0
+        (b0 x M14).setWidth 64 =
+        ((BitVec.addInt (u x >>> s) mHi).setWidth (64 - s) +++ (M14 +++ zeros (n := tvec.E))).setWidth 64 := by
+      intro x M14 mHi
+      have hc : mHi = 0 ∨ mHi = 1 := by dsimp only [mHi]; by_cases h : zopz0zI_u M14 R = true <;> simp [h]
+      have hsub_eq : (BitVec.addInt (shiftr x (tvec.E +i Functions.cap_mantissa_width))
+            (mHi -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr x tvec.E) Functions.cap_mantissa_width) R then (1 : Int) else 0))).setWidth (64 - s) =
+          (BitVec.addInt (u x >>> s) mHi).setWidth (64 - s) := by
+        let aHi : Int := if zopz0zI_u (Sail.BitVec.truncate (shiftr x tvec.E) Functions.cap_mantissa_width) R then 1 else 0
         have hadd_assoc : ∀ (z : BitVec 64) (c1 c2 : Int),
             (c1 = 0 ∨ c1 = 1) → (c2 = 0 ∨ c2 = 1) →
             BitVec.addInt z (c1 -i c2) = BitVec.addInt (BitVec.addInt z (-c2)) c1 := by
           intro z c1 c2 hc1 hc2
-          rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl
-          · simp [BitVec.addInt]
-          · simp [BitVec.addInt]
-          · simp [BitVec.addInt]
-          · simp [BitVec.addInt, BitVec.add_assoc]
+          rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl <;> simp [BitVec.addInt, BitVec.add_assoc]
         have haHi_eq : aHi = if (x >>> e).setWidth 14 < R then 1 else 0 := by
           change (if zopz0zI_u ((x >>> tvec.E.toNat).setWidth 14) R then (1 : Int) else 0) = _
-          rw [← he_def]
-          unfold zopz0zI_u BitVec.toNatInt
+          rw [← he_def]; unfold zopz0zI_u BitVec.toNatInt
           by_cases hlt : (x >>> e).setWidth 14 < R
           · have hlt' : (Int.ofNat ((x >>> e).setWidth 14).toNat <b Int.ofNat R.toNat) = true :=
               decide_eq_true (Int.ofNat_lt.mpr (BitVec.lt_def.mp hlt))
@@ -1072,59 +1051,44 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
           · have hge' : (Int.ofNat ((x >>> e).setWidth 14).toNat <b Int.ofNat R.toNat) = false :=
               decide_eq_false (fun h => hlt (BitVec.lt_def.mpr (Int.ofNat_lt.mp h)))
             simp only [hge', hlt, Bool.false_eq_true, ↓reduceIte]
-        have haHi_01 : aHi = 0 ∨ aHi = 1 := by
-          rw [haHi_eq]; by_cases h : (x >>> e).setWidth 14 < R <;> simp [h]
-        have htop_eq : a_top = x >>> s := by
-          change x >>> (tvec.E + 14).toNat = x >>> (e + 14)
-          rw [hE_eq]; rfl
-        rw [htop_eq, hadd_assoc _ c aHi hc haHi_01, haHi_eq]
+        have haHi_01 : aHi = 0 ∨ aHi = 1 := by rw [haHi_eq]; split <;> simp
+        have htop_eq : shiftr x (tvec.E +i Functions.cap_mantissa_width) = x >>> s := by
+          change x >>> (tvec.E + 14).toNat = x >>> (e + 14); rw [hE_eq]; rfl
+        rw [htop_eq, hadd_assoc _ mHi aHi hc haHi_01, haHi_eq]
         have hbase_sw := a_top_sub_aHi_eq x R e he_le49
         apply BitVec.eq_of_toNat_eq
         rw [BitVec.toNat_setWidth, BitVec.toNat_setWidth]
-        have h1 : ∀ (p q : BitVec 64), p.setWidth (64 - s) = q.setWidth (64 - s) →
-            (BitVec.addInt p c).toNat % 2 ^ (64 - s) = (BitVec.addInt q c).toNat % 2 ^ (64 - s) := by
+        have hpn : (BitVec.addInt (x >>> s) (-(if (x >>> e).setWidth 14 < R then (1 : Int) else 0))).toNat % 2 ^ (64 - s) =
+            (u x >>> s).toNat % 2 ^ (64 - s) := by
+          have := congrArg BitVec.toNat hbase_sw
+          simp only [BitVec.toNat_setWidth] at this
+          exact this
+        have hdvd : 2 ^ (64 - s) ∣ 2 ^ 64 := by
+          have : 2 ^ 64 = 2 ^ (64 - s) * 2 ^ s := by rw [← Nat.pow_add]; congr 1; omega
+          rw [this]; exact Nat.dvd_mul_right _ _
+        have h1 : ∀ (p q : BitVec 64), p.toNat % 2 ^ (64 - s) = q.toNat % 2 ^ (64 - s) →
+            (BitVec.addInt p mHi).toNat % 2 ^ (64 - s) = (BitVec.addInt q mHi).toNat % 2 ^ (64 - s) := by
           intro p q hpq
-          have hpn : p.toNat % 2 ^ (64 - s) = q.toNat % 2 ^ (64 - s) := by
-            have := congrArg BitVec.toNat hpq
-            simpa [BitVec.toNat_setWidth] using this
-          have hdvd : 2 ^ (64 - s) ∣ 2 ^ 64 := by
-            have : 2 ^ 64 = 2 ^ (64 - s) * 2 ^ s := by rw [← Nat.pow_add]; congr 1; omega
-            rw [this]; exact Nat.dvd_mul_right _ _
           simp only [BitVec.addInt, BitVec.toNat_add]
-          rw [Nat.mod_mod_of_dvd _ hdvd, Nat.mod_mod_of_dvd _ hdvd, Nat.add_mod, Nat.add_mod (q.toNat), hpn]
-        exact h1 _ _ hbase_sw
-      change (BitVec.setWidth 65 ((BitVec.addInt a_top (c -i aHi)) +++ (M14 +++ zeros (n := tvec.E)))).setWidth 64 = _
+          rw [Nat.mod_mod_of_dvd _ hdvd, Nat.mod_mod_of_dvd _ hdvd, Nat.add_mod, Nat.add_mod q.toNat, hpq]
+        exact h1 _ _ hpn
+      change (BitVec.setWidth 65 ((BitVec.addInt _ _) +++ (M14 +++ zeros (n := tvec.E)))).setWidth 64 = _
       rw [sw_sw _ (by omega)]
       apply append_setWidth_eq
       have hws : 14 + tvec.E.toNat = s := by omega
-      rw [show 64 - (14 + tvec.E.toNat) = 64 - s by rw [hws]]
-      rw [sw_sw _ (by omega)]
+      rw [show 64 - (14 + tvec.E.toNat) = 64 - s by rw [hws], sw_sw _ (by omega)]
       exact hsub_eq
-    have hlow_base_eq : ∀ x : BitVec 64,
-        let a_mid := Sail.BitVec.truncate (shiftr x tvec.E) Functions.cap_mantissa_width
-        let aHi := if zopz0zI_u a_mid R then (1 : Int) else 0
-        let bHi := if zopz0zI_u tvec.B R then (1 : Int) else 0
-        let a_top := shiftr x (tvec.E +i Functions.cap_mantissa_width)
-        (Sail.BitVec.truncate ((BitVec.addInt a_top (bHi -i aHi)) +++ (tvec.B +++ zeros (n := tvec.E))) 65).setWidth 64 =
-        ((BitVec.addInt (u x >>> s) bHi).setWidth (64 - s) +++ (tvec.B +++ zeros (n := tvec.E))).setWidth 64 :=
-      fun x => hlow_eq x tvec.B _ (by by_cases h : zopz0zI_u tvec.B R = true <;> simp [h])
     have hreg_end : u (base + M) >>> s = u base >>> s := by
       have h1 := heval (base + M)
       have h2 := heval base
       rw [h1, h2, Option.some.injEq, Prod.mk.injEq] at hend
-      have hb_nat : (Sail.BitVec.extractLsb
-          (Sail.BitVec.truncate ((BitVec.addInt (shiftr (base + M) (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.B R then 1 else 0) -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr (base + M) tvec.E) Functions.cap_mantissa_width) R then 1 else 0))) +++ (tvec.B +++ zeros (n := tvec.E))) 65) 63 0).toNat =
-          (Sail.BitVec.extractLsb
-          (Sail.BitVec.truncate ((BitVec.addInt (shiftr base (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.B R then 1 else 0) -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr base tvec.E) Functions.cap_mantissa_width) R then 1 else 0))) +++ (tvec.B +++ zeros (n := tvec.E))) 65) 63 0).toNat := hend.1
       have h_ex : ∀ v : BitVec 65, v.setWidth 64 = Sail.BitVec.extractLsb v 63 0 := fun v => by
         rw [extractLsb_eq_bv', BitVec.ushiftRight_zero]
       have hb_bv :
           ((BitVec.addInt (u (base + M) >>> s) (if zopz0zI_u tvec.B R then 1 else 0)).setWidth (64 - s) +++ (tvec.B +++ zeros (n := tvec.E))).setWidth 64 =
           ((BitVec.addInt (u base >>> s) (if zopz0zI_u tvec.B R then 1 else 0)).setWidth (64 - s) +++ (tvec.B +++ zeros (n := tvec.E))).setWidth 64 := by
-        rw [← hlow_base_eq (base + M), ← hlow_base_eq base, h_ex, h_ex]
-        exact BitVec.eq_of_toNat_eq hb_nat
+        rw [← hlow_eq (base + M) tvec.B, ← hlow_eq base tvec.B, h_ex, h_ex]
+        exact BitVec.eq_of_toNat_eq hend.1
       have hhi_eq :
           (BitVec.addInt (u (base + M) >>> s) (if zopz0zI_u tvec.B R then 1 else 0)).setWidth (64 - s) =
           (BitVec.addInt (u base >>> s) (if zopz0zI_u tvec.B R then 1 else 0)).setWidth (64 - s) := by
@@ -1135,27 +1099,27 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
         rw [sw_sw _ (by omega), sw_sw _ (by omega)] at hinj
         exact hinj
       have hsw_eq : (u (base + M) >>> s).setWidth (64 - s) = (u base >>> s).setWidth (64 - s) := by
-        apply BitVec.eq_of_toNat_eq
-        have h := congrArg BitVec.toNat hhi_eq
-        simp only [BitVec.toNat_setWidth, BitVec.addInt, BitVec.toNat_add] at h
         have hdvd : 2 ^ (64 - s) ∣ 2 ^ 64 := by
           have : 2 ^ 64 = 2 ^ (64 - s) * 2 ^ s := by rw [← Nat.pow_add]; congr 1; omega
           rw [this]; exact Nat.dvd_mul_right _ _
+        have h := congrArg BitVec.toNat hhi_eq
+        simp only [BitVec.toNat_setWidth, BitVec.addInt, BitVec.toNat_add] at h
         rw [Nat.mod_mod_of_dvd _ hdvd, Nat.mod_mod_of_dvd _ hdvd] at h
-        have hcancel : ∀ a b k m : Nat, 0 < m → (a + k) % m = (b + k) % m → a % m = b % m := by
+        apply BitVec.eq_of_toNat_eq
+        simp only [BitVec.toNat_setWidth]
+        have h1 : ∀ a b k m : Nat, 0 < m → (a + k) % m = (b + k) % m → a % m = b % m := by
           intro a b k m hm hab
           have hk : k % m < m := Nat.mod_lt k hm
-          have h1 : ∀ x : Nat, ((x + k) % m + (m - k % m)) % m = x % m := fun x => by
+          have hsub : ∀ x, ((x + k) % m + (m - k % m)) % m = x % m := fun x => by
             rw [Nat.mod_add_mod, Nat.add_assoc, Nat.add_mod x]
-            have hsum : (k + (m - k % m)) % m = 0 := by
+            have : (k + (m - k % m)) % m = 0 := by
               by_cases h0 : k % m = 0
               · simp [h0]
               · rw [Nat.add_mod k, Nat.mod_eq_of_lt (Nat.sub_lt hm (Nat.pos_of_ne_zero h0)),
                     Nat.add_sub_cancel' (Nat.le_of_lt hk), Nat.mod_self]
-            rw [hsum, Nat.add_zero, Nat.mod_mod]
-          rw [← h1 a, hab, h1 b]
-        simp only [BitVec.toNat_setWidth]
-        exact hcancel _ _ _ _ (Nat.two_pow_pos _) h
+            rw [this, Nat.add_zero, Nat.mod_mod]
+          rw [← hsub a, hab, hsub b]
+        exact h1 _ _ _ _ (Nat.two_pow_pos _) h
       ext j hj
       by_cases hlt : j < 64 - s
       · have := congrArg (fun z => z.getLsbD j) hsw_eq
@@ -1175,33 +1139,17 @@ theorem tvec_vector_bounds_convex (tvec : Capability) (base M off : BitVec 64)
     rw [heval (base + off), heval base]
     congr 1; congr 1
     · congr 1
-      rw [extractLsb_eq_bv', extractLsb_eq_bv', BitVec.ushiftRight_zero, BitVec.ushiftRight_zero]
-      rw [hlow_base_eq (base + off), hlow_base_eq base, hreg_off]
-    · dsimp only
-      have h51 : (tvec.E <b 51) = true := decide_eq_true (by
+      rw [extractLsb_eq_bv', extractLsb_eq_bv', BitVec.ushiftRight_zero, BitVec.ushiftRight_zero,
+          hlow_eq (base + off) tvec.B, hlow_eq base tvec.B, hreg_off]
+    · have h51 : (tvec.E <b 51) = true := decide_eq_true (by
         change tvec.E < 51; rw [hE_eq]; exact Int.ofNat_lt.mpr (Nat.lt_of_le_of_lt he_le49 (by decide)))
       simp only [h51, Bool.true_and]
-      have hb_eq :
-          (Sail.BitVec.truncate ((BitVec.addInt (shiftr (base + off) (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.B R then 1 else 0) -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr (base + off) tvec.E) Functions.cap_mantissa_width) R then 1 else 0))) +++ (tvec.B +++ zeros (n := tvec.E))) 65).setWidth 64 =
-          (Sail.BitVec.truncate ((BitVec.addInt (shiftr base (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.B R then 1 else 0) -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr base tvec.E) Functions.cap_mantissa_width) R then 1 else 0))) +++ (tvec.B +++ zeros (n := tvec.E))) 65).setWidth 64 := by
-        rw [hlow_base_eq (base + off), hlow_base_eq base, hreg_off]
-      have ht_eq :
-          (Sail.BitVec.truncate ((BitVec.addInt (shiftr (base + off) (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.T R then 1 else 0) -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr (base + off) tvec.E) Functions.cap_mantissa_width) R then 1 else 0))) +++ (tvec.T +++ zeros (n := tvec.E))) 65).setWidth 64 =
-          (Sail.BitVec.truncate ((BitVec.addInt (shiftr base (tvec.E +i Functions.cap_mantissa_width))
-            ((if zopz0zI_u tvec.T R then 1 else 0) -i (if zopz0zI_u (Sail.BitVec.truncate (shiftr base tvec.E) Functions.cap_mantissa_width) R then 1 else 0))) +++ (tvec.T +++ zeros (n := tvec.E))) 65).setWidth 64 := by
-        rw [hlow_eq (base + off) tvec.T _ (by by_cases h : zopz0zI_u tvec.T R = true <;> simp [h]),
-            hlow_eq base tvec.T _ (by by_cases h : zopz0zI_u tvec.T R = true <;> simp [h]), hreg_off]
-      have h63 : ∀ x y : BitVec 65, x.setWidth 64 = y.setWidth 64 → BitVec.access x 63 = BitVec.access y 63 := by
-        intro x y hxy; rw [access_eq_bv', access_eq_bv']; ext j hj
-        have hj0 : j = 0 := by omega
-        subst hj0
-        have := congrArg (fun z => z.getLsbD 63) hxy
-        simpa [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight] using this
+      have hb_eq : (b0 (base + off) tvec.B).setWidth 64 = (b0 base tvec.B).setWidth 64 := by
+        rw [hlow_eq (base + off) tvec.B, hlow_eq base tvec.B, hreg_off]
+      have ht_eq : (b0 (base + off) tvec.T).setWidth 64 = (b0 base tvec.T).setWidth 64 := by
+        rw [hlow_eq (base + off) tvec.T, hlow_eq base tvec.T, hreg_off]
       exact congrArg BitVec.toNat (by
-        rw [h63 _ _ hb_eq]
+        rw [bitvec65_access63_of_setWidth64 hb_eq]
         exact top1_eq_of_low64 _ _ _ ht_eq)
 
 /-- A capability is a valid `mtvec_y`/`stvec_y` entry if whenever it is tagged:
@@ -1331,20 +1279,6 @@ theorem tvec_y_vector_range_check_validTvecCap (c t' : Capability) (s s' : State
       simp only [↓reduceIte, hmax_eq] at hrep2
       exact (capBoundsEqual_true_eq hrep2).symm
     exact ⟨hb1, fun _ => hb2⟩
-
-private theorem E_nonneg_of_bounds_canon {c : Capability}
-    (hbm : boundsMalformed c = false) (hcan : CapCanonical c) : c.E ≥ 0 := by
-  cases hie : c.internal_exponent with
-  | false =>
-    have h0 : c.E = 0 := by unfold CapCanonical at hcan; rw [hie] at hcan; exact hcan.1
-    rw [h0]; decide
-  | true =>
-    unfold boundsMalformed at hbm
-    rw [hie] at hbm
-    simp only [Bool.true_and, Bool.or_eq_false_iff] at hbm
-    have hge : (c.E <b 0) = false := hbm.2.1
-    change decide (c.E < 0) = false at hge
-    exact Int.not_lt.mp (of_decide_eq_false hge)
 
 private theorem setCapCSRAddr_props (old : Capability) (addr : BitVec 64) (s : State)
     (cm : Capability) (s' : State) (hcan_old : CapCanonical old)
@@ -1511,30 +1445,19 @@ theorem prepare_trap_vector_bounded_of_validTvec_strict (strictAuth : StrictAuth
         else pure ()) : SailM Unit).run s = .ok () s' := by
     cases p with
     | User => simp [internal_error, sail_assert, PreSail.sail_assert] at hrun
-    | Machine =>
+    | Machine | Supervisor =>
       sail_step hrun => tvec, s1, h1; obtain ⟨hget, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
       cases hta : tvec_addr (Mk_Mtvec tvec.address) cause with
       | none => rw [hta] at hrun; simp [internal_error, sail_assert, PreSail.sail_assert] at hrun
       | some a =>
         rw [hta] at hrun
-        have hbd : strictAuth.holds tvec := hinv.1 Register.mtvec_y tvec hget
-        have hcan : CapCanonical tvec := hinv.2 Register.mtvec_y tvec hget
         sail_step hrun => _, s2, h2
         obtain ⟨ha_eq, hs2⟩ := pure_ok_iff.mp hrun
         subst ha_eq; subst hs2
-        exact ⟨tvec, hta, hbd, hcan, hvt.mtvec tvec hget, h2⟩
-    | Supervisor =>
-      sail_step hrun => tvec, s1, h1; obtain ⟨hget, hs1⟩ := readReg_ok_elim h1; rw [hs1] at hrun
-      cases hta : tvec_addr (Mk_Mtvec tvec.address) cause with
-      | none => rw [hta] at hrun; simp [internal_error, sail_assert, PreSail.sail_assert] at hrun
-      | some a =>
-        rw [hta] at hrun
-        have hbd : strictAuth.holds tvec := hinv.1 Register.stvec_y tvec hget
-        have hcan : CapCanonical tvec := hinv.2 Register.stvec_y tvec hget
-        sail_step hrun => _, s2, h2
-        obtain ⟨ha_eq, hs2⟩ := pure_ok_iff.mp hrun
-        subst ha_eq; subst hs2
-        exact ⟨tvec, hta, hbd, hcan, hvt.stvec tvec hget, h2⟩
+        exact ⟨tvec, hta,
+          by first | exact hinv.1 .mtvec_y tvec hget | exact hinv.1 .stvec_y tvec hget,
+          by first | exact hinv.2 .mtvec_y tvec hget | exact hinv.2 .stvec_y tvec hget,
+          by first | exact hvt.mtvec tvec hget | exact hvt.stvec tvec hget, h2⟩
   obtain ⟨tvec, hta, hbd_tvec, hcan_tvec, hv_tvec, hrest⟩ := hread
   have hnew_bd : strictAuth.holds { tvec with address := addr } ∧ CapCanonical { tvec with address := addr } := by
     refine ⟨?_, hcan_tvec⟩
@@ -1577,15 +1500,7 @@ theorem prepare_trap_vector_bounded_of_validTvec_strict (strictAuth : StrictAuth
       have hle : capLeqStrict { tvec with address := addr } tvec := by
         refine ⟨?_, fun _ hs => by rw [hseal] at hs; cases hs⟩
         intro _
-        obtain ⟨b, t, hb⟩ : ∃ b t, capBounds tvec = some (b, t) := by
-          have hm : capIsMalformed tvec = false := hwf_t ht
-          have hE := E_nonneg_of_bounds_canon (capIsMalformed_false_parts' hm).1 hcan_tvec
-          have hge0_b : (tvec.E ≥b 0) = true := decide_eq_true hE
-          unfold capBounds getCapBounds getCapBoundsBits
-          simp only [capBoundsCheckMalformed_eq_false_of_capIsMalformed_false hm, Bool.false_eq_true, ↓reduceIte, hge0_b, sail_assert, PreSail.sail_assert,
-                     Bind.bind, EStateM.run, EStateM.bind, Pure.pure, EStateM.pure,
-                     Functions.cap_addr_width, Functions.cap_len_width, Functions.cap_max_E, BitVec.toNatInt]
-          exact ⟨_, _, rfl⟩
+        obtain ⟨b, t, hb⟩ := strictAuth.hasBounds tvec hbd_tvec ht
         obtain ⟨p, hp, _⟩ := capPackedPerms_some_of_wf hwf_t ht
         refine ⟨ht, hwf_n, hwf_t, ⟨b, t, b, t, hbd_eq.trans hb, hb, Nat.le_refl _, Nat.le_refl _⟩,
                 ⟨packPerms p tvec.g tvec.sd_perms, packPerms p tvec.g tvec.sd_perms, hp, hp, permsLeq_refl _⟩,
@@ -1602,15 +1517,8 @@ theorem prepare_trap_vector_bounded_of_validTvec_strict (strictAuth : StrictAuth
     obtain ⟨hs2a, _⟩ := pureSail_convertInvalidAddrCap { tvec with address := addr } s c' s2a h2a
     rw [hs2a] at hrest
     rw [writeReg_ok_elim hrest]
-    refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-    · have hne : (Register.nextPCC == Register.mtvec_y) = false := rfl
-      rw [Std.ExtDHashMap.get?_insert] at hv
-      simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hv
-      exact hvt.mtvec v hv
-    · have hne : (Register.nextPCC == Register.stvec_y) = false := rfl
-      rw [Std.ExtDHashMap.get?_insert] at hv
-      simp only [hne, Bool.false_eq_true, ↓reduceDIte] at hv
-      exact hvt.stvec v hv
+    exact ⟨fun v hv => hvt.mtvec v (by simpa [Std.ExtDHashMap.get?_insert] using hv),
+           fun v hv => hvt.stvec v (by simpa [Std.ExtDHashMap.get?_insert] using hv)⟩
   · simp only [Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hrest
     obtain ⟨_, hs'⟩ := pure_ok_iff.mp hrest
     rw [← hs']; exact ⟨hinv, hvt⟩

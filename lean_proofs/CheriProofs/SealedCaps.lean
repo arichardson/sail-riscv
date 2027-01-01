@@ -230,6 +230,65 @@ private theorem bitvec_update_bit0_of_false (x : BitVec 64) (hx : x[0] = false) 
     BitVec.update x 0 0#1 = x := by
   simp only [BitVec.update, Sail.BitVec.updateSubrange']; bv_decide
 
+private theorem unsealCap_in_P_of_not_tagged_sealed {P : Capability → Prop}
+    (huntag : ∀ c, c.tag = false → P c) {c : Capability}
+    (hc : P c) (hts : ¬ (c.tag = true ∧ c.sealed = true)) : P (unsealCap c) := by
+  by_cases ht : c.tag = true
+  · have hns : c.sealed = false := by
+      cases hs : c.sealed
+      · rfl
+      · exact absurd ⟨ht, hs⟩ hts
+    have heq : unsealCap c = c := by cases c; simp [unsealCap] at hns ⊢; exact hns
+    rwa [heq]
+  · exact huntag _ (by simp [unsealCap, Bool.eq_false_iff.mpr ht])
+
+private theorem machineCapStateInv_insert_nextPCC_base {P : Capability → Prop}
+    (htag : TagRamContract) (sa : State) (c' : Capability)
+    (hcc : CapCanonical c') (hsa : MachineCapStateInv P sa) :
+    let sb := { sa with regs := sa.regs.insert Register.nextPCC c' }
+    (∀ r v, r ≠ Register.nextPCC → sb.regs.get? r = some v → RegCapProp P P r v) ∧
+    StateCanonical sb ∧ RamCapsPredOn (fun _ => True) P sb ∧
+    ValidTvec sb ∧ PcPccCoupled sb ∧ PccUnsealed sb := by
+  refine ⟨fun r v hne hg => ?_,
+          (writeReg_regPred (RegCapProp CapCanonical CapCanonical) Register.nextPCC c' hcc sa () _ hsa.canonical rfl).1,
+          ramCapsPredOn_of_regs_update htag sa _ hsa.ramBounded,
+          ⟨fun c hg => hsa.validTvec.mtvec c (by simpa [Std.ExtDHashMap.get?_insert] using hg),
+           fun c hg => hsa.validTvec.stvec c (by simpa [Std.ExtDHashMap.get?_insert] using hg)⟩,
+          fun pc pcc h1 h2 => hsa.pcPccCoupled pc pcc
+            (by simpa [Std.ExtDHashMap.get?_insert] using h1)
+            (by simpa [Std.ExtDHashMap.get?_insert] using h2),
+          fun pcc hg => hsa.pccUnsealed pcc (by simpa [Std.ExtDHashMap.get?_insert] using hg)⟩
+  rw [Std.ExtDHashMap.get?_insert] at hg
+  simp only [beq_false_of_ne hne.symm, Bool.false_eq_true, ↓reduceDIte] at hg
+  exact hsa.regsBounded r v hg
+
+private theorem set_next_pcc_in_P_coupled {P : Capability → Prop}
+    (htag : TagRamContract)
+    (hwf_of : ∀ c, P c → capWellFormed c)
+    (hb_of : ∀ c, P c → c.tag = true → ∃ b t, capBounds c = some (b, t))
+    (hdown_strict : ∀ c1 c2, P c2 → capLeqStrict c1 c2 → P c1)
+    {baseCap checked : Capability} {newPC : BitVec 64} {sa sb : State}
+    (hbase_p : P baseCap) (hbase_can : CapCanonical baseCap)
+    (hinv : MachineCapStateInv P sa)
+    (hchk : (setCapAddrChecked baseCap newPC false).run sa = .ok checked sa)
+    (hnext : (set_next_pcc checked).run sa = .ok () sb) :
+    NextPccSentryCoupled P sb := by
+  obtain ⟨_, ⟨_, hle_chk, _, _, hcan_chk⟩, _⟩ :=
+    pureSail_setCapAddrChecked baseCap newPC false sa checked sa hchk
+  have hchk_p : P checked := hdown_strict _ _ hbase_p (hle_chk (hwf_of _ hbase_p))
+  have hchk_can : CapCanonical checked := hcan_chk hbase_can
+  unfold set_next_pcc at hnext
+  sail_step hnext => c', sc, hc'
+  obtain ⟨hsc, ⟨_, _, _, _, _, hcan_c', hle_c'⟩, _⟩ := pureSail_convertInvalidAddrCap checked sa c' sc hc'
+  rw [hsc] at hnext
+  have hc'_p : P c' := hdown_strict c' checked hchk_p
+    (hle_c' (hwf_of checked hchk_p) hchk_can (hb_of checked hchk_p))
+  have hf := (machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.nextPCC
+    (by decide) (by decide) (by decide) (by decide) c' hc'_p (hcan_c' hchk_can) sa () sb hinv hnext).1
+  exact ⟨⟨fun r v _ hg => hf.regsBounded r v hg, fun c hg => Or.inl (hf.regsBounded Register.nextPCC c hg),
+    hf.canonical, hf.ramBounded, hf.validTvec, hf.pcPccCoupled, hf.pccUnsealed⟩,
+    fun npcc _ hnpcc _ => Or.inl (hf.regsBounded Register.nextPCC npcc hnpcc)⟩
+
 private theorem execute_JALR_capmode_coupled {P : Capability → Prop}
     (htag : TagRamContract)
     (huntag : ∀ c, c.tag = false → P c)
@@ -241,28 +300,10 @@ private theorem execute_JALR_capmode_coupled {P : Capability → Prop}
     (hrun : (execute_JALR_capmode imm rs1 rd).run s = .ok res s') :
     (res ≠ RETIRE_SUCCESS → MachineCapStateInv P s') ∧
     NextPccSentryCoupled P s' := by
-  have hfull_of : ∀ sa : State,
-      MachineCapStateInv P sa →
-      NextPccSentryCoupled P sa :=
+  have hfull_of : ∀ sa : State, MachineCapStateInv P sa → NextPccSentryCoupled P sa :=
     fun sa hsa => ⟨⟨fun r v _ hg => hsa.regsBounded r v hg, fun c hg => Or.inl (hsa.regsBounded Register.nextPCC c hg),
       hsa.canonical, hsa.ramBounded, hsa.validTvec, hsa.pcPccCoupled, hsa.pccUnsealed⟩,
       fun npcc _ hnpcc _ => Or.inl (hsa.regsBounded Register.nextPCC npcc hnpcc)⟩
-  have hwr_nonTvec : ∀ (sa : State) (r : Register) (v : RegisterType r)
-      (_ : r ≠ Register.mtvec_y) (_ : r ≠ Register.stvec_y)
-      (_ : r ≠ Register.PC) (_ : r ≠ Register.PCC)
-      (_ : RegCapProp P P r v) (_ : RegCapProp CapCanonical CapCanonical r v),
-      MachineCapStateInv P sa →
-      MachineCapStateInv P { sa with regs := sa.regs.insert r v } := by
-    intro sa r v hnm hns hnpc hnpcc hvp hvc hs
-    refine ⟨(writeReg_regPred (RegCapProp P P) r v hvp sa () _ hs.regsBounded rfl).1,
-            (writeReg_regPred (RegCapProp CapCanonical CapCanonical) r v hvc sa () _ hs.canonical rfl).1,
-            ramCapsPredOn_of_regs_update htag sa _ hs.ramBounded,
-            ⟨fun c hg => hs.validTvec.mtvec c (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hnm] using hg),
-             fun c hg => hs.validTvec.stvec c (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hns] using hg)⟩,
-            fun pc pcc h1 h2 => hs.pcPccCoupled pc pcc
-              (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hnpc] using h1)
-              (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hnpcc] using h2),
-            fun pcc hg => hs.pccUnsealed pcc (by simpa [Std.ExtDHashMap.get?_insert, beq_false_of_ne hnpcc] using hg)⟩
   unfold execute_JALR_capmode at hrun
   sail_step hrun => rs1_cap, s1, hrs1
   have ⟨hs1, hrs1_p, hrs1_can⟩ : s1 = s ∧ P rs1_cap ∧ CapCanonical rs1_cap := by
@@ -327,9 +368,8 @@ private theorem execute_JALR_capmode_coupled {P : Capability → Prop}
         split at h8a
         · rw [← (pure_ok_iff.mp h8a).2]; exact hinv
         all_goals first
-          | (rw [writeReg_ok_elim h8a]
-             apply hwr_nonTvec
-             all_goals first | rintro ⟨⟩ | exact hlink_p | exact hlink_can | exact hinv)
+          | (refine (machineCapStateInv_writeReg_nonTvec_nonPcPcc htag _ ?_ ?_ ?_ ?_ _ ?_ ?_ s _ s8a hinv h8a).1
+             all_goals first | rintro ⟨⟩ | exact hlink_p | exact hlink_can)
           | cases h8a
       split at h8
       · rw [stateEq_xreg_write_callback _ _ _ _ _ h8]; exact hi8a
@@ -337,11 +377,12 @@ private theorem execute_JALR_capmode_coupled {P : Capability → Prop}
     sail_step hrun => _, s9, h9
     unfold set_next_pc at h9; dsimp only at h9
     let npcVal := convertInvalidAddrBits (BitVec.update (rs1_cap.address + sign_extend (m := 64) imm) 0 0#1)
+    have hinv9 := (machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.nextPC
+      (by decide) (by decide) (by decide) (by decide) npcVal trivial trivial s8 () s9 hinv8 h9).1
     have hs9_eq := writeReg_ok_elim h9
-    have hinv9 := hwr_nonTvec s8 Register.nextPC npcVal
-      (by decide) (by decide) (by decide) (by decide) trivial trivial hinv8
     rw [hs9_eq] at hrun
     let s9' := { s8 with regs := s8.regs.insert Register.nextPC npcVal }
+    have hinv9' : MachineCapStateInv P s9' := by dsimp only [s9']; rwa [← hs9_eq]
     have hnpc9 : s9'.regs.get? Register.nextPC = some npcVal := by
       simp [s9', Std.ExtDHashMap.get?_insert_self]
     sail_step hrun => checked, s10, h10
@@ -406,92 +447,37 @@ private theorem execute_JALR_capmode_coupled {P : Capability → Prop}
         obtain ⟨hsc, hcan_c', hor⟩ := convertInvalidAddrCap_unseal_spec huntag hrs1_p hrs1_can ht_rs1 hseal_rs1 hc'
         rw [hsc] at h11
         rw [writeReg_ok_elim h11]
-        refine ⟨fun h => absurd rfl h, ?_, ?_⟩
-        · refine ⟨fun r v hne hg => ?_, fun c hg => ?_, ?_, ?_, ?_, ?_, ?_⟩
-          · rw [Std.ExtDHashMap.get?_insert] at hg
-            simp only [beq_false_of_ne hne.symm, Bool.false_eq_true, ↓reduceDIte] at hg
-            exact hinv9.1 r v hg
-          · rw [Std.ExtDHashMap.get?_insert] at hg
-            simp only [beq_self_eq_true, ↓reduceDIte] at hg
-            cases hg
-            rcases hor with hp | heq
-            · exact Or.inl hp
-            · exact Or.inr ⟨rs1_cap, hrs1_p, ht_rs1, hseal_rs1, heq⟩
-          · exact (writeReg_regPred (RegCapProp CapCanonical CapCanonical) Register.nextPCC c' hcan_c' s9' () _ hinv9.canonical rfl).1
-          · exact ramCapsPredOn_of_regs_update htag s9' _ hinv9.ramBounded
-          · exact ⟨fun c hg => by
-                     rw [Std.ExtDHashMap.get?_insert] at hg
-                     simp only [show (Register.nextPCC == Register.mtvec_y) = false from rfl, Bool.false_eq_true, ↓reduceDIte] at hg
-                     exact hinv9.validTvec.mtvec c hg,
-                   fun c hg => by
-                     rw [Std.ExtDHashMap.get?_insert] at hg
-                     simp only [show (Register.nextPCC == Register.stvec_y) = false from rfl, Bool.false_eq_true, ↓reduceDIte] at hg
-                     exact hinv9.validTvec.stvec c hg⟩
-          · exact fun pc pcc h1 h2 => by
-              rw [Std.ExtDHashMap.get?_insert] at h1 h2
-              simp only [show (Register.nextPCC == Register.PC) = false from rfl,
-                         show (Register.nextPCC == Register.PCC) = false from rfl,
-                         Bool.false_eq_true, ↓reduceDIte] at h1 h2
-              exact hinv9.pcPccCoupled pc pcc h1 h2
-          · exact fun pcc hg => by
-              rw [Std.ExtDHashMap.get?_insert] at hg
-              simp only [show (Register.nextPCC == Register.PCC) = false from rfl, Bool.false_eq_true, ↓reduceDIte] at hg
-              exact hinv9.pccUnsealed pcc hg
-        · intro npcc npc hnpcc hnc
-          rw [Std.ExtDHashMap.get?_insert] at hnpcc hnc
+        obtain ⟨hfin_regs, hfin_can, hfin_ram, hfin_vt, hfin_coup, hfin_uns⟩ :=
+          machineCapStateInv_insert_nextPCC_base htag s9' c' hcan_c' hinv9'
+        refine ⟨fun h => absurd rfl h,
+                ⟨hfin_regs, fun c hg => ?_, hfin_can, hfin_ram, hfin_vt, hfin_coup, hfin_uns⟩,
+                fun npcc npc hnpcc hnc => ?_⟩
+        · rw [Std.ExtDHashMap.get?_insert] at hg; simp only [beq_self_eq_true, ↓reduceDIte] at hg; cases hg
+          rcases hor with hp | heq
+          · exact Or.inl hp
+          · exact Or.inr ⟨rs1_cap, hrs1_p, ht_rs1, hseal_rs1, heq⟩
+        · rw [Std.ExtDHashMap.get?_insert] at hnpcc hnc
           simp only [beq_self_eq_true, ↓reduceDIte, show (Register.nextPCC == Register.nextPC) = false from rfl, Bool.false_eq_true] at hnpcc hnc
-          cases hnpcc
-          rw [hnpc9] at hnc; cases hnc
+          cases hnpcc; rw [hnpc9] at hnc; cases hnc
           rcases hor with hp | heq
           · exact Or.inl hp
           · exact Or.inr ⟨rs1_cap, hrs1_p, ht_rs1, hseal_rs1, heq, congrArg convertInvalidAddrBits hnewPC_eq⟩
-      · -- Either untagged or unsealed: `unsealCap rs1_cap` is already in `P`.
-        have huns_p : P (unsealCap rs1_cap) := by
-          by_cases ht : rs1_cap.tag = true
-          · have hns : rs1_cap.sealed = false := by
-              cases hs : rs1_cap.sealed
-              · rfl
-              · exact absurd ⟨ht, hs⟩ hts
-            have heq : unsealCap rs1_cap = rs1_cap := by cases rs1_cap; simp [unsealCap] at hns ⊢; exact hns
-            rwa [heq]
-          · exact huntag _ (by simp [unsealCap, Bool.eq_false_iff.mpr ht])
-        obtain ⟨hs10, ⟨_, hle_chk, _, _, hcan_chk⟩, _⟩ :=
-          pureSail_setCapAddrChecked (unsealCap rs1_cap) newPC false s9' checked s10 h10
+      · have huns_p := unsealCap_in_P_of_not_tagged_sealed huntag hrs1_p hts
+        obtain ⟨hs10, _, _⟩ := pureSail_setCapAddrChecked (unsealCap rs1_cap) newPC false s9' checked s10 h10
         rw [hs10] at hrun
-        have hchk_p : P checked := hdown_strict _ _ huns_p (hle_chk (hwf_of _ huns_p))
-        have hchk_can : CapCanonical checked := hcan_chk hrs1_can
         sail_step hrun => _, s11, h11
         obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun
         rw [← hs']
-        unfold set_next_pcc at h11
-        sail_step h11 => c', sc, hc'
-        obtain ⟨hsc, ⟨_, _, _, _, _, hcan_c', hle_c'⟩, _⟩ := pureSail_convertInvalidAddrCap checked s9' c' sc hc'
-        rw [hsc] at h11
-        have hc'_p : P c' := hdown_strict c' checked hchk_p
-          (hle_c' (hwf_of checked hchk_p) hchk_can (hb_of checked hchk_p))
-        rw [writeReg_ok_elim h11]
-        have hf := hwr_nonTvec s9' Register.nextPCC c' (by decide) (by decide) (by decide) (by decide)
-          hc'_p (hcan_c' hchk_can) hinv9
-        exact ⟨fun h => absurd rfl h, hfull_of _ hf⟩
+        exact ⟨fun h => absurd rfl h,
+          set_next_pcc_in_P_coupled htag hwf_of hb_of hdown_strict huns_p hrs1_can hinv9' (hs10 ▸ h10) h11⟩
     · simp only [show ((sign_extend (m := 64) imm == zeros (n := 64)) && (BitVec.access rs1_cap.address 0 == 0#1)) = false from Bool.eq_false_iff.mpr hcond, Bool.false_eq_true, ↓reduceIte] at h10
-      obtain ⟨hs10, ⟨_, hle_chk, _, _, hcan_chk⟩, _⟩ :=
-        pureSail_setCapAddrChecked rs1_cap newPC false s9' checked s10 h10
+      obtain ⟨hs10, _, _⟩ := pureSail_setCapAddrChecked rs1_cap newPC false s9' checked s10 h10
       rw [hs10] at hrun
-      have hchk_p : P checked := hdown_strict _ _ hrs1_p (hle_chk (hwf_of _ hrs1_p))
-      have hchk_can : CapCanonical checked := hcan_chk hrs1_can
       sail_step hrun => _, s11, h11
       obtain ⟨rfl, hs'⟩ := pure_ok_iff.mp hrun
       rw [← hs']
-      unfold set_next_pcc at h11
-      sail_step h11 => c', sc, hc'
-      obtain ⟨hsc, ⟨_, _, _, _, _, hcan_c', hle_c'⟩, _⟩ := pureSail_convertInvalidAddrCap checked s9' c' sc hc'
-      rw [hsc] at h11
-      have hc'_p : P c' := hdown_strict c' checked hchk_p
-        (hle_c' (hwf_of checked hchk_p) hchk_can (hb_of checked hchk_p))
-      rw [writeReg_ok_elim h11]
-      have hf := hwr_nonTvec s9' Register.nextPCC c' (by decide) (by decide) (by decide) (by decide)
-        hc'_p (hcan_c' hchk_can) hinv9
-      exact ⟨fun h => absurd rfl h, hfull_of _ hf⟩
+      exact ⟨fun h => absurd rfl h,
+        set_next_pcc_in_P_coupled htag hwf_of hb_of hdown_strict hrs1_p hrs1_can hinv9' (hs10 ▸ h10) h11⟩
 
 private theorem execute_xret_coupled {P : Capability → Prop}
     (htag : TagRamContract) (hplat : PlatformExterns)
@@ -506,33 +492,6 @@ private theorem execute_xret_coupled {P : Capability → Prop}
     (h1 : (exception_handler cur_priv ctl pc).run s = .ok npc' s1)
     (h2 : (set_next_pc npc').run s1 = .ok () s') :
     NextPccSentryCoupled P s' := by
-  have hnc_pres : ∀ {α} {m : SailM α}, NonCapRel m → ∀ sa a sb,
-      (MachineCapStateInv P sa) →
-      m.run sa = .ok a sb →
-      (MachineCapStateInv P sb) := by
-    intro α m hm sa a sb ha hr
-    have hs := hm sa a sb hr
-    have hmt : sb.regs.get? Register.mtvec_y = sa.regs.get? Register.mtvec_y := by
-      rcases hs.1 Register.mtvec_y rfl with h | ⟨_, _, hf⟩; exact h; exact False.elim hf
-    have hst : sb.regs.get? Register.stvec_y = sa.regs.get? Register.stvec_y := by
-      rcases hs.1 Register.stvec_y rfl with h | ⟨_, _, hf⟩; exact h; exact False.elim hf
-    have hpcc : sb.regs.get? Register.PCC = sa.regs.get? Register.PCC := by
-      rcases hs.1 Register.PCC rfl with h | ⟨_, _, hf⟩; exact h; exact False.elim hf
-    refine ⟨fun r v hg => ?_, fun r v hg => ?_, hs.preserves_ramCapsPredOn ha.ramBounded,
-            ⟨fun v hv => ha.validTvec.mtvec v (hmt ▸ hv), fun v hv => ha.validTvec.stvec v (hst ▸ hv)⟩,
-            hs.preserves_pcPccCoupled ha.pcPccCoupled, fun pcc hp => ha.pccUnsealed pcc (hpcc ▸ hp)⟩
-    · cases hc : isCapReg r with
-      | false => cases r <;> first | trivial | (simp [isCapReg] at hc)
-      | true =>
-        rcases hs.1 r hc with h | ⟨v0, hg0, huc⟩
-        · exact ha.regsBounded r v (h ▸ hg)
-        · rw [hg] at hg0; cases hg0; cases r <;> first | exact False.elim huc | exact huntag _ huc.1
-    · cases hc : isCapReg r with
-      | false => cases r <;> first | trivial | (simp [isCapReg] at hc)
-      | true =>
-        rcases hs.1 r hc with h | ⟨v0, hg0, huc⟩
-        · exact ha.canonical r v (h ▸ hg)
-        · rw [hg] at hg0; cases hg0; cases r <;> first | exact False.elim huc | exact huc.2
   have hprep : ∀ (p : Privilege) sa addr sb,
       (MachineCapStateInv P sa) →
       (prepare_xret_target p).run sa = .ok addr sb →
@@ -546,18 +505,13 @@ private theorem execute_xret_coupled {P : Capability → Prop}
     sail_step hp => epc_y, s1, h1
     have ⟨hs1, hepc_p, hepc_can⟩ : s1 = sa ∧ P epc_y ∧ CapCanonical epc_y := by
       cases p with
-      | Machine =>
+      | Machine | Supervisor =>
         sail_step h1 => c1, sa1, ha1; obtain ⟨hg1, hsa1⟩ := readReg_ok_elim ha1; rw [hsa1] at h1
         sail_step h1 => c2, sa2, ha2; rw [(readReg_ok_elim ha2).2] at h1
         sail_step h1 => al, sa3, ha3; rw [stateEq_align_pc _ _ _ _ ha3] at h1
         obtain ⟨hs1, ⟨_, hle, _, _, hcan⟩, _⟩ := pureSail_setCapAddrChecked c1 al true sa epc_y s1 h1
-        exact ⟨hs1, hdown_strict _ _ (hsa.regsBounded Register.mepc_y c1 hg1) (hle (hwf_of _ (hsa.regsBounded Register.mepc_y c1 hg1))), hcan (hsa.canonical Register.mepc_y c1 hg1)⟩
-      | Supervisor =>
-        sail_step h1 => c1, sa1, ha1; obtain ⟨hg1, hsa1⟩ := readReg_ok_elim ha1; rw [hsa1] at h1
-        sail_step h1 => c2, sa2, ha2; rw [(readReg_ok_elim ha2).2] at h1
-        sail_step h1 => al, sa3, ha3; rw [stateEq_align_pc _ _ _ _ ha3] at h1
-        obtain ⟨hs1, ⟨_, hle, _, _, hcan⟩, _⟩ := pureSail_setCapAddrChecked c1 al true sa epc_y s1 h1
-        exact ⟨hs1, hdown_strict _ _ (hsa.regsBounded Register.sepc_y c1 hg1) (hle (hwf_of _ (hsa.regsBounded Register.sepc_y c1 hg1))), hcan (hsa.canonical Register.sepc_y c1 hg1)⟩
+        have hc1_p := hsa.regsBounded _ c1 hg1
+        exact ⟨hs1, hdown_strict _ _ hc1_p (hle (hwf_of _ hc1_p)), hcan (hsa.canonical _ c1 hg1)⟩
       | User => exact absurd h1 internal_error_not_ok
     rw [hs1] at hp
     sail_step hp => _, s2, h2
@@ -565,27 +519,9 @@ private theorem execute_xret_coupled {P : Capability → Prop}
     subst haddr; subst hs2
     unfold set_next_pcc at h2
     sail_step h2 => c', sc, hc'
-    have hfin : (∀ r v, r ≠ Register.nextPCC →
-        ({ sa with regs := sa.regs.insert Register.nextPCC c' }).regs.get? r = some v → RegCapProp P P r v) ∧
-        StateCanonical { sa with regs := sa.regs.insert Register.nextPCC c' } ∧
-        RamCapsPredOn (fun _ => True) P { sa with regs := sa.regs.insert Register.nextPCC c' } ∧
-        ValidTvec { sa with regs := sa.regs.insert Register.nextPCC c' } ∧
-        PcPccCoupled { sa with regs := sa.regs.insert Register.nextPCC c' } ∧
-        PccUnsealed { sa with regs := sa.regs.insert Register.nextPCC c' } := by
-      have hcc := (pureSail_convertInvalidAddrCap (unsealCap epc_y) sa c' sc hc').2.1.preservesCanonical hepc_can
-      refine ⟨fun r v hne hg => ?_,
-              (writeReg_regPred (RegCapProp CapCanonical CapCanonical) Register.nextPCC c' hcc sa () _ hsa.canonical rfl).1,
-              ramCapsPredOn_of_regs_update htag sa _ hsa.ramBounded,
-              ⟨fun c hg => hsa.validTvec.mtvec c (by simpa [Std.ExtDHashMap.get?_insert] using hg),
-               fun c hg => hsa.validTvec.stvec c (by simpa [Std.ExtDHashMap.get?_insert] using hg)⟩,
-              fun pc pcc h1 h2 => hsa.pcPccCoupled pc pcc
-                (by simpa [Std.ExtDHashMap.get?_insert] using h1)
-                (by simpa [Std.ExtDHashMap.get?_insert] using h2),
-              fun pcc hg => hsa.pccUnsealed pcc (by simpa [Std.ExtDHashMap.get?_insert] using hg)⟩
-      rw [Std.ExtDHashMap.get?_insert] at hg
-      simp only [beq_false_of_ne hne.symm, Bool.false_eq_true, ↓reduceDIte] at hg
-      exact hsa.regsBounded r v hg
-    obtain ⟨hfin_regs, hfin_can, hfin_ram, hfin_vt, hfin_coup, hfin_uns⟩ := hfin
+    have hcc := (pureSail_convertInvalidAddrCap (unsealCap epc_y) sa c' sc hc').2.1.preservesCanonical hepc_can
+    obtain ⟨hfin_regs, hfin_can, hfin_ram, hfin_vt, hfin_coup, hfin_uns⟩ :=
+      machineCapStateInv_insert_nextPCC_base htag sa c' hcc hsa
     by_cases hts : epc_y.tag = true ∧ epc_y.sealed = true
     · obtain ⟨hss, _, hor⟩ := convertInvalidAddrCap_unseal_spec huntag hepc_p hepc_can hts.1 hts.2 hc'
       rw [hss] at h2; rw [writeReg_ok_elim h2]
@@ -595,12 +531,7 @@ private theorem execute_xret_coupled {P : Capability → Prop}
         rcases hor with hp | heq; exact Or.inl hp; exact Or.inr ⟨epc_y, hepc_p, hts.1, hts.2, heq⟩
       · rw [Std.ExtDHashMap.get?_insert] at hnpcc; simp only [beq_self_eq_true, ↓reduceDIte] at hnpcc; cases hnpcc
         rcases hor with hp | heq; exact Or.inl hp; exact Or.inr ⟨epc_y, hepc_p, hts.1, hts.2, heq, rfl⟩
-    · have huns_p : P (unsealCap epc_y) := by
-        by_cases ht : epc_y.tag = true
-        · have hns : epc_y.sealed = false := by cases hs : epc_y.sealed; rfl; exact absurd ⟨ht, hs⟩ hts
-          have heq : unsealCap epc_y = epc_y := by cases epc_y; simp [unsealCap] at hns ⊢; exact hns
-          rwa [heq]
-        · exact huntag _ (by simp [unsealCap, Bool.eq_false_iff.mpr ht])
+    · have huns_p := unsealCap_in_P_of_not_tagged_sealed huntag hepc_p hts
       obtain ⟨hss, ⟨_, _, _, _, _, _, hle_c'⟩, _⟩ := pureSail_convertInvalidAddrCap (unsealCap epc_y) sa c' sc hc'
       rw [hss] at h2; rw [writeReg_ok_elim h2]
       have hc'_p : P c' := hdown_strict c' (unsealCap epc_y) huns_p
@@ -651,21 +582,6 @@ private theorem execute_xret_coupled {P : Capability → Prop}
       rcases hcoup npcc hnpcc with hp | ⟨c_s, hs, ht, hsl, heq, ha⟩
       · exact Or.inl hp
       · exact Or.inr ⟨c_s, hs, ht, hsl, heq, congrArg convertInvalidAddrBits ha⟩
-  have hstep_priv : ∀ (p : Privilege) sa sb,
-      (MachineCapStateInv P sa) →
-      (writeReg Register.true_cur_privilege p).run sa = .ok () sb →
-      (MachineCapStateInv P sb) := by
-    intro p sa sb ha hr
-    rw [writeReg_ok_elim hr]
-    refine ⟨(writeReg_regPred (RegCapProp P P) Register.true_cur_privilege p trivial sa () _ ha.regsBounded rfl).1,
-            (writeReg_regPred (RegCapProp CapCanonical CapCanonical) Register.true_cur_privilege p trivial sa () _ ha.canonical rfl).1,
-            ramCapsPredOn_of_regs_update htag sa _ ha.ramBounded,
-            ⟨fun c hg => ha.validTvec.mtvec c (by simpa [Std.ExtDHashMap.get?_insert] using hg),
-             fun c hg => ha.validTvec.stvec c (by simpa [Std.ExtDHashMap.get?_insert] using hg)⟩,
-            fun pc pcc h1 h2 => ha.pcPccCoupled pc pcc
-              (by simpa [Std.ExtDHashMap.get?_insert] using h1)
-              (by simpa [Std.ExtDHashMap.get?_insert] using h2),
-            fun pcc hg => ha.pccUnsealed pcc (by simpa [Std.ExtDHashMap.get?_insert] using hg)⟩
   rcases hctl with rfl | rfl <;> (
     unfold exception_handler get_config_print_platform at h1; dsimp only at h1
     simp only [Bool.false_eq_true, ↓reduceIte, pure_bind] at h1
@@ -674,8 +590,9 @@ private theorem execute_xret_coupled {P : Capability → Prop}
       | exact htail_post s1 npc' (hprep _ _ _ _ (by assumption) h1)
       | (sail_step h1 => _, _, _hstep
          first
-         | (have := hnc_pres (by noncap_auto) _ _ _ (by assumption) _hstep)
-         | (have := hstep_priv _ _ _ (by assumption) _hstep))))
+         | (have := ((show NonCapRel _ by noncap_auto).toPreservesMachineCapState huntag) _ _ _ (by assumption) _hstep |>.1)
+         | (have := (machineCapStateInv_writeReg_nonTvec_nonPcPcc htag Register.true_cur_privilege
+              (by decide) (by decide) (by decide) (by decide) _ trivial trivial _ _ _ (by assumption) _hstep).1))))
 
 /-- **Sentry-Unsealing Discipline for `JALR_capmode` (NO `hUnsealClosed`)**. -/
 theorem execute_JALR_capmode_sealed_discipline (strictAuth : StrictAuthoritySet)

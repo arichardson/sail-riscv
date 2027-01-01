@@ -567,6 +567,41 @@ private theorem updated_pte_bits_64_tagged_write (pte : BitVec 64)
       simp only [heq, Bool.false_eq_true, ↓reduceIte]; rfl
   | _ => simp [isTaggedWrite] at htw
 
+private theorem update_pte_run_of_steps (pteAddr : physaddr) (pte : BitVec 64)
+    (ac : AccessType ext_access_type) (ptw : ext_ptw) (s : State)
+    (opt1 opt2 : Option (BitVec 64))
+    (h1 : (updated_pte_bits pte ac).run s = .ok opt1 s)
+    (h2 : (updated_cheri_pte_bits (opt1.getD pte) ac).run s = .ok opt2 s) :
+    (update_pte 8 pteAddr pte ac ptw).run s =
+      let pte_opt := match opt2 with | some p => some p | none => opt1
+      let fc := if opt2.isSome then some CheriPageAccess.CheriPage_St else none
+      match pte_opt with
+      | none => .ok (.Ok none, ptw) s
+      | some p =>
+        if Functions.not Functions.plat_enable_dirty_update then
+          .ok (.Err (.PTW_PTE_Update ()), { ptw with cheri_page_fault := fc }) s
+        else
+          (SailME.run (do
+            match (← (write_pte pteAddr 8 p : SailME _ _)) with
+            | .Ok _ => pure ((Result.Ok (some p), ptw))
+            | .Err _ => pure ((Result.Err (PTW_Error.PTW_Access ()), { ptw with cheri_page_fault := fc })))).run s := by
+  unfold update_pte
+  simp only [bind_assoc]
+  rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ h1]
+  cases opt1 <;> cases opt2 <;> simp only [Option.getD_none, Option.getD_some, Option.isSome_none,
+      Option.isSome_some, ↓reduceIte, Bool.false_eq_true, bind_assoc] at h2 ⊢ <;>
+    rw [sailME_lift_bind_run (updated_cheri_pte_bits _ ac) _ h2]
+  · exact sailME_throw_bind_run _ _ s
+  · simp only [pure_bind]; split
+    · exact sailME_pure_run _ s
+    · rfl
+  · simp only [pure_bind]; split
+    · exact sailME_pure_run _ s
+    · rfl
+  · simp only [pure_bind]; split
+    · exact sailME_pure_run _ s
+    · rfl
+
 /-- **Complete Svade Specification of `update_pte` on 64-bit PTEs**:
     When `plat_enable_dirty_update = false` (Svade):
     1. If `updated_cheri_pte_bits` needs a `YD` update (`isTaggedWrite ac`, `YRGE = 1`, `YD = 0`),
@@ -603,45 +638,30 @@ theorem update_pte_svade_spec (pteAddr : physaddr) (pte : BitVec 64)
   constructor
   · intro htw hyrge1 hyd0
     obtain ⟨opt, hopt⟩ := hup_total
-    unfold update_pte
-    simp only [bind_assoc]
-    rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
-    cases opt with
-    | none =>
-      have hch := updated_cheri_pte_bits_preserves_other_bits pte ac s ms hms htw hyrge1 hyd0
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_cheri_pte_bits pte ac) _ hch]
-      simp only [pure_bind, hSvade, Functions.not, Bool.not_false, ↓reduceIte]
-      exact sailME_pure_run _ s
-    | some pte1 =>
-      have ⟨_, hext1⟩ := updated_pte_bits_preserves_ext pte ac s s pte1 hopt
-      have hyd1 : _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb pte1 63 54)))) = 0#1 := by
-        rw [hext1]; exact hyd0
-      have hch := updated_cheri_pte_bits_preserves_other_bits pte1 ac s ms hms htw hyrge1 hyd1
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_cheri_pte_bits pte1 ac) _ hch]
-      simp only [pure_bind, hSvade, Functions.not, Bool.not_false, ↓reduceIte]
-      exact sailME_pure_run _ s
+    have hyd' : _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb (opt.getD pte) 63 54)))) = 0#1 := by
+      cases opt with
+      | none => exact hyd0
+      | some pte1 =>
+        dsimp only [Option.getD_some]
+        rw [(updated_pte_bits_preserves_ext pte ac s s pte1 hopt).2]; exact hyd0
+    have hch := updated_cheri_pte_bits_preserves_other_bits (opt.getD pte) ac s ms hms htw hyrge1 hyd'
+    have h := update_pte_run_of_steps pteAddr pte ac ptw s opt (some (opt.getD pte ||| 1#64 <<< 58)) hopt hch
+    dsimp only at h
+    simp only [Option.isSome_some, ↓reduceIte, hSvade, Functions.not, Bool.not_false] at h
+    exact h
   · intro hno_yd
     constructor
     · intro pte1 hopt
-      have ⟨_, hext1⟩ := updated_pte_bits_preserves_ext pte ac s s pte1 hopt
-      have hch := (updated_cheri_pte_bits_spec pte1 ac s ms hms).2 (by rw [hext1]; exact hno_yd)
-      unfold update_pte
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_cheri_pte_bits pte1 ac) _ hch]
-      simp only [pure_bind, hSvade, Functions.not, Bool.not_false, ↓reduceIte]
-      exact sailME_pure_run _ s
+      have hch := (updated_cheri_pte_bits_spec pte1 ac s ms hms).2
+        (by rw [(updated_pte_bits_preserves_ext pte ac s s pte1 hopt).2]; exact hno_yd)
+      have h := update_pte_run_of_steps pteAddr pte ac ptw s (some pte1) none hopt hch
+      dsimp only at h
+      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hSvade, Functions.not, Bool.not_false] at h
+      exact h
     · intro hopt
       have hch := (updated_cheri_pte_bits_spec pte ac s ms hms).2 hno_yd
-      unfold update_pte
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_cheri_pte_bits pte ac) _ hch]
-      exact sailME_throw_bind_run _ _ s
+      have h := update_pte_run_of_steps pteAddr pte ac ptw s none none hopt hch
+      dsimp only at h; exact h
 
 /-- **Complete Svadu Specification of `update_pte` on 64-bit PTEs**:
     When `plat_enable_dirty_update = true` (Svadu):
@@ -691,11 +711,9 @@ theorem update_pte_svadu_spec (pteAddr : physaddr) (pte : BitVec 64)
           match (← (write_pte pteAddr 8 p : SailME _ _)) with
           | .Ok _ => pure ((Result.Ok (some p), ptw))
           | .Err _ => pure ((Result.Err (PTW_Error.PTW_Access ()), { ptw with cheri_page_fault := fc })))).run s =
-          .ok (.Err (.PTW_Access ()), { ptw with cheri_page_fault := fc }) s') := by
-    intro p fc
-    refine ⟨fun b s' hwr => ?_, fun e s' hwr => ?_⟩
-    · rw [sailME_lift_bind_run (write_pte pteAddr 8 p) _ hwr]; exact sailME_pure_run _ s'
-    · rw [sailME_lift_bind_run (write_pte pteAddr 8 p) _ hwr]; exact sailME_pure_run _ s'
+          .ok (.Err (.PTW_Access ()), { ptw with cheri_page_fault := fc }) s') := fun p fc =>
+    ⟨fun _ s' hwr => by rw [sailME_lift_bind_run (write_pte pteAddr 8 p) _ hwr]; exact sailME_pure_run _ s',
+     fun _ s' hwr => by rw [sailME_lift_bind_run (write_pte pteAddr 8 p) _ hwr]; exact sailME_pure_run _ s'⟩
   constructor
   · intro htw hyrge1 hyd0
     have hstep_yd :
@@ -704,55 +722,37 @@ theorem update_pte_svadu_spec (pteAddr : physaddr) (pte : BitVec 64)
             match (← (write_pte pteAddr 8 pte_new : SailME _ _)) with
             | .Ok _ => pure ((Result.Ok (some pte_new), ptw))
             | .Err _ => pure ((Result.Err (PTW_Error.PTW_Access ()), { ptw with cheri_page_fault := some .CheriPage_St })))).run s := by
-      unfold update_pte
-      simp only [bind_assoc]
       by_cases had : pte_ad = pte
       · have hopt := (updated_pte_bits_64_tagged_write pte ac s htw).2 had
-        rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
         have hch := updated_cheri_pte_bits_preserves_other_bits pte ac s ms hms htw hyrge1 hyd0
-        simp only [bind_assoc]
-        rw [sailME_lift_bind_run (updated_cheri_pte_bits pte ac) _ hch]
-        have hpeq : pte ||| (1#64 <<< 58) = pte_new := by dsimp only [pte_new]; rw [had]
-        rw [hpeq]
-        simp only [pure_bind, hSvadu, Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl
+        have hpeq : pte ||| 1#64 <<< 58 = pte_new := by dsimp only [pte_new]; rw [had]
+        have h := update_pte_run_of_steps pteAddr pte ac ptw s none (some (pte ||| 1#64 <<< 58)) hopt hch
+        dsimp only at h
+        rw [hpeq] at h
+        simp only [Option.isSome_some, ↓reduceIte, hSvadu, Functions.not, Bool.not_true, Bool.false_eq_true] at h
+        exact h
       · have hopt := (updated_pte_bits_64_tagged_write pte ac s htw).1 had
-        rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
-        have ⟨_, hext1⟩ := updated_pte_bits_preserves_ext pte ac s s pte_ad hopt
         have hyd1 : _get_PTE_RVY_SVYRG_YD (Mk_PTE_RVY_SVYRG (_get_PTE_Ext_rvy (Mk_PTE_Ext (Sail.BitVec.extractLsb pte_ad 63 54)))) = 0#1 := by
-          rw [hext1]; exact hyd0
+          rw [(updated_pte_bits_preserves_ext pte ac s s pte_ad hopt).2]; exact hyd0
         have hch := updated_cheri_pte_bits_preserves_other_bits pte_ad ac s ms hms htw hyrge1 hyd1
-        simp only [bind_assoc]
-        rw [sailME_lift_bind_run (updated_cheri_pte_bits pte_ad ac) _ hch]
-        simp only [pure_bind, hSvadu, Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl
-    rw [hstep_yd]
-    exact hwr_step pte_new (some .CheriPage_St)
+        have h := update_pte_run_of_steps pteAddr pte ac ptw s (some pte_ad) (some pte_new) hopt hch
+        dsimp only at h
+        simp only [Option.isSome_some, ↓reduceIte, hSvadu, Functions.not, Bool.not_true, Bool.false_eq_true] at h
+        exact h
+    rw [hstep_yd]; exact hwr_step pte_new (some .CheriPage_St)
   · intro hno_yd
     constructor
     · intro pte1 hopt
-      have ⟨_, hext1⟩ := updated_pte_bits_preserves_ext pte ac s s pte1 hopt
-      have hch := (updated_cheri_pte_bits_spec pte1 ac s ms hms).2 (by rw [hext1]; exact hno_yd)
-      have hstep1 :
-          (update_pte 8 pteAddr pte ac ptw).run s =
-            (SailME.run (do
-              match (← (write_pte pteAddr 8 pte1 : SailME _ _)) with
-              | .Ok _ => pure ((Result.Ok (some pte1), ptw))
-              | .Err _ => pure ((Result.Err (PTW_Error.PTW_Access ()), { ptw with cheri_page_fault := none })))).run s := by
-        unfold update_pte
-        simp only [bind_assoc]
-        rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
-        simp only [bind_assoc]
-        rw [sailME_lift_bind_run (updated_cheri_pte_bits pte1 ac) _ hch]
-        simp only [pure_bind, hSvadu, Functions.not, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl
-      rw [hstep1]
-      exact hwr_step pte1 none
+      have hch := (updated_cheri_pte_bits_spec pte1 ac s ms hms).2
+        (by rw [(updated_pte_bits_preserves_ext pte ac s s pte1 hopt).2]; exact hno_yd)
+      have h := update_pte_run_of_steps pteAddr pte ac ptw s (some pte1) none hopt hch
+      dsimp only at h
+      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hSvadu, Functions.not, Bool.not_true] at h
+      rw [h]; exact hwr_step pte1 none
     · intro hopt
       have hch := (updated_cheri_pte_bits_spec pte ac s ms hms).2 hno_yd
-      unfold update_pte
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_pte_bits pte ac) _ hopt]
-      simp only [bind_assoc]
-      rw [sailME_lift_bind_run (updated_cheri_pte_bits pte ac) _ hch]
-      exact sailME_throw_bind_run _ _ s
+      have h := update_pte_run_of_steps pteAddr pte ac ptw s none none hopt hch
+      dsimp only at h; exact h
 
 /-! ### 4. End-to-End `translate_TLB_hit` Svade & Svadu `YD` vs `A/D` Theorems (Sv39 / Sv48 / Sv57) -/
 
